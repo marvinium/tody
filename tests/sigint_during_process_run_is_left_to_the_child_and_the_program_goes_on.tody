@@ -1,0 +1,36 @@
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const CHILD: String = "exec 4<>$TODY_SCRATCH.go; echo $$ >$TODY_SCRATCH.ready; read line <&4; exit 7"
+
+const SCRIPT: String = "set -m; mkfifo \"$1.go\"; exec 5<>\"$1.go\"; mkfifo \"$1.ready\"; exec 3<>\"$1.ready\"; TODY_SCRATCH=$1 \"$0\" 3>&- 5>&- >\"$1.out\" 2>&1 & p=$!; read -t 20 line <&3; if [ $TODY_WAY = group ]; then kill -INT -$p; else kill -INT $p; echo go >&5; fi; n=0; while [ -n \"$(jobs -r)\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; [ -z \"$(jobs -r)\" ] || kill -9 $p; wait $p 2>/dev/null; echo \"status $?\"; echo go >&5; cat \"$1.out\" \"$1.log\" 2>/dev/null; rm -f \"$1\".*"
+
+fn program(scratch: String) -> Unit {
+    let _ = file.with_appender(scratch + ".log", fn(w) {
+        w.write_string("cleanup of the program\n")
+        io.println(string.show(process.run(CHILD)))
+    })
+    ()
+}
+
+fn outcome(way: String) -> String {
+    process.set_env("TODY_WAY", way)
+    let exe = process.env("TODY_EXE").unwrap_or("")
+    let scratch = "/tmp/tody-sigint-child-#{process.pid()}"
+    let (_, out, _) = process.exec_capture(["bash", "-c", SCRIPT, exe, scratch], "").unwrap()
+    out.trim().replace("\n", ", ")
+}
+
+// OUTPUT: program: status 0, Ok(7), cleanup of the program
+// OUTPUT: group: status 0, Ok(-2), cleanup of the program
+pub fn main() {
+    case process.env("TODY_SCRATCH") {
+        Some(scratch) -> program(scratch)
+        None -> ["program", "group"].each(fn(way) { io.println("#{way}: #{outcome(way)}") })
+    }
+}

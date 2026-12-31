@@ -1,10 +1,15 @@
+#include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "scheme.h"
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <zlib.h>
 #if defined(__APPLE__)
@@ -14,6 +19,7 @@
 
 extern const char tody_boot_start[];
 extern const char tody_boot_end[];
+extern char **environ;
 
 static void set_exe_path(void) {
     char buf[PATH_MAX];
@@ -47,8 +53,24 @@ static void raise_fd_limit(void) {
     setrlimit(RLIMIT_NOFILE, &lim);
 }
 
+enum { NO_CHILD = 0, CHILD_STARTING = -1 };
+
 static volatile sig_atomic_t tody_stop = 0;
+static volatile sig_atomic_t tody_child = NO_CHILD;
+static volatile sig_atomic_t term_held = 0;
+static volatile sig_atomic_t term_passed_on = 0;
+static volatile sig_atomic_t parent_may_repeat_term = 0;
+static sigset_t mask_before_fork;
 static struct sigaction chez_interrupt;
+
+static void exchange_pids_with_tody_programs(void) {
+    const char *published = getenv("TODY_PARENT_PID");
+    char pid[24];
+    snprintf(pid, sizeof pid, "%d", (int)getppid());
+    parent_may_repeat_term = getppid() > 1 && published != NULL && strcmp(published, pid) == 0;
+    snprintf(pid, sizeof pid, "%d", (int)getpid());
+    setenv("TODY_PARENT_PID", pid, 1);
+}
 
 static void default_signals(void) {
     struct sigaction sa;
@@ -57,14 +79,107 @@ static void default_signals(void) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, &chez_interrupt);
     sigaction(SIGQUIT, &sa, NULL);
+    sigaction(SIGCHLD, &sa, NULL);
 }
 
 static int tody_stop_signal(void) { return tody_stop; }
 
+static void pass_held_term_on(void) {
+    if (!term_held || term_passed_on || tody_child <= 0) return;
+    int saved_errno = errno;
+    term_passed_on = 1;
+    kill(tody_child, SIGTERM);
+    errno = saved_errno;
+}
+
+static void hold_term_during_fork(void) {
+    sigset_t term;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    sigprocmask(SIG_BLOCK, &term, &mask_before_fork);
+}
+
+static void release_term_in_parent(void) { sigprocmask(SIG_SETMASK, &mask_before_fork, NULL); }
+
+static void release_term_in_child(void) {
+    if (tody_child == CHILD_STARTING) signal(SIGTERM, SIG_DFL);
+    sigprocmask(SIG_SETMASK, &mask_before_fork, NULL);
+}
+
 static void on_stop_signal(int sig, siginfo_t *info, void *context) {
+    if (tody_stop == SIGTERM && sig == SIGTERM && parent_may_repeat_term) {
+        parent_may_repeat_term = 0;
+        return;
+    }
     if (tody_stop) _exit(128 + sig);
     tody_stop = sig;
-    chez_interrupt.sa_sigaction(SIGINT, info, context);
+    if (sig == SIGTERM && tody_child != NO_CHILD) {
+        term_held = 1;
+        pass_held_term_on();
+    } else {
+        chez_interrupt.sa_sigaction(SIGINT, info, context);
+    }
+}
+
+static void tody_watch_child(int pid) {
+    tody_child = pid;
+    pass_held_term_on();
+    if (pid == NO_CHILD && term_held) {
+        term_held = 0;
+        chez_interrupt.sa_sigaction(SIGINT, NULL, NULL);
+    }
+}
+
+static int tody_wait_was_interrupted(void) {
+    siginfo_t info;
+    return waitid(P_PID, (id_t)tody_child, &info, WEXITED | WNOWAIT) == -1 && errno == EINTR;
+}
+
+static int tody_child_ended_after_term(void) {
+    siginfo_t info;
+    info.si_pid = 0;
+    return term_passed_on && waitid(P_PID, (id_t)tody_child, &info, WEXITED | WNOWAIT | WNOHANG) == 0 &&
+           info.si_pid != 0;
+}
+
+static int spawn_shell(pid_t *pid, const char *cmd) {
+    char *const argv[] = {"sh", "-c", "--", (char *)cmd, NULL};
+    posix_spawnattr_t attr;
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGINT);
+    sigaddset(&defaults, SIGQUIT);
+    int error = posix_spawnattr_init(&attr);
+    if (error) return error;
+    posix_spawnattr_setsigdefault(&attr, &defaults);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+    error = posix_spawn(pid, "/bin/sh", NULL, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    return error;
+}
+
+static const char *tody_run(const char *cmd, int *code) {
+    struct sigaction ignore, old_int, old_quit;
+    memset(&ignore, 0, sizeof ignore);
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    sigaction(SIGINT, &ignore, &old_int);
+    sigaction(SIGQUIT, &ignore, &old_quit);
+    tody_watch_child(CHILD_STARTING);
+    pid_t pid = 0;
+    int error = tody_stop ? 0 : spawn_shell(&pid, cmd);
+    int started = !error && pid > 0;
+    if (started) {
+        tody_watch_child(pid);
+        while (tody_wait_was_interrupted()) continue;
+    }
+    tody_watch_child(NO_CHILD);
+    int status = 0;
+    if (started && waitpid(pid, &status, 0) == -1) error = errno;
+    sigaction(SIGINT, &old_int, NULL);
+    sigaction(SIGQUIT, &old_quit, NULL);
+    *code = WIFSIGNALED(status) ? -WTERMSIG(status) : WEXITSTATUS(status);
+    return error ? strerror(error) : NULL;
 }
 
 static void tody_watch_stop_signals(void) {
@@ -75,6 +190,7 @@ static void tody_watch_stop_signals(void) {
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    pthread_atfork(hold_term_during_fork, release_term_in_parent, release_term_in_child);
 }
 
 static int64_t tody_gzip_compress(const unsigned char *in, int64_t n, unsigned char *out, int64_t cap) {
@@ -119,6 +235,7 @@ int main(int argc, const char *argv[]) {
     setenv("TODY_BOOT_EMBEDDED", "1", 1);
     setenv("TODY_ARGV0", argv[0], 1);
     set_exe_path();
+    exchange_pids_with_tody_programs();
     raise_fd_limit();
     Sscheme_init(0);
     Sregister_boot_file_bytes("app.boot", (void *)tody_boot_start,
@@ -126,6 +243,10 @@ int main(int argc, const char *argv[]) {
     Sbuild_heap(0, 0);
     Sforeign_symbol("tody_watch_stop_signals", (void *)tody_watch_stop_signals);
     Sforeign_symbol("tody_stop_signal", (void *)tody_stop_signal);
+    Sforeign_symbol("tody_run", (void *)tody_run);
+    Sforeign_symbol("tody_watch_child", (void *)tody_watch_child);
+    Sforeign_symbol("tody_wait_was_interrupted", (void *)tody_wait_was_interrupted);
+    Sforeign_symbol("tody_child_ended_after_term", (void *)tody_child_ended_after_term);
     Sforeign_symbol("tody_gzip_compress", (void *)tody_gzip_compress);
     Sforeign_symbol("tody_gzip_decompress", (void *)tody_gzip_decompress);
     default_signals();

@@ -212,6 +212,9 @@ The following facts come from the Chez Scheme runtime, and programs can rely on 
   the program after the same cleanup, with the exit code it is given. So do SIGINT (Ctrl-C) and SIGTERM, with exit code
   130 or 143; a second signal ends the program at once. A file that cannot be flushed or closed in the cleanup is
   itself a panic, with exit code 1, unless a panic is already ending the program: only the first one is reported.
+- SIGTERM that arrives while the program waits for a child process (`process.run`, `exec`, `run_capture`,
+  `exec_capture`) is passed on to the child. The cleanup runs once the child has ended. A program started
+  directly by another Tody program disregards one repeated SIGTERM, because its parent passes the signal on.
 - Writing to stdout or stderr after its reader has gone (`prog | head -1`) ends the program silently, as if killed by
   SIGPIPE (status 141 in a shell), after the same cleanup. A cleanup that fails meanwhile is not reported.
 - Programs are compiled in Chez's unsafe mode. The runtime performs no type checks; type safety is guaranteed entirely

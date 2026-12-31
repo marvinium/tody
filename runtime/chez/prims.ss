@@ -501,11 +501,33 @@
 
   (define (tody_process:run cmd)
     (flush-all)
-    (let ((result (attempt-value (lambda () (system cmd)) 0)))
+    (let ((result (if (foreign-entry? "tody_run") (run-passing-sigterm-on cmd) (attempt-value (lambda () (system cmd)) 0))))
       (stop-if-signalled)
       result))
 
+  (define (run-passing-sigterm-on cmd)
+    (let* ((code (make-bytevector 4 0))
+           (err ((foreign-procedure "tody_run" (string u8*) string) cmd code)))
+      (vector (or err "") (bytevector-s32-native-ref code 0))))
+
   (define (stop-if-signalled) (($primitive $event)))
+
+  (define no-child 0)
+  (define child-starting -1)
+
+  (define (watch-child! pid)
+    (when (foreign-entry? "tody_watch_child")
+      ((foreign-procedure "tody_watch_child" (int) void) pid)))
+
+  (define (child-ended-after-sigterm?)
+    (and (foreign-entry? "tody_child_ended_after_term")
+         ((foreign-procedure "tody_child_ended_after_term" () boolean))))
+
+  (define (wait-until-child-ends)
+    (when (and (foreign-entry? "tody_wait_was_interrupted")
+               ((foreign-procedure "tody_wait_was_interrupted" () boolean)))
+      (stop-if-signalled)
+      (wait-until-child-ends)))
 
   (define (tody_process:pid) (get-process-id))
 
@@ -515,6 +537,7 @@
   (define POLLIN 1)
   (define POLLOUT 4)
   (define pollfd-bytes 8)
+  (define child-check-ms 100)
   (define c-poll #f)
 
   (define (wait-until-ready ports)
@@ -526,7 +549,7 @@
           (bytevector-s32-native-set! fds at (port-file-descriptor port))
           (bytevector-s16-native-set! fds (fx+ at 4) (if (input-port? port) POLLIN POLLOUT)))
         ports (iota-by pollfd-bytes n))
-      (when (fx= (c-poll fds n -1) -1) (stop-if-signalled))
+      (when (fx= (c-poll fds n child-check-ms) -1) (stop-if-signalled))
       (fold-right
         (lambda (port at ready)
           (if (fx= (bytevector-s16-native-ref fds (fx+ at 6)) 0) ready (cons port ready)))
@@ -557,7 +580,7 @@
     (close-when-sent! 0)
     (let loop ((sent 0) (outs '()) (errs '()))
       (let ((open (remp port-closed? (list to-stdin from-stdout from-stderr))))
-        (if (null? open)
+        (if (or (null? open) (child-ended-after-sigterm?))
             (values outs errs)
             (let* ((ready (wait-until-ready open))
                    (collect (lambda (port chunks)
@@ -571,8 +594,17 @@
               (loop sent (collect from-stdout outs) (collect from-stderr errs)))))))
 
   (define (run-child cmd input)
-    (let*-values (((to-stdin from-stdout from-stderr pid) (open-process-ports cmd (buffer-mode none)))
-                  ((outs errs) (exchange to-stdin input from-stdout from-stderr)))
+    (let-values (((pid outs errs)
+                  (dynamic-wind
+                    (lambda () (watch-child! child-starting))
+                    (lambda ()
+                      (stop-if-signalled)
+                      (let-values (((to-stdin from-stdout from-stderr pid) (open-process-ports cmd (buffer-mode none))))
+                        (watch-child! pid)
+                        (let-values (((outs errs) (exchange to-stdin input from-stdout from-stderr)))
+                          (wait-until-child-ends)
+                          (values pid outs errs))))
+                    (lambda () (watch-child! no-child)))))
       (values (wait-status pid) outs errs)))
 
   (define (without-reaping-by-collections thunk)

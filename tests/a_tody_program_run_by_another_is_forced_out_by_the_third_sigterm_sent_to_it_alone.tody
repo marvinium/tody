@@ -1,0 +1,37 @@
+import std/file
+import std/io
+import std/option
+import std/process
+import std/result
+import std/string
+
+const START_INNER: String = "exec env TODY_ROLE=inner \"$TODY_EXE\""
+
+const CHILD: String = "exec 4<>$TODY_SCRATCH.ready; trap 'echo told >&4' TERM; echo $PPID >&4; n=0; while [ -p $TODY_SCRATCH.ready ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); if [ -f $TODY_SCRATCH.twice ]; then rm $TODY_SCRATCH.twice; if head -c 1000000 /dev/zero; then echo still read >&4; else echo not read >&4; fi; fi; done"
+
+const SCRIPT: String = "mkfifo \"$1.ready\"; exec 3<>\"$1.ready\"; TODY_ROLE=outer TODY_SCRATCH=$1 \"$0\" 3>&- >\"$1.out\" 2>&1 & p=$!; read -t 20 inner <&3; kill -TERM $inner; read -t 20 line <&3; echo $line; kill -TERM $inner; : >\"$1.twice\"; read -t 20 line <&3; echo $line; if [ \"$line\" = \"still read\" ]; then kill -TERM $inner; fi; n=0; while [ -n \"$(jobs -r)\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; [ -z \"$(jobs -r)\" ] || kill -9 $p; wait $p 2>/dev/null; echo \"status $?\"; cat \"$1.out\" \"$1.log\" 2>/dev/null; rm -f \"$1\".*"
+
+fn inner(scratch: String) -> Unit {
+    let _ = file.with_appender(scratch + ".log", fn(w) {
+        w.write_string("cleanup of the inner program\n")
+        let _ = process.run_capture(CHILD)
+        ()
+    })
+    io.println("not reached")
+}
+
+fn outcome() -> String {
+    let exe = process.env("TODY_EXE").unwrap_or("")
+    let scratch = "/tmp/tody-sigterm-third-#{process.pid()}"
+    let (_, out, _) = process.exec_capture(["bash", "-c", SCRIPT, exe, scratch], "").unwrap()
+    out.trim().replace("\n", ", ")
+}
+
+// OUTPUT: told, still read, status 0, inner program: Ok(143)
+pub fn main() {
+    case process.env("TODY_ROLE") {
+        Some("outer") -> io.println("inner program: #{string.show(process.run(START_INNER))}")
+        Some(_) -> inner(process.env("TODY_SCRATCH").unwrap_or(""))
+        None -> io.println(outcome())
+    }
+}

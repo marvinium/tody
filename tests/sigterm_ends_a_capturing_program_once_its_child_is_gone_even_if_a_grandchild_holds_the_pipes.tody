@@ -1,0 +1,57 @@
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const CHILD: String = "n=0; while [ -p $TODY_SCRATCH.ready ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done & echo ready >$TODY_SCRATCH.ready; wait"
+
+const SCRIPT: String = "mkfifo \"$1.ready\"; exec 3<>\"$1.ready\"; TODY_SCRATCH=$1 \"$0\" 3>&- >\"$1.out\" 2>&1 & p=$!; read -t 20 line <&3; kill -TERM $p; n=0; while [ -n \"$(jobs -r)\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; [ -z \"$(jobs -r)\" ] || kill -9 $p; wait $p 2>/dev/null; echo \"status $?\"; cat \"$1.out\" \"$1.log\" 2>/dev/null; rm -f \"$1\".*"
+
+fn wait_for(way: String, command: String) -> Unit {
+    case way {
+        "run" -> {
+            let _ = process.run(command)
+            ()
+        }
+        "exec" -> {
+            let _ = process.exec(["sh", "-c", command])
+            ()
+        }
+        "run_capture" -> {
+            let _ = process.run_capture(command)
+            ()
+        }
+        _ -> {
+            let _ = process.exec_capture(["sh", "-c", command], "")
+            ()
+        }
+    }
+}
+
+fn program(way: String, scratch: String) -> Unit {
+    let _ = file.with_appender(scratch + ".log", fn(w) {
+        w.write_string("cleanup of the program\n")
+        wait_for(way, CHILD)
+    })
+    io.println("not reached")
+}
+
+fn outcome(way: String) -> String {
+    process.set_env("TODY_WAY", way)
+    let exe = process.env("TODY_EXE").unwrap_or("")
+    let scratch = "/tmp/tody-sigterm-grandchild-#{process.pid()}"
+    let (_, out, _) = process.exec_capture(["bash", "-c", SCRIPT, exe, scratch], "").unwrap()
+    out.trim().replace("\n", ", ")
+}
+
+// OUTPUT: run_capture: status 143, cleanup of the program
+// OUTPUT: exec_capture: status 143, cleanup of the program
+pub fn main() {
+    case process.env("TODY_SCRATCH") {
+        Some(scratch) -> program(process.env("TODY_WAY").unwrap_or(""), scratch)
+        None -> ["run_capture", "exec_capture"].each(fn(way) { io.println("#{way}: #{outcome(way)}") })
+    }
+}

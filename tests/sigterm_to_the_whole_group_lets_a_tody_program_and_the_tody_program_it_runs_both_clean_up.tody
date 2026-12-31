@@ -1,0 +1,49 @@
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const START_INNER: String = "exec env TODY_ROLE=inner \"$TODY_EXE\""
+
+const CHILD: String = "echo ready >$TODY_SCRATCH.ready; exec sleep 30"
+
+const SCRIPT: String = "set -m; mkfifo \"$1.ready\"; exec 3<>\"$1.ready\"; TODY_ROLE=outer TODY_SCRATCH=$1 \"$0\" 3>&- >\"$1.out\" 2>&1 & p=$!; read -t 20 line <&3; kill -TERM -$p; n=0; while [ -n \"$(jobs -r)\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; [ -z \"$(jobs -r)\" ] || kill -9 $p; wait $p 2>/dev/null; echo \"status $?\"; cat \"$1.out\" \"$1.log\" 2>/dev/null; rm -f \"$1\".*"
+
+fn program(role: String, way: String, scratch: String) -> Unit {
+    let command = if role == "outer" { START_INNER } else { CHILD }
+    let _ = file.with_appender(scratch + ".log", fn(w) {
+        w.write_string("cleanup of the #{role} program\n")
+        if way == "run" {
+            let _ = process.run(command)
+            ()
+        } else {
+            let _ = process.run_capture(command)
+            ()
+        }
+    })
+    io.println("not reached")
+}
+
+fn outcome(way: String) -> String {
+    process.set_env("TODY_WAY", way)
+    let exe = process.env("TODY_EXE").unwrap_or("")
+    let scratch = "/tmp/tody-sigterm-group-#{process.pid()}"
+    let (_, out, _) = process.exec_capture(["bash", "-c", SCRIPT, exe, scratch], "").unwrap()
+    out.trim().replace("\n", ", ")
+}
+
+// OUTPUT: run: status 143, cleanup of the inner program, cleanup of the outer program
+// OUTPUT: run_capture: status 143, cleanup of the inner program, cleanup of the outer program
+pub fn main() {
+    case process.env("TODY_ROLE") {
+        Some(role) -> program(
+            role,
+            process.env("TODY_WAY").unwrap_or(""),
+            process.env("TODY_SCRATCH").unwrap_or("")
+        )
+        None -> ["run", "run_capture"].each(fn(way) { io.println("#{way}: #{outcome(way)}") })
+    }
+}
