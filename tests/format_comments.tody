@@ -1,0 +1,339 @@
+import std/assert
+import std/option
+import std/string
+import format
+import print
+import driver
+
+fn fmt(src) {
+    format.format_source(src)
+}
+
+fn dump(src) {
+    print.print_module(driver.parse_text(src))
+}
+
+fn formats_to(src, expected) {
+    let out = fmt(src)
+    assert.eq(out, expected)
+    assert.eq(fmt(out), out)
+    assert.eq(dump(out), dump(src))
+}
+
+fn keeps(src) {
+    formats_to(src, src)
+}
+
+test "between statements and at the ends of a block" {
+    keeps(
+        `fn f(x: Int) -> Int {  // after the opening brace
+    // first statement
+    let a = x + 1
+
+    // after a blank line
+    let b = a * 2  // trailing on a statement
+    b
+    // dangling at the end of the block
+}
+`
+    )
+}
+
+test "a comment makes a one-statement block multi-line" {
+    keeps(`fn f() -> Int {
+    // the only statement
+    1
+}
+`)
+    formats_to(`fn f() -> Int { 1 // one
+}
+`, `fn f() -> Int {
+    1  // one
+}
+`)
+}
+
+test "between case arms and before an arm body" {
+    keeps(
+        `fn f(o: Option(Int)) -> Int {
+    case o {
+        // before the first arm
+        Some(n) -> n  // trailing on an arm
+        None ->
+            // before an arm body
+            0
+        // dangling at the end of the case
+    }
+}
+`
+    )
+}
+
+test "at the end of an expression line" {
+    keeps(
+        `fn f(x: Int) -> Int {
+    let y = if x > 0 { x } else { 0 - x }  // absolute value
+    y
+}
+`
+    )
+    keeps(`fn f(x: Int) -> Int {
+    let y = x +  // plus one
+        1
+    y
+}
+`)
+}
+
+test "between call arguments, list and tuple elements" {
+    formats_to(
+        `fn f(xs: [Int]) -> [Int] {
+    let n = list.fold(
+        xs,  // the input
+        // the seed
+        0,
+        add
+    )
+    let ys = [
+        1,  // first
+        // second
+        2,
+        ..xs  // the tail
+    ]
+    let t = (
+        n,  // count
+        ys
+    )
+    io.println(string.join(
+        // before an argument
+        ["a", "b"],
+        ", "  // after the last argument
+    ))
+    ys
+}
+`,
+        `fn f(xs: [Int]) -> [Int] {
+    let n = list.fold(
+        xs,  // the input
+        // the seed
+        0,
+        add
+    )
+    let ys = [
+        1,  // first
+        // second
+        2,
+        ..xs  // the tail
+    ]
+    let t = (
+        n,  // count
+        ys
+    )
+    io.println(
+        string.join(
+            // before an argument
+            ["a", "b"],
+            ", "  // after the last argument
+        )
+    )
+    ys
+}
+`
+    )
+}
+
+test "a comment inside an argument leaves the list on one line" {
+    keeps(
+        `fn f(xs: [Int]) -> Int {
+    list.fold(xs, 0, fn(acc: Int, x: Int) -> Int {
+        acc + x  // inside the lambda
+    })
+}
+`
+    )
+}
+
+test "between record fields" {
+    keeps(
+        `fn f() -> Point {
+    let p = Point(
+        x: 1,  // a field
+        // before a field
+        y: 2
+    )
+    Point(
+        ..p,  // the source
+        // before an override
+        y: 3
+    )
+}
+`
+    )
+}
+
+test "between parameters" {
+    formats_to(
+        `fn f(
+    // before a parameter
+    a: Int,  // after a parameter
+    b
+) -> Int {
+    let g = fn(
+        x: Int,  // a lambda parameter
+        y: Int
+    ) -> Int { x + y }
+    g(a, b)
+}
+`,
+        `fn f(
+    // before a parameter
+    a: Int,  // after a parameter
+    b
+) -> Int {
+    let g = fn(
+        x: Int,  // a lambda parameter
+        y: Int
+    ) -> Int {
+        x + y
+    }
+    g(a, b)
+}
+`
+    )
+}
+
+test "between type variants and their fields" {
+    keeps(
+        `pub type Shape {
+    // before the first variant
+    Circle(r: Int)  // trailing on a variant
+
+    // after a blank line
+    Square(
+        // inside the fields of a variant
+        s: Int
+    )
+    // dangling at the end of the type
+}
+`
+    )
+}
+
+test "a comment at the end of an if branch stays inside it" {
+    formats_to(
+        `fn f(x: Int) -> Int {
+    if x > 1 { 1 } else if x > 0 {
+        2
+        // dangling in a branch
+    } else { 3 }
+}
+`,
+        `fn f(x: Int) -> Int {
+    if x > 1 {
+        1
+    } else if x > 0 {
+        2
+        // dangling in a branch
+    } else {
+        3
+    }
+}
+`
+    )
+}
+
+test "top level: header, imports, declarations, end of file" {
+    keeps(
+        `// File header.
+
+// Second paragraph of the header.
+import std/io  // trailing on an import
+// between imports
+import std/list
+
+/// Doc comment.
+pub fn f() -> Int {
+    1
+}
+
+// between declarations
+fn g() -> Int {
+    2
+}
+
+// File end.
+
+// Last words.
+`
+    )
+    formats_to(
+        `import std/io
+fn f() -> Int { 1 }
+// before g
+fn g() -> Int { 2 }`,
+        `import std/io
+
+fn f() -> Int {
+    1
+}
+
+// before g
+fn g() -> Int {
+    2
+}
+`
+    )
+}
+
+test "a file of comments only" {
+    keeps(`// one
+
+// two
+`)
+}
+
+test "slashes in strings are not comments" {
+    keeps(
+        `fn f(a: String) -> String {
+    let u = "http://example.com"  // a URL
+    let v = "//\#{a}//"  // an interpolation with slashes
+    u + v
+}
+`
+    )
+}
+
+test "every comment comes out exactly once, in order" {
+    let src = `fn f(x: Int) -> Int {
+    let a = (x +  // one
+        1) * (  // two
+        2)  // three
+    a
+}
+`
+    let out = fmt(src)
+    assert.eq(fmt(out), out)
+    assert.eq(dump(out), dump(src))
+    assert.ok(
+        out.contains("// one") and out.contains("// two") and out.contains("// three"),
+        "all three kept"
+    )
+    assert.ok(out.index_of("// one").unwrap_or(0) < out.index_of("// two").unwrap_or(0), "in order")
+}
+
+test "a record that fits stays on one line without a trailing comma" {
+    formats_to(
+        "fn f() {\n    let r = {\n        a: 1,\n        b: 2,\n    }\n    r\n}\n",
+        "fn f() {\n    let r = { a: 1, b: 2 }\n    r\n}\n"
+    )
+}
+
+test "a record too wide for a line puts one field per line" {
+    keeps(
+        "fn f() {\n    let big = {\n        alpha_long_field_name: 1111111111,\n        beta_long_field_name: 2222222222,\n        gamma: [1, 2, 3]\n    }\n    big\n}\n"
+    )
+}
+
+test "a record type keeps its spaces and rest" {
+    keeps("fn f(p: { a: Int, .. }) -> { a: Int } {\n    { a: p.a }\n}\n")
+}

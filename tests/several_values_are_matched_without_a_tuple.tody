@@ -1,0 +1,9 @@
+// ERROR: match several values with `case a, b { x, y -> ... }`, not with a tuple in parentheses
+fn f(a: Int, b: Int) -> Int {
+    case (a, b) {
+        (0, _) -> 0
+        _ -> 1
+    }
+}
+
+pub fn main() { let _ = f(0, 1) }

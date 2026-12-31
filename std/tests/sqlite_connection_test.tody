@@ -1,0 +1,54 @@
+import std/assert
+import std/list
+import std/option
+import std/process
+import std/result
+import std/sql
+import std/sqlite
+import std/string
+
+fn count(db: sqlite.Db) -> [Int] {
+    let rows = db.query("SELECT count(*) AS n FROM t", []).unwrap()
+    rows.map(fn(r) { r.decode_int("n").unwrap() })
+}
+
+test "the outer Db inside a transaction runs its statements in that transaction" {
+    let counts = sqlite.with_db(":memory:", fn(db) {
+        let _ = db.exec("CREATE TABLE t (n INTEGER)", []).unwrap()
+        let undone = db.transaction(fn(tx) {
+            let _ = tx.exec("INSERT INTO t VALUES (1)", []).unwrap()
+            let _ = db.exec("INSERT INTO t VALUES (2)", []).unwrap()
+            assert.eq(count(tx), [2])
+            Err("undo")
+        })
+        assert.eq(undone, Err("undo"))
+        count(db)
+    })
+    assert.eq(counts, Ok([0]))
+}
+
+test "a transaction started inside a transaction is an Err on either Db" {
+    let nested = sqlite.with_db(":memory:", fn(db) {
+        db.transaction(fn(tx) {
+            Ok((tx.transaction(fn(_) { Ok(()) }), db.transaction(fn(_) { Ok(()) })))
+        })
+    })
+    assert.eq(nested, Ok(Ok((Err("nested transaction"), Err("nested transaction")))))
+}
+
+test "a Db used after with_db returned panics instead of touching freed memory" {
+    case process.env("TODY_CLOSED_DB_CHILD") {
+        Some(_) -> {
+            let db = sqlite.with_db(":memory:", fn(db) { db }).unwrap()
+            let _ = db.query("SELECT 1", [])
+            ()
+        }
+        None -> {
+            process.set_env("TODY_CLOSED_DB_CHILD", "1")
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let (code, out, _) = process.exec_capture([exe], "").unwrap()
+            assert.eq(code, 1)
+            assert.ok(out.contains("sqlite.Db is closed"), out)
+        }
+    }
+}

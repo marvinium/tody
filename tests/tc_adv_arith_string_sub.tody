@@ -1,0 +1,6 @@
+// ERROR: arithmetic operands must be Int or Float
+fn f(a: String, b: String) -> String {
+    a - b
+}
+
+pub fn main() { }

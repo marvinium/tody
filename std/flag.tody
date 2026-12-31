@@ -1,0 +1,201 @@
+import std/dict
+import std/io
+import std/list
+import std/option
+import std/process
+import std/string
+
+type Kind {
+    KString
+    KInt
+    KBool
+}
+
+type Def = { name: String, short: String, help: String, kind: Kind, default: String }
+
+pub opaque type Spec { Spec(program: String, about: String, defs: [Def]) }
+
+pub opaque type Parsed { Parsed(defs: [Def], values: dict.Dict(String, String), rest: [String]) }
+
+pub type Error {
+    Help(usage: String)
+    Invalid(message: String)
+}
+
+pub fn new(program: String, about: String) -> Spec {
+    Spec(program, about, [])
+}
+
+fn add(spec: Spec, d: Def) -> Spec {
+    case spec {
+        Spec(p, a, defs) -> if d.name == "help" or
+            d.short == "h" or
+            defs.any(fn(x) { x.name == d.name or d.short != "" and x.short == d.short }) {
+            panic("flag: duplicate flag #{d.name}")
+        } else {
+            Spec(p, a, defs.append([d]))
+        }
+    }
+}
+
+pub fn string_flag(spec: Spec, name: String, short: String, default: String, help: String) -> Spec {
+    add(spec, { name: name, short: short, help: help, kind: KString, default: default })
+}
+
+pub fn int_flag(spec: Spec, name: String, short: String, default: Int, help: String) -> Spec {
+    add(spec, { name: name, short: short, help: help, kind: KInt, default: string.show(default) })
+}
+
+pub fn bool_flag(spec: Spec, name: String, short: String, help: String) -> Spec {
+    add(spec, { name: name, short: short, help: help, kind: KBool, default: "false" })
+}
+
+fn kind_label(k: Kind) -> String {
+    case k {
+        KString -> " string"
+        KInt -> " int"
+        KBool -> ""
+    }
+}
+
+fn default_note(d: Def) -> String {
+    case d.kind {
+        KString -> if d.default == "" { "" } else { " (default \"#{d.default}\")" }
+        KInt -> " (default #{d.default})"
+        KBool -> ""
+    }
+}
+
+pub fn usage(spec: Spec) -> String {
+    case spec {
+        Spec(program, about, defs) -> {
+            let rows = defs.map(fn(d) {
+                let left = (if d.short == "" {
+                    "    "
+                } else {
+                    "-#{d.short}, "
+                }) + "--#{d.name}#{kind_label(d.kind)}"
+                (left, d.help + default_note(d))
+            })
+                .append([("-h, --help", "show this help")])
+            let width = rows.fold(0, fn(w, r) { if r.0.length() > w { r.0.length() } else { w } })
+            let lines = rows.map(fn(r) { "  " + r.0.pad_right(width + 3, " ") + r.1 })
+            let head = "Usage: #{program} [flags] [args]\n" + (if about == "" {
+                ""
+            } else {
+                "\n#{about}\n"
+            })
+            head + "\nFlags:\n" + lines.join("\n") + "\n"
+        }
+    }
+}
+
+fn find_def(defs: [Def], key: String) -> Option(Def) {
+    if key.starts_with("--") {
+        defs.find(fn(d) { "--" + d.name == key })
+    } else {
+        defs.find(fn(d) { d.short != "" and "-" + d.short == key })
+    }
+}
+
+fn check(d: Def, value: String) -> Result(String, Error) {
+    case d.kind {
+        KString -> Ok(value)
+        KInt -> case value.parse_int() {
+            Some(_) -> Ok(value)
+            None -> Err(Invalid("invalid value \"#{value}\" for --#{d.name}: expected an integer"))
+        }
+        KBool -> if value == "true" or value == "false" {
+            Ok(value)
+        } else {
+            Err(Invalid("invalid value \"#{value}\" for --#{d.name}: expected true or false"))
+        }
+    }
+}
+
+fn parse_loop(spec, defs, args, values, rest) -> Result(Parsed, Error) {
+    case args {
+        [] -> Ok(Parsed(defs, values, rest.reverse()))
+        ["--", ..tail] -> Ok(Parsed(defs, values, rest.reverse().append(tail)))
+        [arg, ..tail] -> if arg == "-h" or arg == "--help" {
+            Err(Help(usage(spec)))
+        } else if arg.starts_with("-") and arg != "-" {
+            let (key, inline) = case arg.split_once("=") {
+                Some((k, v)) -> (k, Some(v))
+                None -> (arg, None)
+            }
+            case find_def(defs, key) {
+                None -> Err(Invalid("unknown flag #{key}"))
+                Some(d) -> {
+                    let taken = case inline {
+                        Some(v) -> Ok((v, tail))
+                        None -> case d.kind {
+                            KBool -> Ok(("true", tail))
+                            _ -> case tail {
+                                [v, ..more] -> Ok((v, more))
+                                [] -> Err(Invalid("flag --#{d.name} needs a value"))
+                            }
+                        }
+                    }
+                    case taken {
+                        Err(e) -> Err(e)
+                        Ok((v, more)) -> case check(d, v) {
+                            Ok(ok) -> parse_loop(spec, defs, more, values.insert(d.name, ok), rest)
+                            Err(e) -> Err(e)
+                        }
+                    }
+                }
+            }
+        } else {
+            parse_loop(spec, defs, tail, values, [arg, ..rest])
+        }
+    }
+}
+
+pub fn parse(spec: Spec, args: [String]) -> Result(Parsed, Error) {
+    case spec { Spec(_, _, defs) -> parse_loop(spec, defs, args, dict.new(), []) }
+}
+
+pub fn parse_or_exit(spec: Spec, args: [String]) -> Parsed {
+    case parse(spec, args) {
+        Ok(p) -> p
+        Err(Help(text)) -> {
+            io.print(text)
+            process.exit(0)
+        }
+        Err(Invalid(message)) -> {
+            io.eprintln("error: #{message}\n")
+            io.eprint(usage(spec))
+            process.exit(2)
+        }
+    }
+}
+
+fn value_of(p: Parsed, name: String, kind: Kind) -> String {
+    case p {
+        Parsed(defs, values, _) -> case defs.find(fn(d) { d.name == name }) {
+            None -> panic("flag: no flag named #{name}")
+            Some(d) -> if d.kind != kind {
+                panic("flag: --#{name} has another type")
+            } else {
+                values.get(name).unwrap_or(d.default)
+            }
+        }
+    }
+}
+
+pub fn get_string(p: Parsed, name: String) -> String {
+    value_of(p, name, KString)
+}
+
+pub fn get_int(p: Parsed, name: String) -> Int {
+    value_of(p, name, KInt).parse_int().unwrap_or(0)
+}
+
+pub fn get_bool(p: Parsed, name: String) -> Bool {
+    value_of(p, name, KBool) == "true"
+}
+
+pub fn rest(p: Parsed) -> [String] {
+    case p { Parsed(_, _, r) -> r }
+}

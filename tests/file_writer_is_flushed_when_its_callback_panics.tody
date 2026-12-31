@@ -1,0 +1,28 @@
+// OUTPUT: child exit 1
+// OUTPUT: kept
+import std/file
+import std/io
+import std/option
+import std/process
+import std/result
+
+pub fn main() {
+    case process.env("TODY_WRITER_CHILD") {
+        Some(path) -> {
+            let _ = file.with_writer(path, fn(w) {
+                w.write_string("kept")
+                panic("boom")
+            })
+            ()
+        }
+        None -> {
+            let path = "/tmp/tody-flush-#{process.pid()}"
+            process.set_env("TODY_WRITER_CHILD", path)
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let (code, _, _) = process.exec_capture([exe], "").unwrap()
+            io.println("child exit #{code}")
+            io.println(file.read(path).unwrap_or("missing"))
+            let _ = file.delete(path)
+        }
+    }
+}

@@ -1,0 +1,35 @@
+// OUTPUT: yes
+// OUTPUT: yes
+// OUTPUT: no
+
+import std/io
+
+type Animal {
+    Cat
+    Dog
+    Bear
+    Rabbit
+}
+
+pub fn main() {
+    let a1 = Cat
+    let msg1 = case a1 {
+        Cat | Dog -> "yes"
+        _ -> "no"
+    }
+    io.println(msg1)
+
+    let a2 = Dog
+    let msg2 = case a2 {
+        Cat | Dog -> "yes"
+        _ -> "no"
+    }
+    io.println(msg2)
+
+    let a3 = Bear
+    let msg3 = case a3 {
+        Cat | Dog -> "yes"
+        _ -> "no"
+    }
+    io.println(msg3)
+}

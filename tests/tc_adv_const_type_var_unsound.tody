@@ -1,0 +1,10 @@
+// ERROR: const type annotation may not contain 'a'
+import std/array
+import std/io
+
+const EMPTY: array.Array(a) = array.from_list([])
+
+pub fn main() {
+    io.println(EMPTY.push(42).length())
+    io.println(EMPTY.push("text").length())
+}

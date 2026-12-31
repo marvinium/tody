@@ -1,0 +1,9 @@
+import std/io
+import std/list
+import std/string
+
+pub fn main() {
+    let n = "the quick brown fox jumps over the lazy dog".chars()
+        .fold(0, fn(acc, c) { if "aeiou".contains(c) { acc + 1 } else { acc } })
+    io.println(n)
+}

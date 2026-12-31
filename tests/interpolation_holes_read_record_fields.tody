@@ -1,0 +1,35 @@
+// OUTPUT: 1 3
+// OUTPUT: 3 1
+// OUTPUT: 7
+// OUTPUT: hi
+// OUTPUT: 10 20
+// OUTPUT: inner=5 outer=9
+// OUTPUT: p.x=100 p.y=200
+
+import std/io
+
+type R = { a: Int, b: Int, c: Int }
+
+type M = { n: Int, s: String }
+
+type P = { x: Int, y: Int }
+
+pub fn main() {
+    let r = { a: 1, b: 2, c: 3 }
+    io.println("#{r.a} #{r.c}")
+    io.println("#{r.c} #{r.a}")
+
+    let m = { n: 7, s: "hi" }
+    io.println("#{m.n}")
+    io.println("#{m.s}")
+
+    let r2 = { a: 10, b: 15, c: 20 }
+    io.println("#{r2.a} #{r2.c}")
+
+    let inner = 5
+    let outer = 9
+    io.println("inner=#{"#{inner}"} outer=#{outer}")
+
+    let p = { x: 100, y: 200 }
+    io.println("p.x=#{p.x} p.y=#{p.y}")
+}

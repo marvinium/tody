@@ -1,0 +1,2395 @@
+import std/dict
+import std/list
+import std/math
+import std/option
+import std/process
+import std/string
+import ast
+import core
+
+const ARRAY: String = "array"
+
+const OWNED_OPS: [(String, String)] = [
+    ("set", "set_owned"),
+    ("push", "push_owned"),
+    ("set_owned", "set_owned"),
+    ("push_owned", "push_owned")
+]
+
+const OWNED_PRIMS: [(String, String)] = [
+    ("set_owned", "tody_array:set_owned"),
+    ("push_owned", "tody_array:push_owned")
+]
+
+const FRESH: [String] = [
+    "set",
+    "push",
+    "set_owned",
+    "push_owned",
+    "generate",
+    "from_list",
+    "map",
+    "slice",
+    "append",
+    "filter"
+]
+
+const ARRAY_FOLD: String = "tody_array:fold"
+
+const READS: [(String, [Int])] = [
+    ("items", [0]),
+    ("get", [0]),
+    ("length", [0]),
+    ("is_empty", [0]),
+    ("fold", [0]),
+    ("each", [0]),
+    ("to_list", [0]),
+    ("slice", [0]),
+    ("map", [0]),
+    ("filter", [0]),
+    ("append", [0, 1])
+]
+
+const ESC: Int = 0
+
+const OWN: Int = 1
+
+const READ: Int = 2
+
+const UNUSED: Int = 3
+
+const ROUNDS: Int = 10
+
+const VARIANTS_PER_FUNCTION: Int = 8
+
+const MAX_PATH_DEPTH: Int = 3
+
+const NEVER_RETURN: [String] = ["%panic", "%unreachable"]
+
+const RECORD: String = "%record:"
+
+const RECORD_SET: String = "%record_set:"
+
+pub const OWNED_SUFFIX: String = "$own"
+
+pub type Fn_Info = {
+    module: String,
+    name: String,
+    params: [ast.Param],
+    ret: ast.Type_Ann,
+    body: core.Expr,
+    lsp: ast.Span,
+    ann: ast.Type_Ann,
+    sp: ast.Span
+}
+
+type Scan = { consumed: Bool, bad: Bool, used: Bool, wrote: Bool }
+
+type Slot = { param: Int, field: String }
+
+type Env = {
+    fns: dict.Dict(String, Fn_Info),
+    classes: dict.Dict(String, [Int]),
+    writes: dict.Dict(String, [Bool]),
+    whole_uses: dict.Dict(String, [Bool]),
+    reads: dict.Dict(String, [[String]]),
+    slots: dict.Dict(String, [Slot]),
+    slot_classes: dict.Dict(String, dict.Dict(String, Int)),
+    fields: [String],
+    fresh: dict.Dict(String, [String]),
+    joins: [(String, core.Expr)],
+    join_scans: [(String, Scan)],
+    join_fresh: [(String, Option([String]))],
+    lambdas: [(String, core.Expr)],
+    current: String,
+    current_module: String,
+    params: [String],
+    origins: [(String, Origin)],
+    loops: [(String, Local_Loop)],
+    loop_table: dict.Dict(String, Local_Loop),
+    array_fns: dict.Dict(String, Bool),
+    loop_checks: [(String, [Int])]
+}
+
+type Local_Loop = {
+    params: [String],
+    classes: [Int],
+    writes: [Bool],
+    returns: Option([String]),
+    deps: [(String, String)]
+}
+
+type Origin {
+    FreshValue
+    SharedValue
+    MatchedValue
+}
+
+pub type Site = {
+    module: String,
+    function: String,
+    span: ast.Span,
+    op: String,
+    in_place: Bool,
+    reason: String
+}
+
+type Out = {
+    variants: dict.Dict(String, (String, Int)),
+    order: [String],
+    summaries: dict.Dict(String, Option([String])),
+    sites: [Site],
+    loop_fails: [(String, Int)]
+}
+
+type Rel {
+    Exact
+    Prefix(rest: [String])
+    Extends
+    Sibling
+    Other
+    NotPath
+}
+
+pub fn update_arrays_in_place(mods: [(String, core.Module)]) -> [core.Module] {
+    update_and_report(mods).0
+}
+
+pub fn update_and_report(mods: [(String, core.Module)]) -> ([core.Module], [Site]) {
+    let enabled = process.env("TODY_ARRAY_OWNED").unwrap_or("1") != "0"
+    if !enabled or !mods.any(fn(am) { am.0 == ARRAY }) {
+        (mods.map(fn(am) { am.1 }), [])
+    } else {
+        let fns = collect(mods)
+        let start = {
+            fns: fns,
+            classes: fns.fold(dict.new(), fn(acc, k, f) {
+                acc.insert(k, f.params.map(fn(_) { READ }))
+            }),
+            writes: fns.fold(dict.new(), fn(acc, k, f) {
+                acc.insert(k, f.params.map(fn(_) { false }))
+            }),
+            whole_uses: fns.fold(dict.new(), fn(acc, k, f: Fn_Info) {
+                acc.insert(k, f.params.map(fn(p: ast.Param) { used_whole(p.name, f.body) }))
+            }),
+            reads: fns.fold(dict.new(), fn(acc, k, f: Fn_Info) {
+                acc.insert(
+                    k,
+                    f.params.map(fn(p: ast.Param) { fields_read(p.name, f.body, []).unique() })
+                )
+            }),
+            slots: dict.new(),
+            slot_classes: dict.new(),
+            fields: [],
+            fresh: dict.new(),
+            joins: [],
+            join_scans: [],
+            join_fresh: [],
+            lambdas: [],
+            current: "",
+            current_module: "",
+            params: [],
+            origins: [],
+            loops: [],
+            loop_table: dict.new(),
+            array_fns: array_users(fns),
+            loop_checks: []
+        }
+        let whole = writers(classify(settle_all(start)))
+        let fields = written_fields(whole)
+        let slots = spread_slots(
+            fns,
+            fns.fold(dict.new(), fn(acc, k, f) { acc.insert(k, slots_of(f, fields)) })
+        )
+        let with_slots = {
+            ..whole,
+            fields: fields,
+            slots: slots,
+            slot_classes: slots.fold(dict.new(), fn(acc, k, ss: [Slot]) {
+                acc.insert(
+                    k,
+                    ss.fold(dict.new(), fn(d, sl) { d.insert(slot_key(sl.param, sl.field), READ) })
+                )
+            })
+        }
+        let classified = classify_slots(with_slots)
+        let ready = {
+            ..with_slots,
+            slot_classes: classified,
+            slots: owning_slots(slots, classified)
+        }
+        let calls = ready.fns.fold(dict.new(), fn(acc, k, f: Fn_Info) {
+            acc.insert(k, globals_in(f.body, []).unique())
+        })
+        let relevant = relevant_fns(ready, calls)
+        let everything = callees_first(calls, ready.fns.keys())
+        let settled = everything.filter(fn(k) { !relevant.has_key(k) })
+            .fold({ ..ready, fresh: dict.new() }, fn(e, k) {
+                case e.fns.get(k) {
+                    Some(f) -> learn(e, k, fresh_paths(e, [], f.body))
+                    None -> e
+                }
+            })
+            .fresh
+        let order = everything.filter(fn(k) { relevant.has_key(k) })
+        rounds(mods, { ..ready, fresh: settled }, order, 0)
+    }
+}
+
+fn key(m, n) {
+    "#{m}\t#{n}"
+}
+
+fn collect(mods: [(String, core.Module)]) -> dict.Dict(String, Fn_Info) {
+    mods.fold(dict.new(), fn(acc, am) {
+        let (alias, cm) = am
+        if alias == ARRAY {
+            acc
+        } else {
+            cm.decls.fold(acc, fn(a, d) {
+                case d {
+                    core.Def(_, name, ann, core.Lambda(ps, ret, body, lsp), sp) -> a.insert(
+                        key(alias, name),
+                        {
+                            module: alias,
+                            name: name,
+                            params: ps,
+                            ret: ret,
+                            body: body,
+                            lsp: lsp,
+                            ann: ann,
+                            sp: sp
+                        }
+                    )
+                    _ -> a
+                }
+            })
+        }
+    })
+}
+
+fn classify(env: Env) -> Env {
+    let next = env.fns.fold(env.classes, fn(acc, k, f: Fn_Info) {
+        acc.insert(k, f.params.map(fn(p: ast.Param) { param_class(env, [p.name], f.body) }))
+    })
+    if next.to_list() == env.classes.to_list() {
+        env
+    } else {
+        classify(settle_all({ ..env, classes: next }))
+    }
+}
+
+fn writers(env: Env) -> Env {
+    let next = env.fns.fold(env.writes, fn(acc, k, f: Fn_Info) {
+        acc.insert(
+            k,
+            f.params.map(fn(p: ast.Param) {
+                !p.name.starts_with("%") and
+                    scan(
+                        env,
+                        [p.name],
+                        f.body,
+                        true,
+                        { consumed: false, bad: false, used: false, wrote: false }
+                    )
+                    .wrote
+            })
+        )
+    })
+    if next.to_list() == env.writes.to_list() { env } else { writers({ ..env, writes: next }) }
+}
+
+fn writes_at(env: Env, callee, j: Int, rest: [String]) -> Bool {
+    case callee {
+        core.Var(core.Global(m, n), _) if m == ARRAY -> j == 0 and
+            lookup(OWNED_OPS, array_op(n))
+            .is_some()
+        core.Var(core.Global(m, n), _) -> if rest.is_empty() {
+            env.writes.get(key(m, base_name(n)))
+                .flat_map(fn(ws: [Bool]) { ws.get(j) })
+                .unwrap_or(false)
+        } else {
+            true
+        }
+        core.Var(core.Prim(p), _) if is_owned_prim(p) -> j == 0
+        core.Var(core.Prim(p), _) -> p == ARRAY_FOLD and j == 1
+        core.Var(core.Local(k), _) if rest.is_empty() -> loop_info(env, k)
+            .flat_map(fn(l: Local_Loop) { l.writes.get(j) })
+            .unwrap_or(false)
+        _ -> false
+    }
+}
+
+fn is_owned_prim(p: String) -> Bool {
+    OWNED_PRIMS.any(fn(op) { op.1 == p })
+}
+
+fn owning_slots(
+    slots: dict.Dict(String, [Slot]),
+    classes: dict.Dict(String, dict.Dict(String, Int))
+) -> dict.Dict(String, [Slot]) {
+    slots.fold(dict.new(), fn(acc, k, ss: [Slot]) {
+        let cs = classes.get(k).unwrap_or(dict.new())
+        acc.insert(k, ss.filter(fn(sl) { cs.get(slot_key(sl.param, sl.field)) == Some(OWN) }))
+    })
+}
+
+fn slot_key(j: Int, field: String) -> String {
+    "#{j}.#{field}"
+}
+
+fn classify_slots(env: Env) -> dict.Dict(String, dict.Dict(String, Int)) {
+    let next = env.fns.fold(env.slot_classes, fn(acc, k, f: Fn_Info) {
+        let ss = env.slots.get(k).unwrap_or([])
+        acc.insert(
+            k,
+            ss.fold(dict.new(), fn(d, sl: Slot) {
+                d.insert(slot_key(sl.param, sl.field), param_class(env, slot_path(f, sl), f.body))
+            })
+        )
+    })
+    if next.to_list() == env.slot_classes.to_list() {
+        env.slot_classes
+    } else {
+        classify_slots({ ..env, slot_classes: next })
+    }
+}
+
+fn slot_path(f: Fn_Info, s: Slot) -> [String] {
+    [f.params.get(s.param).map(fn(p: ast.Param) { p.name }).unwrap_or("%"), s.field]
+}
+
+fn param_class(env: Env, x: [String], body) -> Int {
+    if x.first().unwrap_or("%").starts_with("%") {
+        ESC
+    } else {
+        let st = scan(
+            env,
+            x,
+            body,
+            true,
+            { consumed: false, bad: false, used: false, wrote: false }
+        )
+        if st.bad { ESC } else if st.consumed { OWN } else if st.used { READ } else { UNUSED }
+    }
+}
+
+fn written_fields(env: Env) -> [String] {
+    env.fns.fold([], fn(acc, _, f: Fn_Info) { written_in(env, f.body, acc) }).unique()
+}
+
+fn written_in(env: Env, e, acc: [String]) -> [String] {
+    case e {
+        core.Call(c, args, _) -> {
+            let here = list.range(0, args.length())
+                .fold(acc, fn(a, j) {
+                    case args.get(j) {
+                        Some(core.Field(_, name, _, _)) if writes_at(env, c, j, []) and
+                            name.parse_int()
+                            .is_none() -> [name, ..a]
+                        _ -> a
+                    }
+                })
+            args.fold(written_in(env, c, here), fn(a, x) { written_in(env, x, a) })
+        }
+        core.Lambda(_, _, b, _) -> written_in(env, b, acc)
+        core.Let(_, _, v, b, _) -> written_in(env, b, written_in(env, v, acc))
+        core.Case(s, arms, _) -> arms.fold(written_in(env, s, acc), fn(a, arm) {
+            written_in(env, arm.body, a)
+        })
+        core.Field(o, _, _, _) -> written_in(env, o, acc)
+        _ -> acc
+    }
+}
+
+fn slots_of(f: Fn_Info, fields: [String]) -> [Slot] {
+    list.range(0, f.params.length())
+        .flat_map(fn(j) {
+            let name = f.params.get(j).map(fn(p: ast.Param) { p.name }).unwrap_or("%")
+            if name.starts_with("%") {
+                []
+            } else {
+                let read = fields_read(name, f.body, [])
+                let returned = returns_alias([(name, j)], f.body).contains(j)
+                fields.filter(fn(fl) { returned or read.contains(fl) })
+                    .map(fn(fl) { { param: j, field: fl } })
+            }
+        })
+}
+
+fn returns_alias(names: [(String, Int)], e) -> [Int] {
+    case e {
+        core.Let(n, _, v, b, _) -> {
+            let inner = names.filter(fn(nj) { nj.0 != n })
+            let scope = case passed_param(names, v) {
+                Some(j) -> [(n, j), ..inner]
+                None -> inner
+            }
+            let through_join = case v {
+                core.Lambda([], _, kb, _) -> returns_alias(names, kb)
+                _ -> []
+            }
+            through_join.append(returns_alias(scope, b))
+        }
+        core.Case(_, arms, _) -> arms.flat_map(fn(a) {
+            let bound = pattern_names(a.pat)
+            returns_alias(names.filter(fn(nj) { !bound.contains(nj.0) }), a.body)
+        })
+        core.Call(core.Var(core.Ctor(_, _, _, _), _), args, _) -> args.flat_map(fn(a) {
+            returns_alias(names, a)
+        })
+        core.Call(core.Var(core.Prim(p), _), args, _) if p.starts_with(RECORD) -> args.flat_map(
+            fn(a) { returns_alias(names, a) }
+        )
+        _ -> case passed_param(names, e) {
+            Some(j) -> [j]
+            None -> []
+        }
+    }
+}
+
+type Pass = { param: Int, callee: String, position: Int }
+
+fn passes(f: Fn_Info) -> [Pass] {
+    let names = f.params.enumerate().map(fn(ip) { (ip.1.name, ip.0) })
+    passes_in(names, f.body, [])
+}
+
+fn passed_param(names: [(String, Int)], a) -> Option(Int) {
+    case a {
+        core.Var(core.Local(n), _) -> lookup(names, n)
+        core.Call(core.Var(core.Prim(p), _), [base, .._], _) if p.starts_with(
+            RECORD_SET
+        ) -> passed_param(names, base)
+        _ -> None
+    }
+}
+
+fn passes_in(names: [(String, Int)], e, acc: [Pass]) -> [Pass] {
+    case e {
+        core.Call(c, args, _) -> {
+            let here = case c {
+                core.Var(core.Global(m, n), _) if m != ARRAY -> args.enumerate()
+                    .fold(acc, fn(a, ia) {
+                        case passed_param(names, ia.1) {
+                            Some(j) -> [
+                                { param: j, callee: key(m, base_name(n)), position: ia.0 },
+                                ..a
+                            ]
+                            None -> a
+                        }
+                    })
+                _ -> acc
+            }
+            args.fold(passes_in(names, c, here), fn(a, x) { passes_in(names, x, a) })
+        }
+        core.Lambda(_, _, b, _) -> passes_in(names, b, acc)
+        core.Let(n, _, v, b, _) -> {
+            let inner = names.filter(fn(nj) { nj.0 != n })
+            let scope = case passed_param(names, v) {
+                Some(j) -> [(n, j), ..inner]
+                None -> inner
+            }
+            passes_in(scope, b, passes_in(names, v, acc))
+        }
+        core.Case(s, arms, _) -> arms.fold(passes_in(names, s, acc), fn(a, arm) {
+            passes_in(names, arm.body, a)
+        })
+        core.Field(o, _, _, _) -> passes_in(names, o, acc)
+        _ -> acc
+    }
+}
+
+fn spread_slots(fns: dict.Dict(String, Fn_Info), slots: dict.Dict(String, [Slot])) -> dict.Dict(
+    String,
+    [Slot]
+) {
+    let edges = fns.fold(dict.new(), fn(acc, k, f) { acc.insert(k, passes(f)) })
+    spread_round(edges, slots)
+}
+
+fn spread_round(edges: dict.Dict(String, [Pass]), slots: dict.Dict(String, [Slot])) -> dict.Dict(
+    String,
+    [Slot]
+) {
+    let next = slots.fold(slots, fn(acc, k, ss: [Slot]) {
+        let more = edges.get(k)
+            .unwrap_or([])
+            .flat_map(fn(e: Pass) {
+                slots.get(e.callee)
+                    .unwrap_or([])
+                    .filter(fn(sl: Slot) { sl.param == e.position })
+                    .map(fn(sl: Slot) { { param: e.param, field: sl.field } })
+            })
+            .filter(fn(sl) { !ss.contains(sl) })
+            .unique()
+        if more.is_empty() { acc } else { acc.insert(k, ss.append(more)) }
+    })
+    if next.fold(0, fn(a, _, v) { a + v.length() }) == slots.fold(0, fn(a, _, v) {
+        a + v.length()
+    }) {
+        slots
+    } else {
+        spread_round(edges, next)
+    }
+}
+
+fn used_whole(n, e) -> Bool {
+    case e {
+        core.Var(core.Local(m), _) -> m == n
+        core.Field(core.Var(core.Local(_), _), _, _, _) -> false
+        core.Field(o, _, _, _) -> used_whole(n, o)
+        core.Lambda(_, _, b, _) -> used_whole(n, b)
+        core.Call(c, args, _) -> used_whole(n, c) or args.any(fn(a) { used_whole(n, a) })
+        core.Let(_, _, v, b, _) -> used_whole(n, v) or used_whole(n, b)
+        core.Case(s, arms, _) -> used_whole(n, s) or arms.any(fn(a) { used_whole(n, a.body) })
+        _ -> false
+    }
+}
+
+fn fields_read(n, e, acc: [String]) -> [String] {
+    case e {
+        core.Field(core.Var(core.Local(m), _), name, _, _) -> if m == n {
+            [name, ..acc]
+        } else {
+            acc
+        }
+        core.Field(o, _, _, _) -> fields_read(n, o, acc)
+        core.Lambda(_, _, b, _) -> fields_read(n, b, acc)
+        core.Call(c, args, _) -> args.fold(fields_read(n, c, acc), fn(a, x) {
+            fields_read(n, x, a)
+        })
+        core.Let(_, _, v, b, _) -> fields_read(n, b, fields_read(n, v, acc))
+        core.Case(s, arms, _) -> arms.fold(fields_read(n, s, acc), fn(a, arm) {
+            fields_read(n, arm.body, a)
+        })
+        _ -> acc
+    }
+}
+
+fn consume(st: Scan) -> Scan {
+    if st.consumed { { ..st, bad: true } } else { { ..st, consumed: true, used: true } }
+}
+
+fn touched(st: Scan) -> Bool {
+    st.used or st.bad or st.consumed
+}
+
+fn apply(st: Scan, summary: Scan) -> Scan {
+    if summary.bad {
+        { ..st, bad: true }
+    } else if summary.consumed {
+        let st2 = consume(st)
+        { ..st2, wrote: st2.wrote or summary.wrote }
+    } else if summary.used {
+        read(st)
+    } else {
+        st
+    }
+}
+
+fn read(st: Scan) -> Scan {
+    if st.consumed { { ..st, bad: true } } else { { ..st, used: true } }
+}
+
+fn path_of(e) -> Option([String]) {
+    case e {
+        core.Var(core.Local(n), _) -> Some([n])
+        core.Field(o, name, _, _) -> path_of(o).map(fn(p) { p.append([name]) })
+        _ -> None
+    }
+}
+
+fn is_prefix(p: [String], x: [String]) -> Bool {
+    p.length() < x.length() and x.take(p.length()) == p
+}
+
+fn rel(e, x: [String]) -> Rel {
+    case path_of(e) {
+        None -> NotPath
+        Some(p) -> if p.first() != x.first() {
+            Other
+        } else if p == x {
+            Exact
+        } else if is_prefix(p, x) {
+            Prefix(x.drop(p.length()))
+        } else if is_prefix(x, p) {
+            Extends
+        } else {
+            Sibling
+        }
+    }
+}
+
+fn mentions(x, e) {
+    case e {
+        core.Var(core.Local(n), _) -> n == x
+        core.Lambda(_, _, b, _) -> mentions(x, b)
+        core.Call(c, args, _) -> mentions(x, c) or args.any(fn(a) { mentions(x, a) })
+        core.Let(_, _, v, b, _) -> mentions(x, v) or mentions(x, b)
+        core.Case(s, arms, _) -> mentions(x, s) or arms.any(fn(a) { mentions(x, a.body) })
+        core.Field(o, _, _, _) -> mentions(x, o)
+        _ -> false
+    }
+}
+
+fn free_in(x: String, e) -> Bool {
+    case e {
+        core.Var(core.Local(n), _) -> n == x
+        core.Lambda(ps, _, b, _) -> !ps.any(fn(p: ast.Param) { p.name == x }) and free_in(x, b)
+        core.Call(c, args, _) -> free_in(x, c) or args.any(fn(a) { free_in(x, a) })
+        core.Let(n, _, v, b, _) -> free_in(x, v) or n != x and free_in(x, b)
+        core.Case(s, arms, _) -> free_in(x, s) or
+            arms.any(fn(a) { !pattern_names(a.pat).contains(x) and free_in(x, a.body) })
+        core.Field(o, _, _, _) -> free_in(x, o)
+        _ -> false
+    }
+}
+
+fn pattern_names(p) {
+    case p {
+        core.Bind(n) -> [n]
+        core.PCtor(_, bs) -> bs
+    }
+}
+
+fn lookup(pairs: [(String, a)], name: String) -> Option(a) {
+    pairs.find(fn(p) { p.0 == name }).map(fn(p) { p.1 })
+}
+
+fn is_ctor(callee) -> Bool {
+    case callee {
+        core.Var(core.Ctor(_, _, _, _), _) -> true
+        core.Var(core.Prim(p), _) -> p.starts_with(RECORD)
+        _ -> false
+    }
+}
+
+fn updated_fields(p: String) -> [String] {
+    p.substring(RECORD_SET.length(), p.length()).split("|").get(1).unwrap_or("").split(".")
+}
+
+fn position_kind(env: Env, callee, j: Int) -> Int {
+    case callee {
+        core.Var(core.Global(m, n), _) if m == ARRAY -> if lookup(OWNED_OPS, array_op(n))
+            .is_some() and
+            j == 0 {
+            OWN
+        } else if lookup(READS, array_op(n)).map(fn(ps) { ps.contains(j) }).unwrap_or(false) {
+            READ
+        } else {
+            ESC
+        }
+        core.Var(core.Global(m, n), _) -> env.classes.get(key(m, base_name(n)))
+            .flat_map(fn(cs: [Int]) { cs.get(j) })
+            .unwrap_or(ESC)
+        core.Var(core.Prim(p), _) if p == ARRAY_FOLD and j == 1 -> OWN
+        core.Var(core.Prim(p), _) if is_owned_prim(p) -> if j == 0 { OWN } else { ESC }
+        core.Var(core.Local(k), _) -> loop_info(env, k)
+            .flat_map(fn(l: Local_Loop) { l.classes.get(j) })
+            .unwrap_or(ESC)
+        _ -> ESC
+    }
+}
+
+fn is_array_fold(c) -> Bool {
+    case c {
+        core.Var(core.Prim(p), _) -> p == ARRAY_FOLD
+        _ -> false
+    }
+}
+
+fn is_join(n: String, v, body) -> Bool {
+    n.starts_with("%") and case v {
+        core.Lambda([], _, _, _) -> only_called(n, body)
+        _ -> false
+    }
+}
+
+fn only_called(n, e) -> Bool {
+    case e {
+        core.Var(core.Local(m), _) -> m != n
+        core.Call(core.Var(core.Local(m), _), [], _) if m == n -> true
+        core.Call(c, args, _) -> only_called(n, c) and args.all(fn(a) { only_called(n, a) })
+        core.Lambda(_, _, b, _) -> only_called(n, b)
+        core.Let(_, _, v, b, _) -> only_called(n, v) and only_called(n, b)
+        core.Case(s, arms, _) -> only_called(n, s) and arms.all(fn(a) { only_called(n, a.body) })
+        core.Field(o, _, _, _) -> only_called(n, o)
+        _ -> true
+    }
+}
+
+fn is_local_loop(n: String, v, b) -> Bool {
+    n.starts_with("%hof") and case v {
+        core.Lambda(ps, _, body, _) -> !ps.is_empty() and
+            only_applied(n, body) and
+            only_applied(n, b) and
+            outer_calls(n, b) == 1
+        _ -> false
+    }
+}
+
+fn only_applied(n, e) -> Bool {
+    case e {
+        core.Var(core.Local(m), _) -> m != n
+        core.Call(core.Var(core.Local(m), _), args, _) if m == n -> args.all(fn(a) {
+            only_applied(n, a)
+        })
+        core.Call(c, args, _) -> only_applied(n, c) and args.all(fn(a) { only_applied(n, a) })
+        core.Lambda(_, _, body, _) -> only_applied(n, body)
+        core.Let(m, _, v, body, _) -> m != n and only_applied(n, v) and only_applied(n, body)
+        core.Case(s, arms, _) -> only_applied(n, s) and
+            arms.all(fn(a) { !pattern_names(a.pat).contains(n) and only_applied(n, a.body) })
+        core.Field(o, _, _, _) -> only_applied(n, o)
+        _ -> true
+    }
+}
+
+fn outer_calls(n, e) -> Int {
+    case e {
+        core.Call(core.Var(core.Local(m), _), args, _) if m == n -> 1 + args.fold(0, fn(acc, a) {
+            acc + outer_calls(n, a)
+        })
+        core.Call(c, args, _) -> args.fold(outer_calls(n, c), fn(acc, a) {
+            acc + outer_calls(n, a)
+        })
+        core.Lambda(_, _, body, _) -> outer_calls(n, body)
+        core.Let(_, _, v, body, _) -> outer_calls(n, v) + outer_calls(n, body)
+        core.Case(s, arms, _) -> arms.fold(outer_calls(n, s), fn(acc, a) {
+            acc + outer_calls(n, a.body)
+        })
+        core.Field(o, _, _, _) -> outer_calls(n, o)
+        _ -> 0
+    }
+}
+
+fn loop_parts(v) -> ([String], core.Expr) {
+    case v {
+        core.Lambda(ps, _, body, _) -> (ps.map(fn(p: ast.Param) { p.name }), body)
+        _ -> ([], v)
+    }
+}
+
+fn with_loop(env: Env, n: String, v) -> Env {
+    case env.loop_table.get(n) {
+        Some(l) -> { ..env, loops: [(n, l), ..env.loops] }
+        None -> settle_new_loop(env, n, v)
+    }
+}
+
+fn array_users(fns: dict.Dict(String, Fn_Info)) -> dict.Dict(String, Bool) {
+    let callers = fns.fold(dict.new(), fn(acc, k, f: Fn_Info) {
+        globals_in(f.body, [])
+            .unique()
+            .fold(acc, fn(a, callee) { a.insert(callee, [k, ..a.get(callee).unwrap_or([])]) })
+    })
+    let direct = fns.fold([], fn(acc, k, f: Fn_Info) {
+        if touches_array(f.body) { [k, ..acc] } else { acc }
+    })
+    spread_users(callers, direct, dict.new())
+}
+
+fn spread_users(
+    callers: dict.Dict(String, [String]),
+    work: [String],
+    found: dict.Dict(String, Bool)
+) -> dict.Dict(String, Bool) {
+    case work {
+        [] -> found
+        [k, ..rest] -> if found.has_key(k) {
+            spread_users(callers, rest, found)
+        } else {
+            spread_users(callers, callers.get(k).unwrap_or([]).append(rest), found.insert(k, true))
+        }
+    }
+}
+
+fn uses_arrays(env: Env, v) -> Bool {
+    touches_array(v) or
+        !loops_called(v, [])
+        .is_empty() or
+        globals_in(v, [])
+        .any(fn(k) { env.array_fns.has_key(k) })
+}
+
+fn settle_all(env: Env) -> Env {
+    let found = env.fns.fold([], fn(acc, k, f: Fn_Info) {
+        if env.array_fns.has_key(k) { loops_in(f.body, acc) } else { acc }
+    })
+        .filter(fn(nv) { uses_arrays(env, nv.1) })
+        .reverse()
+    settle_table(env, found, env.loop_table, 0)
+}
+
+fn settle_table(
+    env: Env,
+    found: [(String, core.Expr)],
+    previous: dict.Dict(String, Local_Loop),
+    round: Int
+) -> Env {
+    let table = found.fold(previous, fn(t, nv) {
+        let (n, v) = nv
+        let here = { ..env, loop_table: t }
+        case t.get(n) {
+            Some(old) if old.deps == loop_deps(here, v) -> t
+            _ -> {
+                let settled = settle_new_loop(here, n, v)
+                case lookup(settled.loops, n) {
+                    Some(l) -> t.insert(n, l)
+                    None -> t.delete(n)
+                }
+            }
+        }
+    })
+    if table.to_list() == previous.to_list() {
+        { ..env, loop_table: table }
+    } else if round >= ROUNDS {
+        { ..env, loop_table: dict.new() }
+    } else {
+        settle_table(env, found, table, round + 1)
+    }
+}
+
+fn loops_in(e, acc: [(String, core.Expr)]) -> [(String, core.Expr)] {
+    case e {
+        core.Let(n, _, v, b, _) -> {
+            let inner = loops_in(b, loops_in(v, acc))
+            if is_local_loop(n, v, b) { [(n, v), ..inner] } else { inner }
+        }
+        core.Lambda(_, _, b, _) -> loops_in(b, acc)
+        core.Call(c, args, _) -> args.fold(loops_in(c, acc), fn(a, x) { loops_in(x, a) })
+        core.Case(sub, arms, _) -> arms.fold(loops_in(sub, acc), fn(a, arm) {
+            loops_in(arm.body, a)
+        })
+        core.Field(o, _, _, _) -> loops_in(o, acc)
+        _ -> acc
+    }
+}
+
+fn loop_deps(env: Env, v) -> [(String, String)] {
+    let globals = globals_in(v, [])
+        .unique()
+        .map(fn(k) {
+            (
+                k,
+                string.show(
+                    (
+                        env.classes.get(k),
+                        env.writes.get(k),
+                        env.fresh.get(k),
+                        env.slot_classes.get(k)
+                    )
+                )
+            )
+        })
+    let locals = loops_called(v, [])
+        .unique()
+        .map(fn(n) {
+            (
+                n,
+                string.show(
+                    env.loop_table.get(n)
+                        .map(fn(l: Local_Loop) { (l.classes, l.writes, l.returns) })
+                )
+            )
+        })
+    globals.append(locals)
+}
+
+fn loops_called(e, acc: [String]) -> [String] {
+    case e {
+        core.Var(core.Local(n), _) -> if n.starts_with("%hof") { [n, ..acc] } else { acc }
+        core.Call(c, args, _) -> args.fold(loops_called(c, acc), fn(a, x) { loops_called(x, a) })
+        core.Lambda(_, _, b, _) -> loops_called(b, acc)
+        core.Let(_, _, v, b, _) -> loops_called(b, loops_called(v, acc))
+        core.Case(sub, arms, _) -> arms.fold(loops_called(sub, acc), fn(a, arm) {
+            loops_called(arm.body, a)
+        })
+        core.Field(o, _, _, _) -> loops_called(o, acc)
+        _ -> acc
+    }
+}
+
+fn settle_new_loop(env: Env, n: String, v) -> Env {
+    let (names, body) = loop_parts(v)
+    let start = {
+        params: names,
+        classes: names.map(fn(_) { OWN }),
+        writes: names.map(fn(_) { false }),
+        returns: Some([]),
+        deps: loop_deps(env, v)
+    }
+    settle_loop(env, n, names, body, start, 0)
+}
+
+fn settle_loop(env: Env, n: String, names: [String], body, guess: Local_Loop, round: Int) -> Env {
+    let env2 = { ..env, loops: [(n, guess), ..env.loops] }
+    let guessed = names.zip(guess.classes).filter(fn(qc) { qc.1 == OWN }).map(fn(qc) { qc.0 })
+    let calls = self_args(n, body, [])
+    let scans = names.map(fn(q) {
+        scan(env2, [q], body, true, { consumed: false, bad: false, used: false, wrote: false })
+    })
+    let classes = names.enumerate()
+        .map(fn(jq) {
+            let (j, q) = jq
+            let fed = calls.all(fn(args) {
+                args.get(j).map(fn(a) { fresh(env2, guessed, a) }).unwrap_or(false)
+            })
+            let st = scans.get(j)
+                .unwrap_or({ consumed: false, bad: true, used: false, wrote: false })
+            if !fed or q.starts_with("%") or st.bad {
+                ESC
+            } else if st.consumed {
+                OWN
+            } else if st.used {
+                READ
+            } else {
+                UNUSED
+            }
+        })
+    let writes = scans.map(fn(st: Scan) { st.wrote })
+    let owned_params = names.zip(classes).filter(fn(qc) { qc.1 == OWN }).map(fn(qc) { qc.0 })
+    let next = {
+        params: names,
+        classes: classes,
+        writes: writes,
+        returns: canonical(fresh_paths(env2, owned_params, body)),
+        deps: guess.deps
+    }
+    if next == guess or round >= ROUNDS {
+        { ..env, loops: [(n, next), ..env.loops] }
+    } else {
+        settle_loop(env, n, names, body, next, round + 1)
+    }
+}
+
+fn self_args(n, e, acc: [[core.Expr]]) -> [[core.Expr]] {
+    case e {
+        core.Call(core.Var(core.Local(m), _), args, _) if m == n -> args.fold(
+            [args, ..acc],
+            fn(a, x) { self_args(n, x, a) }
+        )
+        core.Call(c, args, _) -> args.fold(self_args(n, c, acc), fn(a, x) { self_args(n, x, a) })
+        core.Lambda(_, _, body, _) -> self_args(n, body, acc)
+        core.Let(_, _, v, body, _) -> self_args(n, body, self_args(n, v, acc))
+        core.Case(sub, arms, _) -> arms.fold(self_args(n, sub, acc), fn(a, arm) {
+            self_args(n, arm.body, a)
+        })
+        core.Field(o, _, _, _) -> self_args(n, o, acc)
+        _ -> acc
+    }
+}
+
+fn loop_info(env: Env, k: String) -> Option(Local_Loop) {
+    case lookup(env.loops, k) {
+        Some(l) -> Some(l)
+        None -> env.loop_table.get(k)
+    }
+}
+
+fn loop_result(env: Env, owned: [String], k: String, args) -> Option(Option([String])) {
+    loop_info(env, k)
+        .map(fn(l: Local_Loop) {
+            let all_handed = l.classes.enumerate()
+                .all(fn(jc) {
+                    let (j, c) = jc
+                    c != OWN or
+                        args.get(j)
+                        .map(fn(a) { handed_over(env, owned, a) })
+                        .unwrap_or(false)
+                })
+            if all_handed { l.returns } else { Some([]) }
+        })
+}
+
+fn join_body(v) {
+    case v {
+        core.Lambda(_, _, b, _) -> b
+        _ -> v
+    }
+}
+
+fn with_join(env: Env, n: String, v) -> Env {
+    { ..env, joins: [(n, join_body(v)), ..env.joins] }
+}
+
+fn calls_join_using(env: Env, e) -> Bool {
+    env.join_scans.any(fn(j) {
+        let summary: Scan = j.1
+        touched(summary) and calls_local(j.0, e)
+    })
+}
+
+fn calls_local(n, e) -> Bool {
+    case e {
+        core.Var(core.Local(m), _) -> m == n
+        core.Call(c, args, _) -> calls_local(n, c) or args.any(fn(a) { calls_local(n, a) })
+        core.Lambda(_, _, b, _) -> calls_local(n, b)
+        core.Let(_, _, v, b, _) -> calls_local(n, v) or calls_local(n, b)
+        core.Case(s, arms, _) -> calls_local(n, s) or arms.any(fn(a) { calls_local(n, a.body) })
+        core.Field(o, _, _, _) -> calls_local(n, o)
+        _ -> false
+    }
+}
+
+fn slot_kind(env: Env, callee, j: Int, rest: [String]) -> Int {
+    case callee {
+        core.Var(core.Prim(p), _) if p.starts_with(RECORD_SET) and
+            j == 0 -> if updated_fields(p)
+            .contains(rest.first().unwrap_or("")) {
+            UNUSED
+        } else {
+            OWN
+        }
+        core.Var(core.Global(m, n), _) if m != ARRAY and rest.length() == 1 -> {
+            let k = key(m, base_name(n))
+            let field = rest.first().unwrap_or("")
+            case env.slot_classes.get(k).flat_map(fn(d) { d.get(slot_key(j, field)) }) {
+                Some(class) -> class
+                None -> {
+                    let whole = env.whole_uses.get(k).flat_map(fn(ws: [Bool]) { ws.get(j) })
+                    let read = env.reads.get(k)
+                        .flat_map(fn(rs: [[String]]) { rs.get(j) })
+                        .unwrap_or([field])
+                    if whole == Some(false) and !read.contains(field) { UNUSED } else { ESC }
+                }
+            }
+        }
+        _ -> ESC
+    }
+}
+
+fn arg_kind(env: Env, callee, j: Int, rest: [String]) -> Int {
+    if is_ctor(callee) or is_array_fold(callee) and j == 1 {
+        OWN
+    } else if rest.is_empty() {
+        position_kind(env, callee, j)
+    } else {
+        slot_kind(env, callee, j, rest)
+    }
+}
+
+fn reaches(r: Rel) -> Bool {
+    case r {
+        Exact | Prefix(_) -> true
+        _ -> false
+    }
+}
+
+fn rest_of(r: Rel) -> [String] {
+    case r {
+        Prefix(rest) -> rest
+        _ -> []
+    }
+}
+
+fn scan(env: Env, x: [String], e, tail: Bool, st: Scan) -> Scan {
+    let head = x.first().unwrap_or("")
+    if st.bad {
+        st
+    } else {
+        case rel(e, x) {
+            Exact | Prefix(_) -> if tail { consume(st) } else { { ..st, bad: true } }
+            Extends -> read(st)
+            Sibling | Other -> st
+            NotPath -> case e {
+                core.Lambda(ps, _, b, _) -> if !ps.any(fn(p: ast.Param) { p.name == head }) and
+                    free_in(head, b) {
+                    { ..st, bad: true }
+                } else {
+                    st
+                }
+                core.Let(n, _, v, b, _) if is_join(n, v, b) -> {
+                    let summary = scan(
+                        env,
+                        x,
+                        join_body(v),
+                        tail,
+                        { consumed: false, bad: false, used: false, wrote: false }
+                    )
+                    scan(
+                        { ..with_join(env, n, v), join_scans: [(n, summary), ..env.join_scans] },
+                        x,
+                        b,
+                        tail,
+                        st
+                    )
+                }
+                core.Let(n, _, v, b, _) if env.loop_table.has_key(n) -> {
+                    let st1 = scan(env, x, v, false, st)
+                    if n == head { st1 } else { scan(with_loop(env, n, v), x, b, tail, st1) }
+                }
+                core.Let(n, _, v, b, _) if reaches(rel(v, x)) and
+                    n != head and
+                    !used_where_rebound(n, head, b) -> scan(env, x, substitute(n, v, b), tail, st)
+                core.Let(n, _, v, b, _) if reaches(rel(v, x)) -> {
+                    let fresh_scan = { consumed: false, bad: false, used: false, wrote: false }
+                    let by_alias = scan(env, [n].append(rest_of(rel(v, x))), b, tail, fresh_scan)
+                    let by_name = if n == head {
+                        fresh_scan
+                    } else {
+                        scan(env, x, b, tail, fresh_scan)
+                    }
+                    if touched(by_alias) and touched(by_name) {
+                        if by_alias.bad or by_name.bad or by_alias.consumed or by_name.consumed {
+                            { ..st, bad: true }
+                        } else {
+                            read(st)
+                        }
+                    } else if touched(by_alias) {
+                        apply(st, by_alias)
+                    } else {
+                        apply(st, by_name)
+                    }
+                }
+                core.Let(n, _, core.Lambda(ps, r, lb, lsp), b, _) if n != head and
+                    only_folded(n, b) -> scan(
+                    { ..env, lambdas: [(n, core.Lambda(ps, r, lb, lsp)), ..env.lambdas] },
+                    x,
+                    b,
+                    tail,
+                    st
+                )
+                core.Let(n, _, v, b, _) -> {
+                    let st1 = scan(env, x, v, false, st)
+                    if n == head and st1.bad {
+                        rebound(env, x, v, st, st1)
+                    } else if n == head {
+                        st1
+                    } else if st1.bad {
+                        moved_through_let(env, x, n, v, b, tail, st)
+                    } else {
+                        scan(env, x, b, tail, st1)
+                    }
+                }
+                core.Call(core.Var(core.Local(k), _), [], _) if lookup(env.join_scans, k)
+                    .is_some() -> case lookup(env.join_scans, k) {
+                    Some(summary) -> apply(st, summary)
+                    None -> st
+                }
+                core.Case(s, arms, _) if reaches(rel(s, x)) -> {
+                    let outs = arms.map(fn(a) {
+                        destructured(env, x, rest_of(rel(s, x)), a, tail)
+                    })
+                    apply(st, {
+                        consumed: outs.any(fn(o: Scan) { o.consumed }),
+                        bad: outs.any(fn(o: Scan) { o.bad }),
+                        used: outs.any(fn(o: Scan) { o.used }),
+                        wrote: outs.any(fn(o: Scan) { o.wrote })
+                    })
+                }
+                core.Case(s, arms, _) -> {
+                    let st1 = scan(env, x, s, false, st)
+                    let outs = arms.map(fn(a) {
+                        if pattern_names(a.pat).contains(head) {
+                            if calls_join_using(env, a.body) { { ..st1, bad: true } } else { st1 }
+                        } else {
+                            scan(env, x, a.body, tail, st1)
+                        }
+                    })
+                    {
+                        consumed: outs.any(fn(o: Scan) { o.consumed }),
+                        bad: st1.bad or outs.any(fn(o: Scan) { o.bad }),
+                        used: outs.any(fn(o: Scan) { o.used }) or st1.used,
+                        wrote: outs.any(fn(o: Scan) { o.wrote }) or st1.wrote
+                    }
+                }
+                core.Field(o, _, _, _) -> scan(env, x, o, false, st)
+                core.Call(c, [items, init, f], _) if is_array_fold(c) and
+                    !reaches(rel(init, x)) and
+                    borrowed_body(env, head, f).is_some() -> {
+                    let fresh_scan = { consumed: false, bad: false, used: false, wrote: false }
+                    let inside = case borrowed_body(env, head, f) {
+                        Some(b) -> scan(env, x, b, false, fresh_scan)
+                        None -> { ..fresh_scan, bad: true }
+                    }
+                    let st1 = scan(env, x, init, true, scan(env, x, items, false, st))
+                    if inside.bad or inside.consumed {
+                        { ..st1, bad: true }
+                    } else if inside.used {
+                        read(st1)
+                    } else {
+                        st1
+                    }
+                }
+                core.Call(c, args, _) -> {
+                    let rels = args.map(fn(a) { rel(a, x) })
+                    let st1 = args.zip(rels)
+                        .enumerate()
+                        .fold(scan(env, x, c, false, st), fn(acc, jar) {
+                            let (j, ar) = jar
+                            if reaches(ar.1) {
+                                acc
+                            } else {
+                                scan(env, x, ar.0, arg_kind(env, c, j, []) == OWN, acc)
+                            }
+                        })
+                    let positions = list.range(0, args.length())
+                        .filter(fn(j) { rels.get(j).map(reaches).unwrap_or(false) })
+                    if positions.is_empty() {
+                        st1
+                    } else {
+                        let kinds = positions.map(fn(j) {
+                            arg_kind(env, c, j, rels.get(j).map(rest_of).unwrap_or([]))
+                        })
+                        let owns = kinds.filter(fn(k) { k == OWN }).length()
+                        let folded_while_read = is_array_fold(c) and
+                            positions.contains(1) and
+                            [0, 2].any(fn(j) {
+                                args.get(j).map(fn(a) { mentions(head, a) }).unwrap_or(false)
+                            })
+                        if kinds.contains(ESC) or
+                            owns > 1 or
+                            owns == 1 and
+                            positions.length() > 1 or
+                            folded_while_read {
+                            { ..st1, bad: true }
+                        } else if owns == 1 {
+                            let writes = positions.any(fn(j) {
+                                writes_at(env, c, j, rels.get(j).map(rest_of).unwrap_or([]))
+                            })
+                            let st2 = consume(st1)
+                            if writes { { ..st2, wrote: true } } else { st2 }
+                        } else if kinds.contains(READ) {
+                            read(st1)
+                        } else {
+                            st1
+                        }
+                    }
+                }
+                _ -> st
+            }
+        }
+    }
+}
+
+fn borrowed_body(env: Env, head: String, f) -> Option(core.Expr) {
+    case fold_lambda(env, f) {
+        Some(core.Lambda(ps, _, b, _)) if !ps.any(fn(p: ast.Param) { p.name == head }) and
+            free_in(head, b) -> Some(b)
+        _ -> None
+    }
+}
+
+fn only_folded(n: String, e) -> Bool {
+    folded_uses(n, e) == 1 and !free_in(n, without_folds(n, e))
+}
+
+fn folded_uses(n: String, e) -> Int {
+    case e {
+        core.Call(c, [items, init, core.Var(core.Local(m), _)], _) if is_array_fold(c) and
+            m == n -> 1 + folded_uses(n, items) + folded_uses(n, init)
+        core.Call(c, args, _) -> args.fold(folded_uses(n, c), fn(acc, a) { acc + folded_uses(n, a) })
+        core.Let(m, _, v, b, _) -> folded_uses(n, v) + if m == n { 0 } else { folded_uses(n, b) }
+        core.Case(s, arms, _) -> arms.fold(folded_uses(n, s), fn(acc, a) {
+            if pattern_names(a.pat).contains(n) { acc } else { acc + folded_uses(n, a.body) }
+        })
+        core.Field(o, _, _, _) -> folded_uses(n, o)
+        _ -> 0
+    }
+}
+
+fn without_folds(n: String, e) -> core.Expr {
+    let go = fn(x) { without_folds(n, x) }
+    case e {
+        core.Call(c, [items, init, core.Var(core.Local(m), vsp)], sp) if is_array_fold(c) and
+            m == n -> core.Call(c, [go(items), go(init), core.Lit(core.LInt("0"), vsp)], sp)
+        core.Call(c, args, sp) -> core.Call(go(c), args.map(go), sp)
+        core.Lambda(ps, r, b, sp) -> core.Lambda(ps, r, go(b), sp)
+        core.Let(m, a, v, b, sp) -> core.Let(m, a, go(v), go(b), sp)
+        core.Case(s, arms, sp) -> core.Case(
+            go(s),
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            sp
+        )
+        core.Field(o, f, i, sp) -> core.Field(go(o), f, i, sp)
+        _ -> e
+    }
+}
+
+fn used_where_rebound(n: String, root: String, e) -> Bool {
+    case e {
+        core.Lambda(ps, _, b, _) -> if ps.any(fn(p: ast.Param) { p.name == n }) {
+            false
+        } else if ps.any(fn(p: ast.Param) { p.name == root }) {
+            free_in(n, b)
+        } else {
+            used_where_rebound(n, root, b)
+        }
+        core.Call(c, args, _) -> used_where_rebound(n, root, c) or
+            args.any(fn(a) { used_where_rebound(n, root, a) })
+        core.Let(m, _, v, b, _) -> used_where_rebound(n, root, v) or if m == n {
+            false
+        } else if m == root {
+            free_in(n, b)
+        } else {
+            used_where_rebound(n, root, b)
+        }
+        core.Case(s, arms, _) -> used_where_rebound(n, root, s) or
+            arms.any(fn(a) {
+                let names = pattern_names(a.pat)
+                if names.contains(n) {
+                    false
+                } else if names.contains(root) {
+                    free_in(n, a.body)
+                } else {
+                    used_where_rebound(n, root, a.body)
+                }
+            })
+        core.Field(o, _, _, _) -> used_where_rebound(n, root, o)
+        _ -> false
+    }
+}
+
+fn substitute(n: String, v, e) -> core.Expr {
+    let go = fn(x) { substitute(n, v, x) }
+    case e {
+        core.Var(core.Local(m), _) -> if m == n { v } else { e }
+        core.Lambda(ps, r, b, sp) -> if ps.any(fn(p: ast.Param) { p.name == n }) {
+            e
+        } else {
+            core.Lambda(ps, r, go(b), sp)
+        }
+        core.Call(c, args, sp) -> core.Call(go(c), args.map(go), sp)
+        core.Let(m, a, x, b, sp) -> core.Let(m, a, go(x), if m == n { b } else { go(b) }, sp)
+        core.Case(s, arms, sp) -> core.Case(
+            go(s),
+            arms.map(fn(a) {
+                if pattern_names(a.pat).contains(n) { a } else { { pat: a.pat, body: go(a.body) } }
+            }),
+            sp
+        )
+        core.Field(o, f, i, sp) -> core.Field(go(o), f, i, sp)
+        _ -> e
+    }
+}
+
+fn tuple_binder(a: core.Arm, idx: String) -> Option(String) {
+    case a.pat {
+        core.PCtor(core.Ctor("%builtin", _, "tuple", _), binds) -> Some(
+            binds.enumerate()
+                .find(fn(ib) { string.show(ib.0) == idx })
+                .map(fn(ib) { ib.1 })
+                .unwrap_or("_")
+        )
+        _ -> None
+    }
+}
+
+fn destructured(env: Env, x: [String], rest: [String], a: core.Arm, tail) -> Scan {
+    let head = x.first().unwrap_or("")
+    let fresh_scan = { consumed: false, bad: false, used: false, wrote: false }
+    let shadowed = pattern_names(a.pat).contains(head)
+    case rest, tuple_binder(a, rest.first().unwrap_or("")) {
+        [_, ..more], Some(nm) -> if shadowed and calls_join_using(env, a.body) {
+            { ..fresh_scan, bad: true }
+        } else {
+            let by_name = if shadowed { fresh_scan } else { scan(env, x, a.body, tail, fresh_scan) }
+            let by_alias = if nm == "_" or pattern_names(a.pat).filter(fn(b) { b == nm }).length() > 1 {
+                fresh_scan
+            } else {
+                scan(env, [nm].append(more), a.body, tail, fresh_scan)
+            }
+            if touched(by_name) and touched(by_alias) {
+                { ..fresh_scan, bad: true }
+            } else if touched(by_alias) {
+                by_alias
+            } else {
+                by_name
+            }
+        }
+        _, _ -> { ..fresh_scan, bad: true }
+    }
+}
+
+fn rebound(env: Env, x: [String], v, st: Scan, failed: Scan) -> Scan {
+    let flowed = scan(env, x, v, true, { consumed: false, bad: false, used: false, wrote: false })
+    if flowed.bad or !flowed.consumed { failed } else { apply(st, flowed) }
+}
+
+fn moved_through_let(env: Env, x: [String], n: String, v, b, tail: Bool, st: Scan) -> Scan {
+    let fresh_scan = { consumed: false, bad: false, used: false, wrote: false }
+    let flowed = scan(env, x, v, true, fresh_scan)
+    if flowed.bad or !flowed.consumed {
+        { ..st, bad: true }
+    } else {
+        let by_name = scan(env, x, b, tail, fresh_scan)
+        let by_alias = scan(env, [n], b, tail, fresh_scan)
+        if touched(by_name) or by_alias.bad {
+            { ..st, bad: true }
+        } else {
+            let moved = apply(st, flowed)
+            { ..moved, wrote: moved.wrote or by_alias.wrote }
+        }
+    }
+}
+
+fn owned_ok(env: Env, x: [String], body, tail) -> Bool {
+    let st = scan(env, x, body, tail, { consumed: false, bad: false, used: false, wrote: false })
+    !st.bad
+}
+
+const FRESH_PRIMS: [String] = [
+    "prim_set",
+    "prim_push",
+    "prim_set_owned",
+    "prim_push_owned",
+    "prim_generate",
+    "prim_from_list",
+    "prim_map",
+    "prim_slice",
+    "prim_append"
+]
+
+fn fresh_items(e) {
+    case e {
+        core.Call(core.Var(core.Global(m, p), _), _, _) -> m == ARRAY and FRESH_PRIMS.contains(p)
+        core.Call(core.Var(core.Prim(p), _), _, _) -> FRESH_PRIMS.any(fn(f) {
+            p == "tody_array:" + f.substring(5, f.length())
+        })
+        _ -> false
+    }
+}
+
+fn without(owned: [String], n: String) -> [String] {
+    owned.filter(fn(o) { o != n and !o.starts_with(n + ".") })
+}
+
+fn without_all(owned: [String], names: [String]) -> [String] {
+    names.fold(owned, without)
+}
+
+fn paths_under(owned: [String], root: String) -> [String] {
+    owned.flat_map(fn(o) {
+        if o == root {
+            [""]
+        } else if o.starts_with(root + ".") {
+            [o.substring(root.length() + 1, o.length())]
+        } else {
+            []
+        }
+    })
+}
+
+fn under(name: String, p: String) -> String {
+    if p == "" { name } else { "#{name}.#{p}" }
+}
+
+fn depth(p: String) -> Int {
+    if p == "" { 0 } else { p.split(".").length() }
+}
+
+fn meet(a: Option([String]), b: Option([String])) -> Option([String]) {
+    case a, b {
+        None, _ -> b
+        _, None -> a
+        Some(x), Some(y) -> Some(x.filter(fn(p) { y.contains(p) }))
+    }
+}
+
+fn join_all(parts: [Option([String])]) -> Option([String]) {
+    parts.fold(Some([]), fn(acc, p) {
+        case acc, p {
+            Some(a), Some(b) -> Some(a.append(b))
+            _, _ -> None
+        }
+    })
+}
+
+fn not_shared(env: Env, owned: [String], others: [core.Expr]) -> [String] {
+    let fresh_scan = { consumed: false, bad: false, used: false, wrote: false }
+    owned.filter(fn(o) {
+        !others.any(fn(e) { touched(scan(env, o.split("."), e, false, fresh_scan)) })
+    })
+}
+
+fn except_at(args: [core.Expr], i: Int) -> [core.Expr] {
+    args.enumerate().filter(fn(ja) { ja.0 != i }).map(fn(ja) { ja.1 })
+}
+
+fn named(
+    env: Env,
+    owned: [String],
+    names: [String],
+    args: [core.Expr],
+    beside: [core.Expr]
+) -> Option([String]) {
+    join_all(
+        names.zip(args)
+            .enumerate()
+            .map(fn(ina) {
+                let (i, na) = ina
+                fresh_paths(env, not_shared(env, owned, except_at(args, i).append(beside)), na.1)
+                    .map(fn(ps) {
+                        ps.map(fn(p) { under(na.0, p) })
+                            .filter(fn(p) { depth(p) <= MAX_PATH_DEPTH })
+                    })
+            })
+    )
+}
+
+fn fresh_paths(env: Env, owned: [String], e) -> Option([String]) {
+    case e {
+        core.Let(n, _, v, b, _) if is_join(n, v, b) -> fresh_paths(
+            {
+                ..with_join(env, n, v),
+                join_fresh: [(n, fresh_paths(env, owned, join_body(v))), ..env.join_fresh]
+            },
+            owned,
+            b
+        )
+        core.Let(n, _, v, b, _) if env.loop_table.has_key(n) -> fresh_paths(
+            with_loop(env, n, v),
+            without(owned, n),
+            b
+        )
+        core.Let(n, _, v, b, _) -> fresh_paths(env, bind(env, owned, n, v, b, true), b)
+        core.Call(core.Var(core.Local(k), _), args, _) if loop_info(env, k)
+            .is_some() -> loop_result(env, owned, k, args)
+            .unwrap_or(Some([]))
+        core.Call(core.Var(core.Local(k), _), [], _) if lookup(env.join_fresh, k)
+            .is_some() -> lookup(env.join_fresh, k)
+            .unwrap_or(Some([]))
+        core.Call(
+            core.Var(core.Prim(p), _),
+            [_, init, core.Lambda(ps, _, body, _)],
+            _
+        ) if p == ARRAY_FOLD -> {
+            let acc = ps.first().map(fn(q: ast.Param) { q.name }).unwrap_or("%")
+            Some(fold_threads(env, owned, init, acc, body))
+        }
+        core.Case(s, arms, _) -> if arms.is_empty() {
+            Some([])
+        } else {
+            arms.fold(None, fn(acc, a) {
+                meet(acc, fresh_paths(env, arm_owned(env, owned, s, a, true), a.body))
+            })
+        }
+        core.Call(core.Var(core.Prim(p), _), _, _) if NEVER_RETURN.contains(p) -> None
+        core.Call(core.Var(core.Prim(p), _), _, _) if is_owned_prim(p) -> Some([""])
+        core.Call(
+            core.Var(core.Ctor(m, "Array", "Array", _), _),
+            [inner],
+            _
+        ) if m == ARRAY -> Some(if fresh_items(inner) { [""] } else { [] })
+        core.Call(core.Var(core.Global(m, n), _), _, _) -> if m == ARRAY {
+            Some(if FRESH.contains(array_op(n)) { [""] } else { [] })
+        } else if env.fns.has_key(key(m, base_name(n))) {
+            env.fresh.get(key(m, n))
+        } else {
+            Some([])
+        }
+        core.Call(core.Var(core.Prim(p), _), args, _) if p.starts_with(RECORD) -> named(
+            env,
+            owned,
+            p.substring(RECORD.length(), p.length()).split("."),
+            args,
+            []
+        )
+        core.Call(core.Var(core.Prim(p), _), [base, ..vals], _) if p.starts_with(RECORD_SET) -> {
+            let updated = updated_fields(p)
+            let kept = fresh_paths(env, owned, base)
+                .map(fn(ps) {
+                    ps.filter(fn(q) {
+                        q != "" and !updated.contains(q.split(".").first().unwrap_or(""))
+                    })
+                })
+            join_all([kept, named(env, owned, updated, vals, [base])])
+        }
+        core.Call(core.Var(core.Ctor("%builtin", _, "tuple", _), _), args, _) -> named(
+            env,
+            owned,
+            list.range(0, args.length()).map(fn(i) { string.show(i) }),
+            args,
+            []
+        )
+        core.Field(o, name, _, _) if path_of(e).is_none() -> fresh_paths(env, owned, o)
+            .map(fn(ps) {
+                ps.flat_map(fn(q) {
+                    if q == name {
+                        [""]
+                    } else if q.starts_with(name + ".") {
+                        [q.substring(name.length() + 1, q.length())]
+                    } else {
+                        []
+                    }
+                })
+            })
+        _ -> case path_of(e) {
+            Some(p) -> Some(paths_under(owned, string.join(p, ".")))
+            None -> Some([])
+        }
+    }
+}
+
+fn fresh(env: Env, owned: [String], e) -> Bool {
+    case fresh_paths(env, owned, e) {
+        None -> true
+        Some(ps) -> ps.contains("")
+    }
+}
+
+fn handed_over(env, owned, e) {
+    fresh(env, owned, e)
+}
+
+fn path_names(n: String, p: String) -> [String] {
+    if p == "" { [n] } else { [n, ..p.split(".")] }
+}
+
+fn adopt(env: Env, owned: [String], n: String, found: Option([String]), body, tail) -> [String] {
+    let cands = case found {
+        Some(ps) -> ps
+        None -> ["", ..reachable_fields(env, n, body)]
+    }
+    cands.filter(fn(c) { owned_ok(env, path_names(n, c), body, tail) })
+        .map(fn(c) { under(n, c) })
+        .append(owned)
+}
+
+fn reachable_fields(env: Env, n: String, body) -> [String] {
+    if used_whole(n, body) {
+        env.fields
+    } else {
+        let read = fields_read(n, body, [])
+        env.fields.filter(fn(f) { read.contains(f) })
+    }
+}
+
+fn bind(env: Env, owned: [String], n: String, v, body, tail) -> [String] {
+    adopt(env, without(owned, n), n, fresh_paths(env, owned, v), body, tail)
+}
+
+fn component(found: Option([String]), i: Int) -> Option([String]) {
+    let idx = string.show(i)
+    found.map(fn(ps) {
+        ps.flat_map(fn(p) {
+            if p == idx {
+                [""]
+            } else if p.starts_with(idx + ".") {
+                [p.substring(idx.length() + 1, p.length())]
+            } else {
+                []
+            }
+        })
+    })
+}
+
+fn arm_owned(env: Env, owned: [String], subject, a: core.Arm, tail) -> [String] {
+    let names = pattern_names(a.pat)
+    let base = without_all(owned, names)
+    case a.pat {
+        core.PCtor(core.Ctor("%builtin", _, "tuple", _), binds) -> {
+            let found = fresh_paths(env, owned, subject)
+            let handed = case path_of(subject) {
+                Some(p) -> list.range(0, binds.length())
+                    .fold(base, fn(acc, i) { without(acc, string.join(p.append([string.show(i)]), ".")) })
+                None -> base
+            }
+            list.range(0, binds.length())
+                .fold(handed, fn(acc, i) {
+                    let nm = binds.get(i).unwrap_or("_")
+                    if nm == "_" {
+                        acc
+                    } else {
+                        adopt(env, acc, nm, component(found, i), a.body, tail)
+                    }
+                })
+        }
+        _ -> base
+    }
+}
+
+fn owned_callee(m: String, op: String, sp) {
+    case lookup(OWNED_PRIMS, op) {
+        Some(p) -> core.Var(core.Prim(p), sp)
+        None -> core.Var(core.Global(m, op), sp)
+    }
+}
+
+fn array_op(n: String) -> String {
+    n.split("$").first().unwrap_or(n)
+}
+
+fn base_name(n: String) -> String {
+    case n.index_of(OWNED_SUFFIX) {
+        Some(i) -> n.substring(0, i)
+        None -> n
+    }
+}
+
+fn variant_name_of(name: String, mask: Int) -> String {
+    if mask == 0 { name } else { variant_name(name, mask) }
+}
+
+fn variant_name(name, mask) {
+    "#{name}#{OWNED_SUFFIX}#{mask}"
+}
+
+fn request(env: Env, out: Out, m, f, mask) -> (String, Out) {
+    let name = variant_name(f, mask)
+    let k = key(m, name)
+    if out.variants.has_key(k) {
+        (name, out)
+    } else {
+        let count = out.variants.fold(0, fn(acc, _, v) {
+            if v.0 == key(m, f) { acc + 1 } else { acc }
+        })
+        if count >= VARIANTS_PER_FUNCTION {
+            (f, out)
+        } else {
+            (
+                name,
+                {
+                    ..out,
+                    variants: out.variants.insert(k, (key(m, f), mask)),
+                    order: out.order.append([k])
+                }
+            )
+        }
+    }
+}
+
+fn call_mask(env: Env, owned: [String], m, n, args: [core.Expr]) -> Int {
+    let k = key(m, base_name(n))
+    let classes = env.classes.get(k).unwrap_or([])
+    let ss = env.slots.get(k).unwrap_or([])
+    let wanted = list.range(0, args.length())
+        .map(fn(j) { classes.get(j) == Some(OWN) or ss.any(fn(sl) { sl.param == j }) })
+    let found = args.zip(wanted)
+        .map(fn(aw) { if aw.1 { fresh_paths(env, owned, aw.0) } else { Some([]) } })
+    let gives = fn(j: Int, p: String) {
+        case found.get(j) {
+            Some(None) -> true
+            Some(Some(ps)) -> ps.contains(p)
+            None -> false
+        }
+    }
+    let whole = list.range(0, args.length())
+        .fold(0, fn(acc, j) {
+            if classes.get(j) == Some(OWN) and gives(j, "") { acc + pow2(j) } else { acc }
+        })
+    ss.enumerate()
+        .fold(whole, fn(acc, is) {
+            let (s, sl) = is
+            if gives(sl.param, sl.field) { acc + pow2(args.length() + s) } else { acc }
+        })
+}
+
+fn rewrite(env: Env, owned: [String], tail: Bool, e, out: Out) -> (core.Expr, Out) {
+    let go = fn(x, o) { rewrite(env, owned, false, x, o) }
+    case e {
+        core.Let(n, ann, core.Lambda(ps, ret, kb, lsp), b, sp) if is_join(
+            n,
+            core.Lambda(ps, ret, kb, lsp),
+            b
+        ) -> {
+            let (kb2, o1) = rewrite(env, owned, tail, kb, out)
+            let v2 = core.Lambda(ps, ret, kb2, lsp)
+            let env2 = {
+                ..with_join(env, n, v2),
+                join_fresh: [(n, fresh_paths(env, owned, kb2)), ..env.join_fresh]
+            }
+            let (b2, o2) = rewrite(env2, owned, tail, b, o1)
+            (core.Let(n, ann, v2, b2, sp), o2)
+        }
+        core.Let(n, ann, v, b, sp) if env.loop_table.has_key(n) -> {
+            let looped = with_loop(env, n, v)
+            let classes = lookup(looped.loops, n).map(fn(l: Local_Loop) { l.classes }).unwrap_or([])
+            let start = list.range(0, classes.length())
+                .filter(fn(j) { classes.get(j) == Some(OWN) })
+            rewrite_loop(looped, owned, tail, n, ann, v, b, sp, start, out, 0)
+        }
+        core.Let(n, ann, core.Lambda(ps, ret, lb, lsp), b, sp) -> {
+            let v = core.Lambda(ps, ret, lb, lsp)
+            let known = {
+                ..env,
+                origins: [(n, SharedValue), ..env.origins],
+                lambdas: [(n, v), ..env.lambdas]
+            }
+            let (b2, o1) = rewrite(known, without(owned, n), tail, b, out)
+            if free_in(n, b2) {
+                let (v2, o2) = rewrite(env, owned, true, v, o1)
+                (core.Let(n, ann, v2, b2, sp), o2)
+            } else {
+                (b2, o1)
+            }
+        }
+        core.Let(n, ann, v, b, sp) -> {
+            let (v2, o1) = rewrite(env, owned, true, v, out)
+            let origin = if fresh(env, owned, v2) { FreshValue } else { SharedValue }
+            let known = { ..env, origins: [(n, origin), ..env.origins] }
+            let env2 = case v2 {
+                core.Lambda(_, _, _, _) -> { ..known, lambdas: [(n, v), ..env.lambdas] }
+                _ -> known
+            }
+            let (b2, o2) = rewrite(env2, bind(env, owned, n, v2, b, tail), tail, b, o1)
+            (core.Let(n, ann, v2, b2, sp), o2)
+        }
+        core.Lambda(ps, ret, b, sp) -> {
+            let inner = { ..env, params: ps.map(fn(p: ast.Param) { p.name }), origins: [] }
+            let (b2, o1) = rewrite(inner, [], true, b, out)
+            (core.Lambda(ps, ret, b2, sp), o1)
+        }
+        core.Case(s, arms, sp) -> {
+            let (s2, o1) = go(s, out)
+            let (arms2, o2) = arms.fold(([], o1), fn(acc, a) {
+                let (done, o) = acc
+                let matched = {
+                    ..env,
+                    origins: pattern_names(a.pat)
+                        .map(fn(nm) { (nm, MatchedValue) })
+                        .append(env.origins)
+                }
+                let (b2, o3) = rewrite(matched, arm_owned(env, owned, s2, a, tail), tail, a.body, o)
+                (done.append([{ pat: a.pat, body: b2 }]), o3)
+            })
+            (core.Case(s2, arms2, sp), o2)
+        }
+        core.Field(o, n, i, sp) -> {
+            let (o2, out2) = go(o, out)
+            (core.Field(o2, n, i, sp), out2)
+        }
+        core.Call(c, args, sp) -> {
+            let (args2, o1) = args.enumerate()
+                .fold(([], out), fn(acc, ja) {
+                    let (done, o) = acc
+                    let (j, a) = ja
+                    let (a2, o2) = rewrite(env, owned, arg_kind(env, c, j, []) == OWN, a, o)
+                    (done.append([a2]), o2)
+                })
+            let (c2, o2) = go(c, o1)
+            case c2 {
+                core.Var(core.Global(m, n), vsp) if m == ARRAY -> case lookup(
+                    OWNED_OPS,
+                    array_op(n)
+                ) {
+                    Some(owned_op) if args2.first()
+                        .map(fn(a) { handed_over(env, owned, a) })
+                        .unwrap_or(false) -> (
+                            core.Call(owned_callee(m, owned_op, vsp), args2, sp),
+                            note_site(env, o2, array_op(n), sp, true, "")
+                        )
+                    Some(_) -> (
+                        core.Call(c2, args2, sp),
+                        note_site(
+                            env,
+                            o2,
+                            array_op(n),
+                            sp,
+                            false,
+                            copy_reason(env, args2.first().unwrap_or(core.Lit(core.LInt("0"), sp)))
+                        )
+                    )
+                    _ -> (core.Call(c2, args2, sp), o2)
+                }
+                core.Var(core.Prim(p), _) if p == ARRAY_FOLD -> {
+                    let (args3, o3) = thread_fold(env, owned, args, args2, o2)
+                    (core.Call(c2, args3, sp), o3)
+                }
+                core.Var(core.Local(k), _) if lookup(env.loop_checks, k)
+                    .is_some() -> (
+                        core.Call(c2, args2, sp),
+                        check_loop_call(env, owned, k, args2, o2)
+                    )
+                core.Var(core.Global(m, n), vsp) -> {
+                    let mask = call_mask(env, owned, m, n, args2)
+                    if mask == 0 {
+                        (core.Call(c2, args2, sp), o2)
+                    } else {
+                        let (target, o3) = request(env, o2, m, n, mask)
+                        (core.Call(core.Var(core.Global(m, target), vsp), args2, sp), o3)
+                    }
+                }
+                _ -> (core.Call(c2, args2, sp), o2)
+            }
+        }
+        _ -> (e, out)
+    }
+}
+
+fn note_site(env: Env, out: Out, op: String, sp: ast.Span, in_place: Bool, reason: String) -> Out {
+    let site = {
+        module: env.current_module,
+        function: env.current,
+        span: sp,
+        op: op,
+        in_place: in_place,
+        reason: reason
+    }
+    { ..out, sites: [site, ..out.sites] }
+}
+
+fn copy_reason(env: Env, receiver) -> String {
+    case path_of(receiver) {
+        None -> "the array is the result of an expression that does not return a fresh array"
+        Some([x]) if x.starts_with(
+            "%"
+        ) -> "the array is handed in through the argument of an inlined function"
+        Some([x]) -> if env.params.contains(x) {
+            "`#{x}` is a parameter, and this copy of the function is for callers that keep their array"
+        } else {
+            case lookup(env.origins, x) {
+                Some(
+                    FreshValue
+                ) -> "`#{x}` is used again after this write, or handed to code that may keep it"
+                Some(SharedValue) -> "`#{x}` holds an array that is not fresh where it is bound"
+                Some(
+                    MatchedValue
+                ) -> "`#{x}` comes from a pattern match on a value that is not owned here"
+                None -> "`#{x}` is captured from an enclosing function"
+            }
+        }
+        Some(
+            path
+        ) -> "`#{path.join(".")}` is a field, and its record is not owned here or is used again"
+    }
+}
+
+fn rewrite_loop(
+    looped: Env,
+    owned: [String],
+    tail: Bool,
+    n: String,
+    ann,
+    v,
+    b,
+    sp,
+    js: [Int],
+    out: Out,
+    round: Int
+) -> (core.Expr, Out) {
+    case v {
+        core.Lambda(ps, ret, body, lsp) -> {
+            let names = ps.map(fn(p: ast.Param) { p.name })
+            let checks = [(n, js), ..looped.loop_checks]
+            let inner = { ..looped, params: names, origins: [], loop_checks: checks }
+            let owned_params = js.flat_map(fn(j) { names.get(j).map(fn(q) { [q] }).unwrap_or([]) })
+            let (body2, o1) = rewrite(inner, owned_params, true, body, { ..out, loop_fails: [] })
+            let (b2, o2) = rewrite(
+                { ..looped, loop_checks: checks },
+                without(owned, n),
+                tail,
+                b,
+                o1
+            )
+            let failed = o2.loop_fails.filter(fn(f) { f.0 == n }).map(fn(f) { f.1 })
+            if failed.is_empty() or round >= ROUNDS {
+                let others = o2.loop_fails.filter(fn(f) { f.0 != n })
+                (
+                    core.Let(n, ann, core.Lambda(ps, ret, body2, lsp), b2, sp),
+                    { ..o2, loop_fails: out.loop_fails.append(others) }
+                )
+            } else {
+                rewrite_loop(
+                    looped,
+                    owned,
+                    tail,
+                    n,
+                    ann,
+                    v,
+                    b,
+                    sp,
+                    js.filter(fn(j) { !failed.contains(j) }),
+                    out,
+                    round + 1
+                )
+            }
+        }
+        _ -> (core.Let(n, ann, v, b, sp), out)
+    }
+}
+
+fn check_loop_call(env: Env, owned: [String], k: String, args: [core.Expr], out: Out) -> Out {
+    case lookup(env.loop_checks, k) {
+        None -> out
+        Some(js) -> {
+            let bad = js.filter(fn(j) {
+                !args.get(j).map(fn(a) { handed_over(env, owned, a) }).unwrap_or(false)
+            })
+            { ..out, loop_fails: bad.map(fn(j) { (k, j) }).append(out.loop_fails) }
+        }
+    }
+}
+
+fn fold_lambda(env: Env, f) -> Option(core.Expr) {
+    case f {
+        core.Lambda(_, _, _, _) -> Some(f)
+        core.Var(core.Local(n), _) -> lookup(env.lambdas, n)
+        _ -> None
+    }
+}
+
+fn fold_threads(env: Env, owned: [String], init, acc: String, body) -> [String] {
+    let cands = case fresh_paths(env, owned, init) {
+        Some(ps) -> ps
+        None -> ["", ..reachable_fields(env, acc, body)]
+    }
+    let linear = cands.filter(fn(c) { owned_ok(env, path_names(acc, c), body, true) })
+    keep_returned(env, acc, body, linear, 0)
+}
+
+fn keep_returned(env: Env, acc: String, body, kept: [String], n: Int) -> [String] {
+    let back = fresh_paths(env, kept.map(fn(c) { under(acc, c) }), body)
+    let next = case back {
+        Some(ps) -> kept.filter(fn(c) { ps.contains(c) })
+        None -> kept
+    }
+    if next == kept or n >= 4 { next } else { keep_returned(env, acc, body, next, n + 1) }
+}
+
+fn thread_fold(
+    env: Env,
+    owned: [String],
+    original: [core.Expr],
+    args: [core.Expr],
+    out: Out
+) -> ([core.Expr], Out) {
+    case args, fold_lambda(env, original.get(2).unwrap_or(core.Lit(core.LInt("0"), empty_span()))) {
+        [items, init, _], Some(core.Lambda([acc, x], ret, body, lsp)) -> {
+            let cands = case fresh_paths(env, owned, init) {
+                Some(ps) -> ps
+                None -> ["", ..reachable_fields(env, acc.name, body)]
+            }
+            let linear = cands.filter(fn(c) { owned_ok(env, path_names(acc.name, c), body, true) })
+            case rewrite_threaded(env, acc.name, body, linear, out, 0) {
+                Some((body2, out2)) -> ([items, init, core.Lambda([acc, x], ret, body2, lsp)], out2)
+                None -> (args, out)
+            }
+        }
+        _, _ -> (args, out)
+    }
+}
+
+fn rewrite_threaded(env: Env, acc: String, body, kept: [String], out: Out, n: Int) -> Option(
+    (core.Expr, Out)
+) {
+    if kept.is_empty() {
+        None
+    } else {
+        let owned = kept.map(fn(c) { under(acc, c) })
+        let (body2, out2) = rewrite(env, owned, true, body, out)
+        let next = case fresh_paths(env, owned, body2) {
+            Some(ps) -> kept.filter(fn(c) { ps.contains(c) })
+            None -> kept
+        }
+        if next == kept {
+            Some((body2, out2))
+        } else if n >= 4 {
+            None
+        } else {
+            rewrite_threaded(env, acc, body, next, out, n + 1)
+        }
+    }
+}
+
+fn empty_span() -> ast.Span {
+    { start: 0, end: 0, expn: 0 }
+}
+
+fn pow2(j: Int) -> Int {
+    math.shift_left(1, j)
+}
+
+fn has_bit(mask: Int, j: Int) -> Bool {
+    math.bit_and(mask, pow2(j)) != 0
+}
+
+fn canonical(found: Option([String])) -> Option([String]) {
+    found.map(fn(ps) { ps.unique().sort_by(fn(a, b) { a.compare(b) < 0 }) })
+}
+
+fn rewrite_fn(env: Env, f: Fn_Info, mask: Int, out: Out) -> (core.Expr, Option([String]), Out) {
+    let n = f.params.length()
+    let names = f.params.map(fn(p: ast.Param) { p.name })
+    let whole = list.range(0, n)
+        .flat_map(fn(j) {
+            if has_bit(mask, j) { names.get(j).map(fn(x) { [x] }).unwrap_or([]) } else { [] }
+        })
+    let paths = env.slots.get(key(f.module, f.name))
+        .unwrap_or([])
+        .enumerate()
+        .flat_map(fn(is) {
+            let (s, sl) = is
+            if has_bit(mask, n + s) {
+                names.get(sl.param).map(fn(x) { ["#{x}.#{sl.field}"] }).unwrap_or([])
+            } else {
+                []
+            }
+        })
+    let owned = whole.append(paths)
+    let here = {
+        ..env,
+        current: variant_name_of(f.name, mask),
+        current_module: f.module,
+        params: names,
+        origins: []
+    }
+    let (body, out2) = rewrite(here, owned, true, f.body, out)
+    (core.Lambda(f.params, f.ret, body, f.lsp), canonical(fresh_paths(env, owned, body)), out2)
+}
+
+fn record_summary(out: Out, k: String, found: Option([String])) -> Out {
+    { ..out, summaries: out.summaries.insert(k, found) }
+}
+
+fn touches_array(e) -> Bool {
+    case e {
+        core.Var(core.Global(m, _), _) -> m == ARRAY
+        core.Var(core.Ctor(m, _, _, _), _) -> m == ARRAY
+        core.Var(core.Prim(p), _) -> p.starts_with("tody_array:")
+        core.Lambda(_, _, b, _) -> touches_array(b)
+        core.Call(c, args, _) -> touches_array(c) or args.any(touches_array)
+        core.Let(_, _, v, b, _) -> touches_array(v) or touches_array(b)
+        core.Case(s, arms, _) -> touches_array(s) or arms.any(fn(a) { touches_array(a.body) })
+        core.Field(o, _, _, _) -> touches_array(o)
+        _ -> false
+    }
+}
+
+fn globals_in(e, acc: [String]) -> [String] {
+    case e {
+        core.Var(core.Global(m, n), _) -> if m == ARRAY {
+            acc
+        } else {
+            [key(m, base_name(n)), ..acc]
+        }
+        core.Lambda(_, _, b, _) -> globals_in(b, acc)
+        core.Call(c, args, _) -> args.fold(globals_in(c, acc), fn(a, x) { globals_in(x, a) })
+        core.Let(_, _, v, b, _) -> globals_in(b, globals_in(v, acc))
+        core.Case(s, arms, _) -> arms.fold(globals_in(s, acc), fn(a, arm) {
+            globals_in(arm.body, a)
+        })
+        core.Field(o, _, _, _) -> globals_in(o, acc)
+        _ -> acc
+    }
+}
+
+fn relevant_fns(env: Env, calls: dict.Dict(String, [String])) -> dict.Dict(String, Bool) {
+    let direct = env.fns.fold(dict.new(), fn(acc, k, f: Fn_Info) {
+        let owns = env.writes.get(k)
+            .unwrap_or([])
+            .contains(true) or
+            !env.slots.get(k)
+            .unwrap_or([])
+            .is_empty()
+        if owns or touches_array(f.body) { acc.insert(k, true) } else { acc }
+    })
+    spread_relevance(env, calls, direct)
+}
+
+fn spread_relevance(
+    env: Env,
+    calls: dict.Dict(String, [String]),
+    found: dict.Dict(String, Bool)
+) -> dict.Dict(String, Bool) {
+    let next = env.fns.fold(found, fn(acc, k, _) {
+        if acc.has_key(k) {
+            acc
+        } else if calls.get(k).unwrap_or([]).any(fn(c) { found.has_key(c) }) {
+            acc.insert(k, true)
+        } else {
+            acc
+        }
+    })
+    if next.length() == found.length() { found } else { spread_relevance(env, calls, next) }
+}
+
+fn learn(env: Env, k: String, found: Option([String])) -> Env {
+    case found {
+        Some(ps) -> { ..env, fresh: env.fresh.insert(k, ps) }
+        None -> { ..env, fresh: env.fresh.delete(k) }
+    }
+}
+
+fn callees_first(calls: dict.Dict(String, [String]), keys: [String]) -> [String] {
+    keys.fold((dict.new(), []), fn(acc, k) { visit(calls, k, acc) }).1.reverse()
+}
+
+fn visit(calls: dict.Dict(String, [String]), k: String, acc: (dict.Dict(String, Bool), [String])) {
+    let (seen, out) = acc
+    if seen.has_key(k) {
+        acc
+    } else {
+        let (seen2, out2) = calls.get(k)
+            .unwrap_or([])
+            .fold((seen.insert(k, true), out), fn(a, c) { visit(calls, c, a) })
+        (seen2, [k, ..out2])
+    }
+}
+
+fn rounds(
+    mods: [(String, core.Module)],
+    env0: Env,
+    order: [String],
+    n: Int
+) -> ([core.Module], [Site]) {
+    let env = settle_all(env0)
+    let empty = {
+        variants: dict.new(),
+        order: [],
+        summaries: dict.new(),
+        sites: [],
+        loop_fails: []
+    }
+    let (env1, out1, done) = order.fold((env, empty, dict.new()), fn(acc, k) {
+        let (e, o, d) = acc
+        case e.fns.get(k) {
+            Some(f) -> {
+                let (lam, found, o2) = rewrite_fn(e, f, 0, o)
+                (learn(e, k, found), record_summary(o2, k, found), d.insert(k, lam))
+            }
+            None -> acc
+        }
+    })
+    let (built, out2, env2) = build_variants(env1, out1, 0, [])
+    let stable = out2.summaries.fold(true, fn(acc, k, v) { acc and env.fresh.get(k) == v })
+    if stable {
+        let idle = idle_variants(done, built)
+        let extra = built.filter(fn(md) {
+            let (m, d) = md
+            !idle.has_key(key(m, def_name(d)))
+        })
+            .map(fn(md) {
+                let (m, d) = md
+                (m, call_base_for(idle, d))
+            })
+        let done = done.fold(dict.new(), fn(acc, k, lam) { acc.insert(k, call_base_for_expr(idle, lam)) })
+        let out2 = {
+            ..out2,
+            sites: out2.sites.filter(fn(st: Site) { !idle.has_key(key(st.module, st.function)) })
+        }
+        let updated = mods.map(fn(am) {
+            let (alias, cm) = am
+            let decls = cm.decls.map(fn(d) {
+                case d {
+                    core.Def(is_pub, name, ann, _, sp) if done.has_key(
+                        key(alias, name)
+                    ) -> core.Def(
+                        is_pub,
+                        name,
+                        ann,
+                        done.get(key(alias, name)).unwrap_or(core.Lit(core.LInt("0"), sp)),
+                        sp
+                    )
+                    _ -> d
+                }
+            })
+            { decls: decls.append(extra.filter(fn(e) { e.0 == alias }).map(fn(e) { e.1 })) }
+        })
+        (updated, out2.sites)
+    } else if n >= ROUNDS {
+        (mods.map(fn(am) { am.1 }), [])
+    } else {
+        rounds(mods, env2, order, n + 1)
+    }
+}
+
+fn def_name(d) -> String {
+    case d {
+        core.Def(_, name, _, _, _) -> name
+        _ -> ""
+    }
+}
+
+fn def_value(d) -> core.Expr {
+    case d {
+        core.Def(_, _, _, v, _) -> v
+        _ -> core.Lit(core.LInt("0"), empty_span())
+    }
+}
+
+fn idle_variants(done: dict.Dict(String, core.Expr), built) -> dict.Dict(String, Bool) {
+    let shaped = built.fold(dict.new(), fn(acc, md) {
+        let (m, d) = md
+        let name = def_name(d)
+        let same = case done.get(key(m, base_name(name))) {
+            Some(b) -> as_base(b) == as_base(def_value(d))
+            None -> false
+        }
+        acc.insert(key(m, name), same)
+    })
+    let calls = built.fold(dict.new(), fn(acc, md) {
+        let (m, d) = md
+        acc.insert(key(m, def_name(d)), variants_called(def_value(d), []))
+    })
+    let useful = spread_useful(
+        calls,
+        shaped.fold(dict.new(), fn(acc, k, same) { if same { acc } else { acc.insert(k, true) } })
+    )
+    shaped.fold(dict.new(), fn(acc, k, _) { if useful.has_key(k) { acc } else { acc.insert(k, true) } })
+}
+
+fn spread_useful(
+    calls: dict.Dict(String, [String]),
+    useful: dict.Dict(String, Bool)
+) -> dict.Dict(String, Bool) {
+    let next = calls.fold(useful, fn(acc, k, cs) {
+        if !acc.has_key(k) and cs.any(fn(c) { useful.has_key(c) }) { acc.insert(k, true) } else { acc }
+    })
+    if next.length() == useful.length() { useful } else { spread_useful(calls, next) }
+}
+
+fn variants_called(e, acc: [String]) -> [String] {
+    case e {
+        core.Var(core.Global(m, n), _) -> if n.contains(OWNED_SUFFIX) { [key(m, n), ..acc] } else { acc }
+        core.Lambda(_, _, b, _) -> variants_called(b, acc)
+        core.Call(c, args, _) -> args.fold(variants_called(c, acc), fn(a, x) { variants_called(x, a) })
+        core.Let(_, _, v, b, _) -> variants_called(b, variants_called(v, acc))
+        core.Case(s, arms, _) -> arms.fold(variants_called(s, acc), fn(a, arm) {
+            variants_called(arm.body, a)
+        })
+        core.Field(o, _, _, _) -> variants_called(o, acc)
+        _ -> acc
+    }
+}
+
+fn as_base(e) -> core.Expr {
+    rename_globals(e, fn(m, n) { if n.contains(OWNED_SUFFIX) { base_name(n) } else { n } })
+}
+
+fn call_base_for(idle: dict.Dict(String, Bool), d) {
+    case d {
+        core.Def(is_pub, name, ann, v, sp) -> core.Def(is_pub, name, ann, call_base_for_expr(idle, v), sp)
+        _ -> d
+    }
+}
+
+fn call_base_for_expr(idle: dict.Dict(String, Bool), e) -> core.Expr {
+    rename_globals(e, fn(m, n) { if idle.has_key(key(m, n)) { base_name(n) } else { n } })
+}
+
+fn rename_globals(e, f: fn(String, String) -> String) -> core.Expr {
+    let go = fn(x) { rename_globals(x, f) }
+    case e {
+        core.Var(core.Global(m, n), sp) -> core.Var(core.Global(m, f(m, n)), sp)
+        core.Lambda(ps, r, b, sp) -> core.Lambda(ps, r, go(b), sp)
+        core.Call(c, args, sp) -> core.Call(go(c), args.map(go), sp)
+        core.Let(n, a, v, b, sp) -> core.Let(n, a, go(v), go(b), sp)
+        core.Case(s, arms, sp) -> core.Case(go(s), arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }), sp)
+        core.Field(o, n, i, sp) -> core.Field(go(o), n, i, sp)
+        _ -> e
+    }
+}
+
+fn build_variants(env: Env, out: Out, i: Int, acc) {
+    case out.order.get(i) {
+        None -> (acc, out, env)
+        Some(k) -> {
+            let (base, mask) = out.variants.get(k).unwrap_or(("", 0))
+            case env.fns.get(base) {
+                None -> build_variants(env, out, i + 1, acc)
+                Some(f) -> {
+                    let (lam, found, out2) = rewrite_fn(env, f, mask, out)
+                    let def = core.Def(false, variant_name(f.name, mask), f.ann, lam, f.sp)
+                    build_variants(
+                        learn(env, k, found),
+                        record_summary(out2, k, found),
+                        i + 1,
+                        acc.append([(f.module, def)])
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,156 @@
+import std/io
+import std/json
+import std/list
+import std/string
+import std/time
+
+pub type Level {
+    Debug
+    Info
+    Warn
+    Error
+}
+
+pub type Format {
+    Text
+    Json
+}
+
+pub opaque type Field { Field(key: String, value: json.Json) }
+
+pub opaque type Logger {
+    Logger(min: Level, format: Format, output: fn(String) -> Unit, fields: [Field])
+}
+
+pub fn str(key: String, value: String) -> Field {
+    Field(key, json.String(value))
+}
+
+pub fn int(key: String, value: Int) -> Field {
+    Field(key, json.Int(value))
+}
+
+pub fn float(key: String, value: Float) -> Field {
+    Field(key, json.Float(value))
+}
+
+pub fn bool(key: String, value: Bool) -> Field {
+    Field(key, json.Bool(value))
+}
+
+pub fn new() -> Logger {
+    Logger(Info, Text, io.eprintln, [])
+}
+
+pub fn with_level(l: Logger, min: Level) -> Logger {
+    case l { Logger(_, f, o, fs) -> Logger(min, f, o, fs) }
+}
+
+pub fn with_format(l: Logger, format: Format) -> Logger {
+    case l { Logger(m, _, o, fs) -> Logger(m, format, o, fs) }
+}
+
+pub fn with_output(l: Logger, output: fn(String) -> Unit) -> Logger {
+    case l { Logger(m, f, _, fs) -> Logger(m, f, output, fs) }
+}
+
+pub fn with_fields(l: Logger, fields: [Field]) -> Logger {
+    case l { Logger(m, f, o, fs) -> Logger(m, f, o, fs.append(fields)) }
+}
+
+fn rank(level: Level) -> Int {
+    case level {
+        Debug -> 0
+        Info -> 1
+        Warn -> 2
+        Error -> 3
+    }
+}
+
+fn name(level: Level) -> String {
+    case level {
+        Debug -> "debug"
+        Info -> "info"
+        Warn -> "warn"
+        Error -> "error"
+    }
+}
+
+pub fn parse_level(s: String) -> Option(Level) {
+    case s.to_lower() {
+        "debug" -> Some(Debug)
+        "info" -> Some(Info)
+        "warn" -> Some(Warn)
+        "error" -> Some(Error)
+        _ -> None
+    }
+}
+
+fn timestamp(ms: Int) -> String {
+    time.format(ms / 1000, 0, "%Y-%m-%dT%H:%M:%S") + "." + string.show(ms % 1000)
+        .pad_left(3, "0") + "Z"
+}
+
+fn needs_quotes(v: String) -> Bool {
+    v == "" or
+        v.chars()
+        .any(fn(c) { c == " " or c == "\"" or c == "=" or c == "\\" or c.to_codepoint() < 32 })
+}
+
+fn text_value(v: String) -> String {
+    if needs_quotes(v) { json.String(v).encode() } else { v }
+}
+
+fn text_of(v: json.Json) -> String {
+    case v {
+        json.String(s) -> text_value(s)
+        json.Int(n) -> string.show(n)
+        json.Float(x) -> string.show(x)
+        json.Bool(b) -> if b { "true" } else { "false" }
+        other -> other.encode()
+    }
+}
+
+fn render(level: Level, format: Format, msg: String, fields: [Field], ms: Int) -> String {
+    let pairs = fields.map(fn(f) { case f { Field(k, v) -> (k, v) } })
+    case format {
+        Text -> {
+            let kvs = pairs.map(fn(kv) { " #{kv.0}=#{text_of(kv.1)}" }).join("")
+            "#{timestamp(ms)} #{name(level).to_upper()} #{msg}#{kvs}"
+        }
+        Json -> {
+            let base = [
+                ("time", json.String(timestamp(ms))),
+                ("level", json.String(name(level))),
+                ("msg", json.String(msg))
+            ]
+            json.Object(base.append(pairs)).encode()
+        }
+    }
+}
+
+fn emit(l: Logger, level: Level, msg: String, fields: [Field]) -> Unit {
+    case l {
+        Logger(min, format, output, base) -> if rank(level) >= rank(min) {
+            output(render(level, format, msg, base.append(fields), time.now_ms()))
+        } else {
+            ()
+        }
+    }
+}
+
+pub fn debug(l: Logger, msg: String, fields: [Field]) -> Unit {
+    emit(l, Debug, msg, fields)
+}
+
+pub fn info(l: Logger, msg: String, fields: [Field]) -> Unit {
+    emit(l, Info, msg, fields)
+}
+
+pub fn warn(l: Logger, msg: String, fields: [Field]) -> Unit {
+    emit(l, Warn, msg, fields)
+}
+
+pub fn error(l: Logger, msg: String, fields: [Field]) -> Unit {
+    emit(l, Error, msg, fields)
+}

@@ -1,0 +1,141 @@
+import std/assert
+import std/json
+import std/list
+
+fn decoded(doc) {
+    case json.decode(doc) {
+        Ok(v) -> v
+        Err(e) -> panic("decode returned Err: #{e}")
+    }
+}
+
+test "decode string" {
+    case decoded("\"hello\"") {
+        json.String(s) -> assert.eq(s, "hello")
+        _ -> panic("expected String")
+    }
+}
+
+test "decode integer" {
+    case decoded("42") {
+        json.Int(n) -> assert.eq(n, 42)
+        _ -> panic("expected Int")
+    }
+}
+
+test "decode negative integer" {
+    case decoded("-7") {
+        json.Int(n) -> assert.eq(n, -7)
+        _ -> panic("expected Int")
+    }
+}
+
+test "decode float" {
+    case decoded("3.14") {
+        json.Float(f) -> assert.eq(f, 3.14)
+        _ -> panic("expected Float")
+    }
+}
+
+test "decode true" {
+    case decoded("true") {
+        json.Bool(b) -> assert.ok(b, "true value")
+        _ -> panic("expected Bool")
+    }
+}
+
+test "decode false" {
+    case decoded("false") {
+        json.Bool(b) -> assert.ok(!b, "false value")
+        _ -> panic("expected Bool")
+    }
+}
+
+test "decode null" {
+    case decoded("null") {
+        json.Null -> assert.ok(true, "null decoded")
+        _ -> panic("expected Null")
+    }
+}
+
+test "decode empty array" {
+    case decoded("[]") {
+        json.Array(items) -> assert.eq(items.length(), 0)
+        _ -> panic("expected Array")
+    }
+}
+
+test "decode array with elements" {
+    case decoded("[1, 2, 3]") {
+        json.Array(items) -> {
+            assert.eq(items.length(), 3)
+            case items.first() {
+                Some(json.Int(n)) -> assert.eq(n, 1)
+                _ -> panic("expected Int in array")
+            }
+        }
+        _ -> panic("expected Array")
+    }
+}
+
+test "decode empty object" {
+    case decoded("{}") {
+        json.Object(pairs) -> assert.eq(pairs.length(), 0)
+        _ -> panic("expected Object")
+    }
+}
+
+test "get_str accessor" {
+    let obj = decoded("{\"name\": \"Alice\", \"city\": \"NYC\"}")
+    assert.eq(obj.get_str("name"), Some("Alice"))
+    assert.eq(obj.get_str("city"), Some("NYC"))
+}
+
+test "get_int accessor" {
+    assert.eq(decoded("{\"age\": 30}").get_int("age"), Some(30))
+}
+
+test "get_bool accessor" {
+    let obj = decoded("{\"active\": true, \"deleted\": false}")
+    assert.eq(obj.get_bool("active"), Some(true))
+    assert.eq(obj.get_bool("deleted"), Some(false))
+}
+
+test "get_array accessor" {
+    case decoded("{\"tags\": [1, 2, 3]}").get_array("tags") {
+        Some(tags) -> assert.eq(tags.length(), 3)
+        None -> panic("tags not found")
+    }
+}
+
+test "decode nested object" {
+    case decoded("{\"user\": {\"name\": \"Bob\"}}").get("user") {
+        Some(user) -> assert.eq(user.get_str("name"), Some("Bob"))
+        None -> panic("user not found")
+    }
+}
+
+test "decode escaped string" {
+    case decoded("\"hello\\nworld\"") {
+        json.String(s) -> assert.eq(s, "hello\nworld")
+        _ -> panic("expected String")
+    }
+}
+
+test "decode with whitespace" {
+    assert.eq(decoded("  { \"key\" : \"value\" }  ").get_str("key"), Some("value"))
+}
+
+test "invalid json returns err" {
+    case json.decode("{invalid}") {
+        Ok(_) -> panic("should have failed")
+        Err(_) -> assert.ok(true, "invalid json rejected")
+    }
+}
+
+test "mixed type array" {
+    case decoded("[\"hello\", 42, true, null]") {
+        json.Array(items) -> assert.eq(items.length(), 4)
+        _ -> panic("expected Array")
+    }
+}

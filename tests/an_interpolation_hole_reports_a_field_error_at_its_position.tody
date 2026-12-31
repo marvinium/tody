@@ -1,0 +1,11 @@
+// ERROR: --> tests/an_interpolation_hole_reports_a_field_error_at_its_position.tody:10:30
+// ERROR: has no field 'zzz'
+
+import std/io
+
+type R = { a: Int, b: Int, c: Int }
+
+pub fn main() {
+    let r = { a: 1, b: 2, c: 3 }
+    io.println("value is #{r.zzz} here")
+}

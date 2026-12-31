@@ -1,0 +1,24 @@
+// OUTPUT: red
+// OUTPUT: green-cond
+// OUTPUT: green
+// OUTPUT: blue
+
+import std/io
+
+type Color { Red, Green, Blue }
+
+fn name(c, cond) {
+    case c {
+        Red -> "red"
+        Green if cond -> "green-cond"
+        Green -> "green"
+        Blue -> "blue"
+    }
+}
+
+pub fn main() {
+    io.println(name(Red, false))
+    io.println(name(Green, true))
+    io.println(name(Green, false))
+    io.println(name(Blue, false))
+}

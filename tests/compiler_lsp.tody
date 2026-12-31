@@ -1,0 +1,96 @@
+import std/assert
+import std/list
+import driver
+import lint
+import lsp
+
+fn cfg() {
+    driver.new_cfg(driver.find_home())
+}
+
+const PATH: String = "tests/lsp_probe.tody"
+
+fn labels(text) {
+    lsp.hints(cfg(), PATH, text).map(fn(h) { h.2 })
+}
+
+test "hints show inferred parameter types and the return type after the parameters" {
+    let text = "fn add(a, b) { a + b }\nfn inc(n) { n + 1 }"
+    assert.eq(
+        lsp.hints(cfg(), PATH, text),
+        [
+            (0, 8, ": a", false),
+            (0, 11, ": a", false),
+            (0, 12, " -> a where a: Ord", false),
+            (1, 8, ": Int", false),
+            (1, 9, " -> Int", false)
+        ]
+    )
+}
+
+test "hints skip annotated parameters, written returns and written where clauses" {
+    assert.eq(
+        labels("fn f(x: Int, y) -> Int { x + y }\nfn g(x: t) -> t where t: Num { x - x }"),
+        [": Int"]
+    )
+}
+
+test "hints put an inferred where clause before the body when the return type is written" {
+    assert.eq(labels("fn smaller(a, b) -> Bool { a < b }"), [": a", ": a", "where a: Ord"])
+}
+
+test "hints show a record type for a parameter whose fields are read" {
+    assert.eq(labels("fn v_of(p) { p.v + 1 }"), [": {v: Int, ..a}", " -> Int"])
+}
+
+test "hints are empty while the file does not parse" {
+    assert.eq(labels("fn f(x { x }"), [])
+}
+
+test "hover shows the signature of a module function at its definition and its calls" {
+    let text = "fn twice(n) { n * 2 }\nfn use_it() { twice(3) }"
+    assert.eq(lsp.hover_signature(cfg(), PATH, text, 0, 4), Some("fn twice(n: Int) -> Int"))
+    assert.eq(lsp.hover_signature(cfg(), PATH, text, 1, 16), Some("fn twice(n: Int) -> Int"))
+    assert.eq(lsp.hover_signature(cfg(), PATH, text, 1, 0), None)
+}
+
+test "hover shows an imported function under its alias" {
+    let text = "import std/list\nfn n(xs) { list.length(xs) }"
+    assert.eq(lsp.hover_signature(cfg(), PATH, text, 1, 17), Some("fn list.length([a]) -> Int"))
+}
+
+fn diag_at(d: lint.Diag) {
+    (d.severity, d.line, d.col, d.message)
+}
+
+test "source diagnostics locate parse errors" {
+    let ds = driver.source_diagnostics(cfg(), PATH, "fn f() -> Int where { 1 }").map(diag_at)
+    assert.eq(ds.first(), Some(("error", 1, 21, "expected a type variable after `where`, got '{'")))
+}
+
+test "source diagnostics report type errors and warnings with positions" {
+    let ds = driver.source_diagnostics(cfg(), PATH, "fn f() { 1 + \"x\" }").map(diag_at)
+    assert.eq(
+        ds,
+        [
+            ("warning", 1, 1, "unused function 'f'"),
+            (
+                "error",
+                1,
+                12,
+                "cannot add `Int` and `String`. Use interpolation `\"\#{1}x\"` or `string.show(1)`."
+            )
+        ]
+    )
+}
+
+test "source diagnostics report an import cycle at the first import" {
+    let ds = driver.source_diagnostics(cfg(), PATH, "import std/io\nimport helpers/cycle_a\n")
+        .map(diag_at)
+    assert.eq(ds, [("error", 1, 1, "import cycle: cycle_a -> cycle_b -> cycle_a")])
+}
+
+test "source diagnostics report a missing module at its import" {
+    let ds = driver.source_diagnostics(cfg(), PATH, "import nowhere/here\n").map(diag_at)
+    assert.eq(ds, [("error", 1, 1, "module 'nowhere/here' not found")])
+}

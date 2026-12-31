@@ -1,0 +1,59 @@
+// OUTPUT: 5
+// OUTPUT: 0
+// OUTPUT: 4
+// OUTPUT: 4
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 10
+// OUTPUT: 40
+// OUTPUT: 1
+// OUTPUT: 42
+// OUTPUT: 6
+// OUTPUT: 1
+// OUTPUT: 6
+// OUTPUT: 5
+// OUTPUT: 1
+// OUTPUT: 15
+// OUTPUT: 5
+// OUTPUT: 1
+
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    io.println([1, 2, 3, 4, 5].length())
+    io.println([].length())
+
+    let arr3 = [1, 2, 3]
+    let arr4 = arr3.append([4])
+    io.println(arr4.length())
+    io.println(arr4.get(3).unwrap_or(0))
+
+    io.println(if [].is_empty() { "1" } else { "0" })
+    io.println(if [1, 2, 3].is_empty() { "1" } else { "0" })
+
+    let arr5 = [10, 20, 30, 40]
+    io.println(arr5.first().unwrap_or(0))
+    io.println(arr5.last().unwrap_or(0))
+
+    let single = [42]
+    io.println(single.length())
+    io.println(single.get(0).unwrap_or(0))
+
+    let arr6 = [1, 2, 3]
+    let arr7 = [4, 5, 6]
+    let arr8 = arr6.append(arr7)
+    io.println(arr8.length())
+    io.println(arr8.get(0).unwrap_or(0))
+    io.println(arr8.get(5).unwrap_or(0))
+
+    let arr9 = [1, 2, 3, 4, 5]
+    let arr10 = arr9.reverse()
+    io.println(arr10.get(0).unwrap_or(0))
+    io.println(arr10.get(4).unwrap_or(0))
+
+    io.println([1, 2, 3, 4, 5].sum())
+    io.println([3, 1, 4, 1, 5].max().unwrap_or(0))
+    io.println([3, 1, 4, 1, 5].min().unwrap_or(0))
+}

@@ -1,0 +1,7 @@
+// ERROR: duplicate binding 'x' in pattern
+type Pair = { a: Int, b: Int }
+
+pub fn main() {
+    let r = case { a: 1, b: 2 } { { a: x, b: x } -> x }
+    ()
+}

@@ -1,0 +1,6 @@
+// ERROR: circular type alias
+type A = (A, Int)
+
+pub fn main() {
+    ()
+}

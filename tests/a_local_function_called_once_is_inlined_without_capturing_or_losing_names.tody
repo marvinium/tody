@@ -1,0 +1,82 @@
+// OUTPUT: rebound 11
+// OUTPUT: pattern 11
+// OUTPUT: argument named like an inner binding 11
+// OUTPUT: outer name shadowed at the call 6
+// OUTPUT: outer name shadowed by a lambda parameter [6, 7]
+// OUTPUT: outer name shadowed by a match 6
+// OUTPUT: large body 55
+import std/io
+import std/list
+
+fn rebound(x: Int) -> Int {
+    let f = fn(x) {
+        let x = x + 1
+        x * 1
+    }
+    f(x)
+}
+
+fn pattern(x: Int) -> Int {
+    let f = fn(x) {
+        let (x, y) = (x, 1)
+        x + y
+    }
+    f(x)
+}
+
+fn argument_named_like_an_inner_binding() -> Int {
+    let y = 10
+    let f = fn(x) {
+        let (y, z) = (x, 1)
+        y + z
+    }
+    f(y)
+}
+
+fn outer_name_shadowed_at_the_call() -> Int {
+    let n = 1
+    let f = fn(x) { x + n }
+    let n = 100
+    f(5) + n - 100
+}
+
+fn outer_name_shadowed_by_a_lambda_parameter() -> [Int] {
+    let n = 1
+    let f = fn(x) { x + n }
+    [5, 6].map(fn(n) { f(n) })
+}
+
+fn outer_name_shadowed_by_a_match(o: Option(Int)) -> Int {
+    let n = 1
+    let f = fn(x) { x + n }
+    case o {
+        Some(n) -> f(n) - n + 5
+        None -> 0
+    }
+}
+
+fn large_body(k: Int) -> Int {
+    let f = fn(a) {
+        let b = a + 1
+        let c = b + 2
+        let d = c + 3
+        let e = d + 4
+        let g = e + 5
+        let h = g + 6
+        let i = h + 7
+        let j = i + 8
+        let l = j + 9
+        list.range(0, 1).fold(l, fn(acc, x) { acc + x * a + b - b + c - c + d - d + e - e })
+    }
+    f(k)
+}
+
+pub fn main() {
+    io.println("rebound #{rebound(10)}")
+    io.println("pattern #{pattern(10)}")
+    io.println("argument named like an inner binding #{argument_named_like_an_inner_binding()}")
+    io.println("outer name shadowed at the call #{outer_name_shadowed_at_the_call()}")
+    io.println("outer name shadowed by a lambda parameter #{outer_name_shadowed_by_a_lambda_parameter()}")
+    io.println("outer name shadowed by a match #{outer_name_shadowed_by_a_match(Some(1))}")
+    io.println("large body #{large_body(10)}")
+}

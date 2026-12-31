@@ -1,0 +1,13 @@
+import std/assert
+import std/option
+import std/process
+import std/string
+
+test "env unset variable is None" {
+    assert.eq(process.env("TODY_SURELY_UNSET_VAR_84120"), None)
+}
+
+test "env set variable is Some" {
+    assert.ok(process.env("HOME").map(string.length) != Some(0), "HOME is set")
+    assert.ok(process.env("HOME").is_some(), "HOME is Some")
+}

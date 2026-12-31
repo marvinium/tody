@@ -1,0 +1,696 @@
+import std/array
+import std/option
+import deltablue_strength as strength
+
+type Direction { Forward, Backward }
+
+type UnaryKind { Stay, Edit }
+
+type BinaryKind {
+    Equality
+    Scale(scale: Int, offset: Int)
+}
+
+type Constraint {
+    UnaryConstraint(kind: UnaryKind, strength: strength.Strength, output: Int, satisfied: Bool)
+    BinaryConstraint(
+        kind: BinaryKind,
+        strength: strength.Strength,
+        v1: Int,
+        v2: Int,
+        direction: Option(Direction)
+    )
+}
+
+type Variable = {
+    value: Int,
+    constraints: array.Array(Int),
+    determined_by: Option(Int),
+    mark: Int,
+    walk_strength: strength.Strength,
+    stay: Bool
+}
+
+type Planner = {
+    current_mark: Int,
+    variables: array.Array(Variable),
+    constraints: array.Array(Constraint)
+}
+
+fn new_planner() -> Planner {
+    { current_mark: 1, variables: array.from_list([]), constraints: array.from_list([]) }
+}
+
+fn variable_with_value(value: Int) -> Variable {
+    {
+        value: value,
+        constraints: array.from_list([]),
+        determined_by: None,
+        mark: 0,
+        walk_strength: strength.absolute_weakest(),
+        stay: true
+    }
+}
+
+fn new_variable(p: Planner, value: Int) -> (Int, Planner) {
+    (p.variables.length(), { ..p, variables: p.variables.push(variable_with_value(value)) })
+}
+
+fn variable_at(p: Planner, v: Int) -> Variable {
+    p.variables.get(v).unwrap()
+}
+
+fn put_variable(p: Planner, v: Int, variable: Variable) -> Planner {
+    { ..p, variables: p.variables.set(v, variable) }
+}
+
+fn constraint_at(p: Planner, c: Int) -> Constraint {
+    p.constraints.get(c).unwrap()
+}
+
+fn put_constraint(p: Planner, c: Int, con: Constraint) -> Planner {
+    { ..p, constraints: p.constraints.set(c, con) }
+}
+
+fn set_value(p: Planner, v: Int, value: Int) -> Planner {
+    p.put_variable(v, { ..p.variable_at(v), value })
+}
+
+fn set_mark(p: Planner, v: Int, mark: Int) -> Planner {
+    p.put_variable(v, { ..p.variable_at(v), mark })
+}
+
+fn set_stay(p: Planner, v: Int, stay: Bool) -> Planner {
+    p.put_variable(v, { ..p.variable_at(v), stay })
+}
+
+fn set_walk_strength(p: Planner, v: Int, walk_strength: strength.Strength) -> Planner {
+    p.put_variable(v, { ..p.variable_at(v), walk_strength })
+}
+
+fn set_determined_by(p: Planner, v: Int, determined_by: Option(Int)) -> Planner {
+    p.put_variable(v, { ..p.variable_at(v), determined_by })
+}
+
+fn add_variable_constraint(p: Planner, v: Int, c: Int) -> Planner {
+    let variable = p.variable_at(v)
+    p.put_variable(v, { ..variable, constraints: variable.constraints.push(c) })
+}
+
+fn remove_variable_constraint(p: Planner, v: Int, c: Int) -> Planner {
+    let variable = p.variable_at(v)
+    let constraints = variable.constraints.filter(fn(other) { other != c })
+    let determined_by = if variable.determined_by == Some(c) {
+        None
+    } else {
+        variable.determined_by
+    }
+    p.put_variable(v, { ..variable, constraints, determined_by })
+}
+
+fn strength_of(con: Constraint) -> strength.Strength {
+    case con {
+        UnaryConstraint(_, s, _, _) -> s
+        BinaryConstraint(_, s, _, _, _) -> s
+    }
+}
+
+fn is_input(con: Constraint) -> Bool {
+    case con {
+        UnaryConstraint(Edit, _, _, _) -> true
+        _ -> false
+    }
+}
+
+fn is_satisfied(con: Constraint) -> Bool {
+    case con {
+        UnaryConstraint(_, _, _, satisfied) -> satisfied
+        BinaryConstraint(_, _, _, _, direction) -> direction.is_some()
+    }
+}
+
+fn output_of(con: Constraint) -> Int {
+    case con {
+        UnaryConstraint(_, _, output, _) -> output
+        BinaryConstraint(_, _, _, v2, Some(Forward)) -> v2
+        BinaryConstraint(_, _, v1, _, _) -> v1
+    }
+}
+
+fn unsatisfied(con: Constraint) -> Constraint {
+    case con {
+        UnaryConstraint(kind, s, output, _) -> UnaryConstraint(kind, s, output, false)
+        BinaryConstraint(kind, s, v1, v2, _) -> BinaryConstraint(kind, s, v1, v2, None)
+    }
+}
+
+fn mark_unsatisfied(p: Planner, c: Int) -> Planner {
+    p.put_constraint(c, p.constraint_at(c).unsatisfied())
+}
+
+fn add_constraint(p: Planner, c: Int) -> Planner {
+    p.add_to_graph(c).incremental_add(c)
+}
+
+fn add_to_graph(p: Planner, c: Int) -> Planner {
+    let con = p.constraint_at(c)
+    let p = case con {
+        UnaryConstraint(_, _, output, _) -> p.add_variable_constraint(output, c)
+        BinaryConstraint(Equality, _, v1, v2, _) -> p.add_variable_constraint(v1, c)
+            .add_variable_constraint(v2, c)
+        BinaryConstraint(Scale(scale, offset), _, v1, v2, _) -> p.add_variable_constraint(v1, c)
+            .add_variable_constraint(v2, c)
+            .add_variable_constraint(scale, c)
+            .add_variable_constraint(offset, c)
+    }
+    p.put_constraint(c, con.unsatisfied())
+}
+
+fn remove_from_graph(p: Planner, c: Int) -> Planner {
+    let con = p.constraint_at(c)
+    let p = case con {
+        UnaryConstraint(_, _, output, _) -> p.remove_variable_constraint(output, c)
+        BinaryConstraint(Equality, _, v1, v2, _) -> p.remove_variable_constraint(v1, c)
+            .remove_variable_constraint(v2, c)
+        BinaryConstraint(Scale(scale, offset), _, v1, v2, _) -> p.remove_variable_constraint(v1, c)
+            .remove_variable_constraint(v2, c)
+            .remove_variable_constraint(scale, c)
+            .remove_variable_constraint(offset, c)
+    }
+    p.put_constraint(c, p.constraint_at(c).unsatisfied())
+}
+
+fn destroy_constraint(p: Planner, c: Int) -> Planner {
+    let p = if p.constraint_at(c).is_satisfied() { p.incremental_remove(c) } else { p }
+    p.remove_from_graph(c)
+}
+
+fn binary_direction(p: Planner, s: strength.Strength, v1: Int, v2: Int, mark: Int) -> Option(
+    Direction
+) {
+    let first = p.variable_at(v1)
+    let second = p.variable_at(v2)
+    if first.mark == mark {
+        if second.mark != mark and s.stronger(second.walk_strength) { Some(Forward) } else { None }
+    } else if second.mark == mark {
+        if first.mark != mark and s.stronger(first.walk_strength) { Some(Backward) } else { None }
+    } else if first.walk_strength.weaker(second.walk_strength) {
+        if s.stronger(first.walk_strength) { Some(Backward) } else { None }
+    } else {
+        if s.stronger(second.walk_strength) { Some(Forward) } else { None }
+    }
+}
+
+fn choose_method(p: Planner, c: Int, mark: Int) -> Planner {
+    case p.constraint_at(c) {
+        UnaryConstraint(kind, s, output, _) -> {
+            let out = p.variable_at(output)
+            let satisfied = out.mark != mark and s.stronger(out.walk_strength)
+            p.put_constraint(c, UnaryConstraint(kind, s, output, satisfied))
+        }
+        BinaryConstraint(kind, s, v1, v2, _) -> p.put_constraint(
+            c,
+            BinaryConstraint(kind, s, v1, v2, p.binary_direction(s, v1, v2, mark))
+        )
+    }
+}
+
+fn execute(p: Planner, c: Int) -> Planner {
+    case p.constraint_at(c) {
+        UnaryConstraint(_, _, _, _) -> p
+        BinaryConstraint(Equality, _, v1, v2, Some(Forward)) -> p.set_value(
+            v2,
+            p.variable_at(v1).value
+        )
+        BinaryConstraint(Equality, _, v1, v2, _) -> p.set_value(v1, p.variable_at(v2).value)
+        BinaryConstraint(Scale(scale, offset), _, v1, v2, Some(Forward)) -> p.set_value(
+            v2,
+            p.variable_at(v1).value * p.variable_at(scale).value + p.variable_at(offset).value
+        )
+        BinaryConstraint(Scale(scale, offset), _, v1, v2, _) -> p.set_value(
+            v1,
+            (p.variable_at(v2).value - p.variable_at(offset).value) / p.variable_at(scale).value
+        )
+    }
+}
+
+fn inputs_do(p: Planner, con: Constraint, f: fn(Planner, Int) -> Planner) -> Planner {
+    case con {
+        UnaryConstraint(_, _, _, _) -> p
+        BinaryConstraint(Equality, _, v1, _, Some(Forward)) -> f(p, v1)
+        BinaryConstraint(Equality, _, _, v2, _) -> f(p, v2)
+        BinaryConstraint(Scale(scale, offset), _, v1, _, Some(Forward)) -> f(
+            f(f(p, v1), scale),
+            offset
+        )
+        BinaryConstraint(Scale(scale, offset), _, _, v2, _) -> f(f(f(p, v2), scale), offset)
+    }
+}
+
+fn inputs_has_one(p: Planner, con: Constraint, predicate: fn(Variable) -> Bool) -> Bool {
+    case con {
+        UnaryConstraint(_, _, _, _) -> false
+        BinaryConstraint(_, _, v1, _, Some(Forward)) -> predicate(p.variable_at(v1))
+        BinaryConstraint(_, _, _, v2, _) -> predicate(p.variable_at(v2))
+    }
+}
+
+fn inputs_known(p: Planner, con: Constraint, mark: Int) -> Bool {
+    !p.inputs_has_one(con, fn(v) { !(v.mark == mark or v.stay or v.determined_by.is_none()) })
+}
+
+fn recalculate(p: Planner, c: Int) -> Planner {
+    let con = p.constraint_at(c)
+    let p = case con {
+        UnaryConstraint(_, s, output, _) -> p.set_walk_strength(output, s)
+            .set_stay(output, !con.is_input())
+        BinaryConstraint(kind, s, v1, v2, direction) -> {
+            let (input, output) = case direction {
+                Some(Forward) -> (v1, v2)
+                _ -> (v2, v1)
+            }
+            let p = p.set_walk_strength(output, s.weakest(p.variable_at(input).walk_strength))
+            let stay = case kind {
+                Equality -> p.variable_at(input).stay
+                Scale(scale, offset) -> p.variable_at(input)
+                    .stay and
+                    p.variable_at(scale)
+                    .stay and
+                    p.variable_at(offset)
+                    .stay
+            }
+            p.set_stay(output, stay)
+        }
+    }
+    if p.variable_at(con.output_of()).stay { p.execute(c) } else { p }
+}
+
+fn satisfy(p: Planner, c: Int, mark: Int) -> (Option(Int), Planner) {
+    let p = p.choose_method(c, mark)
+    let con = p.constraint_at(c)
+    if con.is_satisfied() {
+        let p = p.inputs_do(con, fn(p, input) { p.set_mark(input, mark) })
+        let out = con.output_of()
+        let overridden = p.variable_at(out).determined_by
+        let p = case overridden {
+            Some(o) -> p.mark_unsatisfied(o)
+            None -> p
+        }
+        let p = p.set_determined_by(out, Some(c))
+        let (acyclic, p) = p.add_propagate(c, mark)
+        if !acyclic { panic("Cycle encountered") }
+        (overridden, p.set_mark(out, mark))
+    } else {
+        if con.strength_of().same_as(strength.required()) {
+            panic("Could not satisfy a required constraint")
+        }
+        (None, p)
+    }
+}
+
+fn new_mark(p: Planner) -> (Int, Planner) {
+    let mark = p.current_mark + 1
+    (mark, { ..p, current_mark: mark })
+}
+
+fn incremental_add(p: Planner, c: Int) -> Planner {
+    let (mark, p) = p.new_mark()
+    let (overridden, p) = p.satisfy(c, mark)
+    p.resatisfy_overridden(overridden, mark)
+}
+
+fn resatisfy_overridden(p: Planner, overridden: Option(Int), mark: Int) -> Planner {
+    case overridden {
+        None -> p
+        Some(o) -> {
+            let (next, p) = p.satisfy(o, mark)
+            p.resatisfy_overridden(next, mark)
+        }
+    }
+}
+
+fn incremental_remove(p: Planner, c: Int) -> Planner {
+    let out = p.constraint_at(c).output_of()
+    let p = p.mark_unsatisfied(c).remove_from_graph(c)
+    let (unsatisfied_constraints, p) = p.remove_propagate_from(out)
+    unsatisfied_constraints.fold(p, fn(p, u) { p.incremental_add(u) })
+}
+
+fn extract_plan_from_constraints(
+    p: Planner,
+    constraints: array.Array(Int)
+) -> (array.Array(Int), Planner) {
+    let sources = constraints.fold(array.from_list([]), fn(sources, c) {
+        let con = p.constraint_at(c)
+        if con.is_input() and con.is_satisfied() { sources.push(c) } else { sources }
+    })
+    p.make_plan(sources)
+}
+
+fn make_plan(p: Planner, sources: array.Array(Int)) -> (array.Array(Int), Planner) {
+    let (mark, p) = p.new_mark()
+    p.make_plan_from(mark, array.from_list([]), sources, 0)
+}
+
+fn make_plan_from(
+    p: Planner,
+    mark: Int,
+    plan: array.Array(Int),
+    todo: array.Array(Int),
+    next: Int
+) -> (array.Array(Int), Planner) {
+    case todo.get(next) {
+        None -> (plan, p)
+        Some(c) -> {
+            let con = p.constraint_at(c)
+            let out = con.output_of()
+            if p.variable_at(out).mark != mark and p.inputs_known(con, mark) {
+                let p = p.set_mark(out, mark)
+                p.make_plan_from(
+                    mark,
+                    plan.push(c),
+                    p.add_constraints_consuming_to(out, todo),
+                    next + 1
+                )
+            } else {
+                p.make_plan_from(mark, plan, todo, next + 1)
+            }
+        }
+    }
+}
+
+fn execute_plan(p: Planner, plan: array.Array(Int)) -> Planner {
+    plan.fold(p, fn(p, c) { p.execute(c) })
+}
+
+fn add_constraints_consuming_to(p: Planner, v: Int, coll: array.Array(Int)) -> array.Array(Int) {
+    p.constraints_consuming(v, coll, fn(coll, c) { coll.push(c) })
+}
+
+fn constraints_consuming(p: Planner, v: Int, init: a, f: fn(a, Int) -> a) -> a {
+    let variable = p.variable_at(v)
+    variable.constraints.fold(init, fn(acc, c) {
+        if variable.determined_by != Some(c) and p.constraint_at(c).is_satisfied() {
+            f(acc, c)
+        } else {
+            acc
+        }
+    })
+}
+
+fn add_propagate(p: Planner, c: Int, mark: Int) -> (Bool, Planner) {
+    p.add_propagate_from(c, mark, array.from_list([c]), 0)
+}
+
+fn add_propagate_from(
+    p: Planner,
+    c: Int,
+    mark: Int,
+    todo: array.Array(Int),
+    next: Int
+) -> (Bool, Planner) {
+    case todo.get(next) {
+        None -> (true, p)
+        Some(d) -> {
+            if p.variable_at(p.constraint_at(d).output_of()).mark == mark {
+                (false, p.incremental_remove(c))
+            } else {
+                let p = p.recalculate(d)
+                let todo = p.add_constraints_consuming_to(p.constraint_at(d).output_of(), todo)
+                p.add_propagate_from(c, mark, todo, next + 1)
+            }
+        }
+    }
+}
+
+fn remove_propagate_from(p: Planner, out: Int) -> (array.Array(Int), Planner) {
+    let p = p.set_determined_by(out, None)
+        .set_walk_strength(out, strength.absolute_weakest())
+        .set_stay(out, true)
+    let (unsatisfied_constraints, p) = p.remove_propagate_through(
+        array.from_list([out]),
+        0,
+        array.from_list([])
+    )
+    (p.sort_by_decreasing_strength(unsatisfied_constraints), p)
+}
+
+fn remove_propagate_through(
+    p: Planner,
+    todo: array.Array(Int),
+    next: Int,
+    unsatisfied_constraints: array.Array(Int)
+) -> (array.Array(Int), Planner) {
+    case todo.get(next) {
+        None -> (unsatisfied_constraints, p)
+        Some(v) -> {
+            let unsatisfied_constraints = p.variable_at(v)
+                .constraints.fold(unsatisfied_constraints, fn(found, c) {
+                    if p.constraint_at(c).is_satisfied() { found } else { found.push(c) }
+                })
+            let (p, todo) = p.constraints_consuming(v, (p, todo), fn(state, c) {
+                let (p, todo) = state
+                let p = p.recalculate(c)
+                (p, todo.push(p.constraint_at(c).output_of()))
+            })
+            p.remove_propagate_through(todo, next + 1, unsatisfied_constraints)
+        }
+    }
+}
+
+fn compare_strength(p: Planner, c1: Int, c2: Int) -> Int {
+    if p.constraint_at(c1).strength_of().stronger(p.constraint_at(c2).strength_of()) {
+        -1
+    } else {
+        1
+    }
+}
+
+fn sort_by_decreasing_strength(p: Planner, constraints: array.Array(Int)) -> array.Array(Int) {
+    if constraints.length() > 0 {
+        p.sort_range(constraints, 0, constraints.length() - 1)
+    } else {
+        constraints
+    }
+}
+
+fn element(storage: array.Array(Int), i: Int) -> Int {
+    storage.get(i).unwrap()
+}
+
+fn swap(storage: array.Array(Int), i: Int, j: Int) -> array.Array(Int) {
+    let at_i = storage.element(i)
+    storage.set(i, storage.element(j)).set(j, at_i)
+}
+
+fn sort_range(p: Planner, storage: array.Array(Int), i: Int, j: Int) -> array.Array(Int) {
+    let n = j + 1 - i
+    if n <= 1 {
+        storage
+    } else {
+        let first = storage.element(i)
+        let last = storage.element(j)
+        let (storage, di, dj) = if p.compare_strength(first, last) > 0 {
+            (storage.swap(i, j), last, first)
+        } else {
+            (storage, first, last)
+        }
+        if n <= 2 {
+            storage
+        } else {
+            let ij = (i + j) / 2
+            let middle = storage.element(ij)
+            let (storage, dij) = if p.compare_strength(di, middle) <= 0 {
+                if p.compare_strength(middle, dj) > 0 {
+                    (storage.swap(j, ij), dj)
+                } else {
+                    (storage, middle)
+                }
+            } else {
+                (storage.swap(i, ij), di)
+            }
+            if n <= 3 {
+                storage
+            } else {
+                let (storage, k, l) = p.partition(storage, dij, i, j - 1)
+                p.sort_range(p.sort_range(storage, i, l), k, j)
+            }
+        }
+    }
+}
+
+fn partition(
+    p: Planner,
+    storage: array.Array(Int),
+    pivot: Int,
+    k: Int,
+    l: Int
+) -> (array.Array(Int), Int, Int) {
+    let l = p.lower_bound_from(storage, pivot, k, l)
+    let k = p.upper_bound_from(storage, pivot, k + 1, l)
+    if k > l { (storage, k, l) } else { p.partition(storage.swap(k, l), pivot, k, l) }
+}
+
+fn lower_bound_from(p: Planner, storage: array.Array(Int), pivot: Int, k: Int, l: Int) -> Int {
+    if k <= l and p.compare_strength(pivot, storage.element(l)) <= 0 {
+        p.lower_bound_from(storage, pivot, k, l - 1)
+    } else {
+        l
+    }
+}
+
+fn upper_bound_from(p: Planner, storage: array.Array(Int), pivot: Int, k: Int, l: Int) -> Int {
+    if k <= l and p.compare_strength(storage.element(k), pivot) <= 0 {
+        p.upper_bound_from(storage, pivot, k + 1, l)
+    } else {
+        k
+    }
+}
+
+fn new_constraint(p: Planner, con: Constraint) -> (Int, Planner) {
+    let c = p.constraints.length()
+    (c, { ..p, constraints: p.constraints.push(con) }.add_constraint(c))
+}
+
+fn stay_constraint(p: Planner, v: Int, sym: strength.Sym) -> (Int, Planner) {
+    p.new_constraint(UnaryConstraint(Stay, sym.of(), v, false))
+}
+
+fn edit_constraint(p: Planner, v: Int, sym: strength.Sym) -> (Int, Planner) {
+    p.new_constraint(UnaryConstraint(Edit, sym.of(), v, false))
+}
+
+fn equality_constraint(p: Planner, v1: Int, v2: Int, sym: strength.Sym) -> (Int, Planner) {
+    p.new_constraint(BinaryConstraint(Equality, sym.of(), v1, v2, None))
+}
+
+fn scale_constraint(
+    p: Planner,
+    src: Int,
+    scale: Int,
+    offset: Int,
+    dest: Int,
+    sym: strength.Sym
+) -> (Int, Planner) {
+    p.new_constraint(BinaryConstraint(Scale(scale, offset), sym.of(), src, dest, None))
+}
+
+fn change(p: Planner, v: Int, new_value: Int) -> Planner {
+    let (edit, p) = p.edit_constraint(v, strength.Preferred)
+    let (plan, p) = p.extract_plan_from_constraints(array.from_list([edit]))
+    p.execute_plan_with_value(plan, v, new_value, 10).destroy_constraint(edit)
+}
+
+fn execute_plan_with_value(
+    p: Planner,
+    plan: array.Array(Int),
+    v: Int,
+    new_value: Int,
+    times: Int
+) -> Planner {
+    if times == 0 {
+        p
+    } else {
+        p.set_value(v, new_value)
+            .execute_plan(plan)
+            .execute_plan_with_value(plan, v, new_value, times - 1)
+    }
+}
+
+fn build_chain(p: Planner, i: Int, n: Int) -> Planner {
+    if i == n {
+        p
+    } else {
+        let (_, p) = p.equality_constraint(i, i + 1, strength.Required)
+        p.build_chain(i + 1, n)
+    }
+}
+
+fn chain_values_follow(p: Planner, plan: array.Array(Int), n: Int, i: Int) -> Option(Planner) {
+    if i == 100 {
+        Some(p)
+    } else {
+        let p = p.set_value(0, i).execute_plan(plan)
+        if p.variable_at(n).value != i { None } else { p.chain_values_follow(plan, n, i + 1) }
+    }
+}
+
+fn chain_test(n: Int) -> Bool {
+    let p = { ..new_planner(), variables: array.generate(n + 1, fn(_) { variable_with_value(0) }) }
+    let p = p.build_chain(0, n)
+    let (_, p) = p.stay_constraint(n, strength.StrongDefault)
+    let (edit, p) = p.edit_constraint(0, strength.Preferred)
+    let (plan, p) = p.extract_plan_from_constraints(array.from_list([edit]))
+    case p.chain_values_follow(plan, n, 0) {
+        None -> false
+        Some(p) -> {
+            let _ = p.destroy_constraint(edit)
+            true
+        }
+    }
+}
+
+fn build_projection(
+    p: Planner,
+    scale: Int,
+    offset: Int,
+    i: Int,
+    n: Int,
+    dests: array.Array(Int),
+    last: Option((Int, Int))
+) -> (Planner, array.Array(Int), Option((Int, Int))) {
+    if i > n {
+        (p, dests, last)
+    } else {
+        let (src, p) = p.new_variable(i)
+        let (dst, p) = p.new_variable(i)
+        let (_, p) = p.stay_constraint(src, strength.Default)
+        let (_, p) = p.scale_constraint(src, scale, offset, dst, strength.Required)
+        p.build_projection(scale, offset, i + 1, n, dests.push(dst), Some((src, dst)))
+    }
+}
+
+fn dests_follow(
+    p: Planner,
+    dests: array.Array(Int),
+    i: Int,
+    n: Int,
+    scale: Int,
+    offset: Int
+) -> Bool {
+    if i >= n - 1 {
+        true
+    } else {
+        p.variable_at(dests.element(i))
+            .value == (i + 1) * scale + offset and
+            p.dests_follow(dests, i + 1, n, scale, offset)
+    }
+}
+
+fn projection_test(n: Int) -> Bool {
+    let p = new_planner()
+    let (scale, p) = p.new_variable(10)
+    let (offset, p) = p.new_variable(1000)
+    let (p, dests, last) = p.build_projection(scale, offset, 1, n, array.from_list([]), None)
+    let (src, dst) = last.expect("projection test needs at least one variable pair")
+    let p = p.change(src, 17)
+    if p.variable_at(dst).value != 1170 {
+        false
+    } else {
+        let p = p.change(dst, 1050)
+        if p.variable_at(src).value != 5 {
+            false
+        } else {
+            let p = p.change(scale, 5)
+            if !p.dests_follow(dests, 0, n, 5, 1000) {
+                false
+            } else {
+                p.change(offset, 2000).dests_follow(dests, 0, n, 5, 2000)
+            }
+        }
+    }
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    chain_test(inner) and projection_test(inner)
+}

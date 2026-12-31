@@ -1,0 +1,30 @@
+// OUTPUT: bar
+// OUTPUT: 42
+// OUTPUT: true
+// OUTPUT: missing
+
+import std/io
+import std/json
+import std/option
+
+pub fn main() {
+    let raw = "{\"a\": {\"b\": {\"c\": \"bar\", \"n\": 42, \"flag\": true}}}"
+    case json.decode(raw) {
+        Err(_) -> io.println("decode failed")
+        Ok(v) -> {
+            io.println(v.path_str("a.b.c").unwrap_or("?"))
+            case v.path_int("a.b.n") {
+                Some(n) -> io.println(n)
+                None -> io.println(0)
+            }
+            case v.path_bool("a.b.flag") {
+                Some(b) -> io.println(b)
+                None -> io.println(false)
+            }
+            case v.path_str("a.b.no_such_key") {
+                Some(s) -> io.println(s)
+                None -> io.println("missing")
+            }
+        }
+    }
+}

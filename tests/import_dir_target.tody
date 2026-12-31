@@ -1,0 +1,10 @@
+import std/io
+import helpers/geometry
+import helpers/entry_dir_user
+
+// OUTPUT: 25
+// OUTPUT: via entry dir: sibling
+pub fn main() {
+    io.println(geometry.sum_of_squares(3, 4))
+    io.println(entry_dir_user.describe())
+}

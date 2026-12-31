@@ -1,0 +1,905 @@
+import std/list
+import std/string
+import std/dict
+import std/option
+import ast
+import lexer
+import tree
+import buf
+
+const WIDTH: Int = 100
+
+type Doc {
+    D_Text(s: String)
+    D_Line(flat: String, block: Bool)
+    D_Hard
+    D_Trail(s: String)
+    D_Nest(n: Int, d: Doc)
+    D_Cat(ds: [Doc])
+    D_Group(d: Doc)
+    D_Choice(a: Doc, b: Doc)
+}
+
+fn text(s) {
+    D_Text(s)
+}
+
+fn cat(ds) {
+    D_Cat(ds)
+}
+
+fn nest(d) {
+    D_Nest(4, d)
+}
+
+type Item = { indent: Int, flat: Bool, d: Doc }
+
+type Out = {
+    lines: buf.Buf(String),
+    line: buf.Buf(String),
+    col: Int,
+    need_nl: Bool,
+    nl_indent: Int
+}
+
+fn render(d) {
+    let o = render_items(
+        [{ indent: 0, flat: false, d: d }],
+        { lines: buf.new(), line: buf.new(), col: 0, need_nl: false, nl_indent: 0 }
+    )
+    let lines = end_line(o).lines.to_list()
+    string.join(lines.map(trim_end), "\n")
+}
+
+fn end_line(o) {
+    {
+        lines: o.lines.push(string.join(o.line.to_list(), "")),
+        line: buf.new(),
+        col: 0,
+        need_nl: false,
+        nl_indent: 0
+    }
+}
+
+fn newline(o, indent) {
+    let o1 = end_line(o)
+    { ..o1, line: o1.line.push(" ".repeat(indent)), col: indent }
+}
+
+fn put(o, s) {
+    let o1 = if o.need_nl { newline(o, o.nl_indent) } else { o }
+    { ..o1, line: o1.line.push(s), col: o1.col + s.length() }
+}
+
+fn render_items(items, o) {
+    case items {
+        [] -> o
+        [it, ..rest] -> case it.d {
+            D_Text(s) -> render_items(rest, put(o, s))
+            D_Line(f, _) -> if it.flat {
+                render_items(rest, put(o, f))
+            } else {
+                render_items(rest, newline(o, it.indent))
+            }
+            D_Hard -> render_items(rest, newline(o, it.indent))
+            D_Trail(s) -> {
+                let o1 = put(o, s)
+                render_items(rest, { ..o1, need_nl: true, nl_indent: it.indent + 4 })
+            }
+            D_Nest(n, d) -> render_items(
+                [{ indent: it.indent + n, flat: it.flat, d: d }, ..rest],
+                o
+            )
+            D_Cat(ds) -> render_items(ds.map(fn(d) { { ..it, d: d } }).append(rest), o)
+            D_Group(d) -> if it.flat {
+                render_items([{ indent: it.indent, flat: true, d: d }, ..rest], o)
+            } else {
+                let flat = !o.need_nl and
+                    fits(
+                        WIDTH - o.col,
+                        [{ indent: it.indent, mode: M_Flat, d: d }, ..rest_modes(rest)]
+                    )
+                render_items([{ indent: it.indent, flat: flat, d: d }, ..rest], o)
+            }
+            D_Choice(a, b) -> if it.flat {
+                render_items([{ indent: it.indent, flat: true, d: a }, ..rest], o)
+            } else {
+                let first = !o.need_nl and
+                    fits(
+                        WIDTH - o.col,
+                        [{ indent: it.indent, mode: M_Lookahead, d: a }, ..rest_modes(rest)]
+                    )
+                render_items(
+                    [{ indent: it.indent, flat: false, d: if first { a } else { b } }, ..rest],
+                    o
+                )
+            }
+        }
+    }
+}
+
+fn line_ends(items) {
+    case items {
+        [] -> true
+        [it, ..rest] -> case it.d {
+            D_Text(s) -> s == "" and line_ends(rest)
+            D_Line(f, _) -> it.mode != M_Flat or (f == "" and line_ends(rest))
+            D_Hard -> true
+            D_Trail(_) -> false
+            D_Nest(n, d) -> line_ends([{ indent: it.indent + n, mode: it.mode, d: d }, ..rest])
+            D_Cat(ds) -> line_ends(ds.map(fn(d) { { ..it, d: d } }).append(rest))
+            D_Group(d) -> line_ends([{ ..it, d: d }, ..rest])
+            D_Choice(a, _) -> line_ends([{ ..it, d: a }, ..rest])
+        }
+    }
+}
+
+type Mode {
+    M_Flat
+    M_Break
+    M_Lookahead
+}
+
+type M_Item = { indent: Int, mode: Mode, d: Doc }
+
+fn rest_modes(items) {
+    list.map(items, fn(it) {
+        { indent: it.indent, mode: if it.flat { M_Flat } else { M_Break }, d: it.d }
+    })
+}
+
+fn fits(w, items) {
+    if w < 0 {
+        false
+    } else {
+        case items {
+            [] -> true
+            [it, ..rest] -> {
+                let flat = it.mode == M_Flat
+                case it.d {
+                    D_Text(s) -> fits(w - s.length(), rest)
+                    D_Line(f, block) -> if flat or (it.mode == M_Lookahead and !block) {
+                        fits(w - f.length(), rest)
+                    } else {
+                        true
+                    }
+                    D_Hard -> !flat
+                    D_Trail(_) -> !flat or (line_ends(rest) and fits(w, rest))
+                    D_Nest(n, d) -> fits(
+                        w,
+                        [{ indent: it.indent + n, mode: it.mode, d: d }, ..rest]
+                    )
+                    D_Cat(ds) -> fits(w, ds.map(fn(d) { { ..it, d: d } }).append(rest))
+                    D_Group(d) -> fits(w, [{ ..it, d: d }, ..rest])
+                    D_Choice(a, _) -> fits(w, [{ ..it, d: a }, ..rest])
+                }
+            }
+        }
+    }
+}
+
+fn trim_end(s) {
+    s.substring(0, end_of_text(s, s.length()))
+}
+
+fn end_of_text(s, n) {
+    if n > 0 and s.char_at(n - 1) == Some(" ") { end_of_text(s, n - 1) } else { n }
+}
+
+type Lead {
+    L_Comment(text: String)
+    L_Blank
+}
+
+type Notes = {
+    lead: dict.Dict(Int, [Lead]),
+    trail: dict.Dict(Int, String),
+    tail: [Lead],
+    src: String
+}
+
+fn notes_of(src, toks) {
+    let units = units_of(toks, buf.new())
+    let seed = ({ lead: dict.new(), trail: dict.new(), tail: [], src: src }, 0, -1)
+    let (n, last_end, last_key) = units.fold(seed, fn(acc, u) {
+        let (n0, prev_end, prev_key) = acc
+        let (first, last) = u
+        let (trail, leads) = split_gap(slice(src, prev_end, first.span.start), prev_key >= 0)
+        let n1 = case trail {
+            Some(c) -> { ..n0, trail: n0.trail.insert(prev_key, c) }
+            None -> n0
+        }
+        ({ ..n1, lead: n1.lead.insert(first.span.start, leads) }, last.span.end, last.span.start)
+    })
+    let (trail, leads) = split_gap(slice(src, last_end, src.length()), last_key >= 0)
+    let n1 = case trail {
+        Some(c) -> { ..n, trail: n.trail.insert(last_key, c) }
+        None -> n
+    }
+    { ..n1, tail: leads }
+}
+
+fn units_of(toks, acc) {
+    case toks {
+        [] -> acc.to_list()
+        [t, ..rest] -> if t.kind == lexer.TK_Interp_Begin {
+            let (end, after) = interp_end(rest, 1, t)
+            units_of(after, acc.push((t, end)))
+        } else {
+            units_of(rest, acc.push((t, t)))
+        }
+    }
+}
+
+fn interp_end(toks, depth, last) {
+    case toks {
+        [] -> (last, [])
+        [t, ..rest] -> if t.kind == lexer.TK_Interp_Begin {
+            interp_end(rest, depth + 1, t)
+        } else if t.kind == lexer.TK_Interp_End {
+            if depth == 1 { (t, rest) } else { interp_end(rest, depth - 1, t) }
+        } else {
+            interp_end(rest, depth, t)
+        }
+    }
+}
+
+fn split_gap(gap, after_token) {
+    let segs = gap.split("\n")
+    let n = segs.length()
+    if n == 1 {
+        let c = gap.trim()
+        if c == "" {
+            (None, [])
+        } else if after_token {
+            (Some(c), [])
+        } else {
+            (None, [L_Comment(c)])
+        }
+    } else {
+        let first = option_get(segs.first(), "").trim()
+        let (trail, own) = if first == "" {
+            (None, [])
+        } else if after_token {
+            (Some(first), [])
+        } else {
+            (None, [L_Comment(first)])
+        }
+        let middle = segs.drop(1).take(n - 2)
+        let leads = middle.map(fn(seg) {
+            let c = seg.trim()
+            if c == "" { L_Blank } else { L_Comment(c) }
+        })
+        (trail, own.append(leads))
+    }
+}
+
+fn option_get(o, d) {
+    case o {
+        Some(x) -> x
+        None -> d
+    }
+}
+
+fn slice(src, from, to) {
+    src.substring(from, to)
+}
+
+fn lead_of(n, t) {
+    dict.get(n.lead, t.span.start).unwrap_or([])
+}
+
+fn comments_only(ls) {
+    ls.flat_map(fn(l) {
+        case l {
+            L_Comment(c) -> [c]
+            L_Blank -> []
+        }
+    })
+}
+
+pub fn format_source(src) {
+    let toks = lexer.lex(src).filter(fn(t) { t.kind != lexer.TK_Eof })
+    let n = notes_of(src, toks)
+    let groups = groups_of(tree.read(toks, src))
+    let body = top_doc(n, groups)
+    let tail = n.tail.flat_map(fn(l) {
+        case l {
+            L_Comment(c) -> [D_Hard, text(c)]
+            L_Blank -> [D_Hard]
+        }
+    })
+    let out = [body, ..tail].cat().render().squeeze_blank_lines()
+    if out == "" { "" } else { out + "\n" }
+}
+
+fn squeeze_blank_lines(s) {
+    let lines = s.split("\n")
+    let seed = (buf.new(), true)
+    let (out, _) = lines.fold(seed, fn(acc, l) {
+        let (b, last_blank) = acc
+        if l == "" { if last_blank { acc } else { (b.push(l), true) } } else { (b.push(l), false) }
+    })
+    let kept = out.to_list()
+    string.join(drop_blanks(kept.reverse()).reverse(), "\n")
+}
+
+fn drop_blanks(ls) {
+    case ls {
+        [l, ..rest] -> if l == "" { drop_blanks(rest) } else { ls }
+        [] -> []
+    }
+}
+
+fn groups_of(items) {
+    let seed = (buf.new(), buf.new())
+    let (gs, cur) = items.fold(seed, fn(acc, t) {
+        let (g, c) = acc
+        if is_newline(t) {
+            if c.is_empty() { acc } else { (g.push(c.to_list()), buf.new()) }
+        } else {
+            (g, c.push(t))
+        }
+    })
+    (if cur.is_empty() { gs } else { gs.push(cur.to_list()) }).to_list()
+}
+
+fn is_newline(t) {
+    case t {
+        tree.Leaf(tok) -> tok.kind == lexer.TK_Newline
+        _ -> false
+    }
+}
+
+fn first_kind(g) {
+    case g {
+        [t, .._] -> t.first_token().kind
+        [] -> lexer.TK_Eof
+    }
+}
+
+fn group_first(g) {
+    option_map(g.first(), tree.first_token)
+}
+
+fn option_map(o, f) {
+    case o {
+        Some(x) -> Some(f(x))
+        None -> None
+    }
+}
+
+fn top_doc(n, groups) {
+    let seed = (buf.new(), lexer.TK_Eof)
+    let (ds, _) = groups.fold(seed, fn(acc, g) {
+        let (b, prev) = acc
+        let k = first_kind(g)
+        let leads = case group_first(g) {
+            Some(t) -> lead_of(n, t)
+            None -> []
+        }
+        let blank_in_source = case leads {
+            [L_Blank, .._] -> true
+            _ -> false
+        }
+        let sep = if prev == lexer.TK_Eof {
+            []
+        } else if prev == lexer.TK_Doc_Comment {
+            if blank_in_source { [D_Hard, D_Hard] } else { [D_Hard] }
+        } else if prev == lexer.TK_Import and k == lexer.TK_Import {
+            [D_Hard]
+        } else {
+            [D_Hard, D_Hard]
+        }
+        let comments = leads.flat_map(fn(l) {
+            case l {
+                L_Comment(c) -> [text(c), D_Hard]
+                L_Blank -> [D_Hard]
+            }
+        })
+        (
+            b.push(
+                cat(
+                    sep.append(
+                        trim_leading_hard(comments)
+                            .append([group_doc(n, g, true, false, has_body(g))])
+                    )
+                )
+            ),
+            k
+        )
+    })
+    cat(ds.to_list())
+}
+
+fn trim_leading_hard(ds) {
+    case ds {
+        [D_Hard, ..rest] -> trim_leading_hard(rest)
+        _ -> ds
+    }
+}
+
+fn group_doc(n, items, comments_done, one_line, body_breaks) {
+    let imports = first_kind(items) == lexer.TK_Import
+    let body = if body_breaks { items.last() } else { None }
+    let seed = {
+        done: buf.new(),
+        run: buf.new(),
+        prev: None,
+        prev2: None,
+        prev_first: true,
+        seen_fn: false
+    }
+    let r = items.fold(seed, fn(r, t) {
+        let first = t.first_token()
+        let leads = comments_only(lead_of(n, first))
+        let sep = case r.prev {
+            None -> []
+            Some(p) -> if !leads.is_empty() {
+                let lines = cat(leads.flat_map(fn(c) { [D_Hard, text(c)] }).append([D_Hard]))
+                if is_else(first) { [lines] } else { [nest(lines)] }
+            } else if n.trail.has_key(p.span.start) {
+                if is_else(first) { [D_Hard] } else { [] }
+            } else {
+                let s = spacing(spaced(p), r.prev2, r.prev_first, spaced(first), imports)
+                if s == " " and is_logic(p) {
+                    [D_Line(" ", false)]
+                } else if first.kind == lexer.TK_Dot and p.kind == lexer.TK_RParen {
+                    [D_Line("", false)]
+                } else {
+                    [text(s)]
+                }
+            }
+        }
+        let own = case r.prev {
+            None -> if comments_done { [] } else { leads.flat_map(fn(c) { [text(c), D_Hard] }) }
+            Some(_) -> []
+        }
+        let prev_kind = case r.prev {
+            Some(p) -> Some(spaced(p))
+            None -> None
+        }
+        let return_type = r.seen_fn and prev_kind == Some(lexer.TK_Arrow)
+        let d = if body == Some(t) {
+            body_doc(n, t)
+        } else {
+            tree_doc(n, t, one_line or return_type)
+        }
+        let seen_fn = r.seen_fn or first.kind == lexer.TK_Fn or first.kind == lexer.TK_Extern
+        if is_block(t) {
+            let run = r.run.push(cat(own.append(sep)))
+            {
+                done: r.done.push(run_doc(run.to_list())).push(d),
+                run: buf.new(),
+                prev: Some(last_token(t)),
+                prev2: prev_kind,
+                prev_first: false,
+                seen_fn: seen_fn
+            }
+        } else {
+            {
+                done: r.done,
+                run: r.run.push(cat(own.append(sep).append([d]))),
+                prev: Some(last_token(t)),
+                prev2: prev_kind,
+                prev_first: r.prev == None,
+                seen_fn: seen_fn
+            }
+        }
+    })
+    D_Group(cat(r.done.push(run_doc(r.run.to_list())).to_list()))
+}
+
+fn has_body(g: [tree.Tree]) {
+    let kinds = g.take(2).map(fn(t) { t.first_token().kind })
+    case kinds {
+        [k, .._] if k == lexer.TK_Fn or k == lexer.TK_Test -> true
+        [k1, k2] -> k1 == lexer.TK_Pub and k2 == lexer.TK_Fn
+        _ -> false
+    }
+}
+
+fn body_doc(n, t) {
+    case t {
+        tree.Delim(open, items, close, closed) if open.kind == lexer.TK_LBrace and
+            !is_record_items(items) -> closed_with_comment(
+                n,
+                close,
+                brace_doc(n, open, items, close, closed, true)
+            )
+        _ -> tree_doc(n, t, false)
+    }
+}
+
+fn run_doc(ds) {
+    let before = take_until_soft(ds, buf.new())
+    let after = ds.drop(before.length())
+    if after.is_empty() {
+        D_Group(cat(before))
+    } else {
+        D_Group(cat([cat(before), nest(cat(after))]))
+    }
+}
+
+fn take_until_soft(ds, acc) {
+    case ds {
+        [] -> acc.to_list()
+        [d, ..rest] -> if starts_soft(d) {
+            acc.to_list()
+        } else {
+            take_until_soft(rest, acc.push(d))
+        }
+    }
+}
+
+fn starts_soft(d) {
+    case d {
+        D_Line(_, _) -> true
+        D_Cat([first, .._]) -> starts_soft(first)
+        _ -> false
+    }
+}
+
+type Run = {
+    done: buf.Buf(Doc),
+    run: buf.Buf(Doc),
+    prev: Option(lexer.Token),
+    prev2: Option(lexer.Token_Kind),
+    prev_first: Bool,
+    seen_fn: Bool
+}
+
+fn is_block(t) {
+    case t {
+        tree.Delim(open, _, _, _) -> open.kind == lexer.TK_LBrace
+        _ -> false
+    }
+}
+
+fn last_token(t) {
+    case t {
+        tree.Leaf(tok) -> tok
+        tree.Delim(_, _, close, _) -> close
+        tree.Parsed(_, _) -> t.first_token()
+    }
+}
+
+fn tree_doc(n, t, one_line) {
+    case t {
+        tree.Leaf(tok) -> token_doc(n, tok, token_text(n.src, tok))
+        tree.Delim(open, items, close, closed) -> if open.kind == lexer.TK_Interp_Begin {
+            token_doc(n, close, slice(n.src, open.span.start, close.span.end))
+        } else if open.kind == lexer.TK_LBrace and
+            closed and
+            is_record_items(items) and
+            !has_inner_comments(n, items, close) {
+            closed_with_comment(n, close, record_doc(n, open, items, close))
+        } else if open.kind == lexer.TK_LBrace {
+            closed_with_comment(n, close, brace_doc(n, open, items, close, closed, false))
+        } else {
+            closed_with_comment(n, close, list_doc(n, open, items, close, closed, one_line))
+        }
+        tree.Parsed(_, _) -> D_Text("")
+    }
+}
+
+fn token_doc(n, tok, s) {
+    case dict.get(n.trail, tok.span.start) {
+        Some(c) -> cat([text(s), D_Trail("  " + c)])
+        None -> text(s)
+    }
+}
+
+pub fn with_canonical_spelling(toks: [lexer.Token]) {
+    toks.map(fn(t) {
+        if t.kind == lexer.TK_And {
+            { ..t, text: "and" }
+        } else if t.kind == lexer.TK_Or {
+            { ..t, text: "or" }
+        } else {
+            t
+        }
+    })
+}
+
+fn token_text(src, t) {
+    if t.kind == lexer.TK_And {
+        "and"
+    } else if t.kind == lexer.TK_Or {
+        "or"
+    } else if t.kind == lexer.TK_Ident {
+        t.text
+    } else {
+        slice(src, t.span.start, t.span.end)
+    }
+}
+
+fn spaced(t) {
+    if is_logic(t) {
+        lexer.TK_PipeArrow
+    } else if t.kind == lexer.TK_If or
+        t.kind == lexer.TK_Else or
+        t.kind == lexer.TK_Ident and
+        t.text == "as" {
+        lexer.TK_Case
+    } else {
+        t.kind
+    }
+}
+
+fn is_logic(t) {
+    t.kind == lexer.TK_And or t.kind == lexer.TK_Or
+}
+
+fn is_else(t) {
+    t.kind == lexer.TK_Else
+}
+
+fn close_doc(close, closed) {
+    if closed { text(close.text) } else { text("") }
+}
+
+fn closed_with_comment(n, close, d) {
+    case dict.get(n.trail, close.span.start) {
+        Some(c) -> cat([d, D_Trail("  " + c)])
+        None -> d
+    }
+}
+
+fn is_record_items(items) {
+    case items.filter(fn(t) { t.first_token().kind != lexer.TK_Newline }) {
+        [a, b, .._] if a.first_token()
+            .kind == lexer.TK_Ident and
+            b.first_token()
+            .kind == lexer.TK_Colon -> true
+        [a, .._] if a.first_token().kind == lexer.TK_DotDot -> true
+        _ -> false
+    }
+}
+
+fn has_inner_comments(n, items, close) {
+    !comments_only(lead_of(n, close))
+        .is_empty() or
+        items.any(fn(t) {
+            !comments_only(lead_of(n, t.first_token()))
+                .is_empty() or
+                n.trail.has_key(last_token(t).span.start)
+        })
+}
+
+fn record_doc(n, open, items, close) {
+    let solid = items.filter(fn(t) { t.first_token().kind != lexer.TK_Newline })
+    let trimmed = case solid.last() {
+        Some(t) if t.first_token().kind == lexer.TK_Comma -> solid.take(solid.length() - 1)
+        _ -> solid
+    }
+    let docs = split_commas(trimmed)
+        .map(fn(e) {
+            let (g, comma) = e
+            case comma {
+                Some(t) -> cat([group_doc(n, g, false, false, false), token_doc(n, t, ",")])
+                None -> group_doc(n, g, false, false, false)
+            }
+        })
+    D_Group(
+        cat(
+            [
+                token_doc(n, open, "{"),
+                nest(cat([D_Line(" ", false), cat(join_docs(docs, D_Line(" ", false)))])),
+                D_Line(" ", false),
+                text(close.text)
+            ]
+        )
+    )
+}
+
+fn brace_doc(n, open, items, close, closed, always_break) {
+    let groups = groups_of(items)
+    let before_close = if closed { comments_only(lead_of(n, close)) } else { [] }
+    let inner_comments = !before_close.is_empty() or
+        n.trail.has_key(open.span.start) or
+        groups.any(fn(g) {
+            case group_first(g) {
+                Some(t) -> !comments_only(lead_of(n, t)).is_empty()
+                None -> false
+            }
+        })
+    let lines = groups.zip_with(list.range(0, groups.length()), fn(g, i) {
+        let leads = case group_first(g) {
+            Some(t) -> lead_of(n, t)
+            None -> []
+        }
+        let pre = leads.flat_map(fn(l) {
+            case l {
+                L_Comment(c) -> [D_Hard, text(c)]
+                L_Blank -> if i == 0 { [] } else { [D_Hard] }
+            }
+        })
+        cat(pre.append([D_Hard, group_doc(n, g, true, false, false)]))
+    })
+    let tail = before_close.flat_map(fn(c) { [D_Hard, text(c)] })
+    let o = token_doc(n, open, "{")
+    case groups {
+        [] -> if tail.is_empty() and !n.trail.has_key(open.span.start) {
+            cat([o, text(" "), close_doc(close, closed)])
+        } else {
+            cat([o, nest(cat(tail)), D_Hard, close_doc(close, closed)])
+        }
+        [g] -> if inner_comments or always_break {
+            cat([o, nest(cat(lines.append(tail))), D_Hard, close_doc(close, closed)])
+        } else {
+            cat(
+                [
+                    o,
+                    nest(cat([D_Line(" ", true), group_doc(n, g, true, false, false)])),
+                    D_Line(" ", true),
+                    close_doc(close, closed)
+                ]
+            )
+        }
+        _ -> cat([o, nest(cat(lines.append(tail))), D_Hard, close_doc(close, closed)])
+    }
+}
+
+fn list_doc(n, open, items, close, closed, one_line) {
+    let elems = split_commas(items)
+    let o = token_doc(n, open, open.text)
+    let c = close_doc(close, closed)
+    let close_comments = if closed { comments_only(lead_of(n, close)) } else { [] }
+    if elems.is_empty() and close_comments.is_empty() {
+        cat([o, c])
+    } else {
+        let docs = elems.map(fn(e) {
+            let (g, comma) = e
+            case comma {
+                Some(t) -> cat([group_doc(n, g, false, one_line, false), token_doc(n, t, ",")])
+                None -> group_doc(n, g, false, one_line, false)
+            }
+        })
+        let tail = close_comments.flat_map(fn(cm) { [D_Hard, text(cm)] })
+        let commented = elems.any(fn(e) {
+            let after_comma = case e.1 {
+                Some(t) -> n.trail.has_key(t.span.start)
+                None -> false
+            }
+            let before = case group_first(e.0) {
+                Some(t) -> !comments_only(lead_of(n, t)).is_empty()
+                None -> false
+            }
+            after_comma or before
+        })
+        let hug = tail.is_empty() and
+            !commented and
+            last_holds_block(elems) and
+            !elems.take(elems.length() - 1)
+            .any(fn(e) { holds_block(e.0) })
+        let broken = D_Group(
+            cat(
+                [
+                    o,
+                    nest(
+                        cat(
+                            [D_Line("", false), cat(join_docs(docs, D_Line(" ", false))), cat(tail)]
+                        )
+                    ),
+                    D_Line("", false),
+                    c
+                ]
+            )
+        )
+        let inline = cat([o, cat(join_docs(docs, text(" "))), c])
+        if one_line and tail.is_empty() {
+            inline
+        } else if hug {
+            D_Choice(inline, broken)
+        } else {
+            broken
+        }
+    }
+}
+
+fn join_docs(docs, sep) {
+    let last = docs.length() - 1
+    docs.zip(list.range(0, docs.length()))
+        .flat_map(fn(di) { if di.1 == last { [di.0] } else { [di.0, sep] } })
+}
+
+fn split_commas(items) {
+    let seed = (buf.new(), buf.new())
+    let stars = items.drop(1)
+        .append(
+            [
+                tree.Leaf(
+                    {
+                        kind: lexer.TK_Eof,
+                        text: "",
+                        span: { start: 0, end: 0, expn: 0 },
+                        scopes: []
+                    }
+                )
+            ]
+        )
+        .map(fn(t) {
+            case t {
+                tree.Leaf(tok) -> tok.kind == lexer.TK_Star
+                _ -> false
+            }
+        })
+    let (es, cur) = items.zip(stars)
+        .fold(seed, fn(acc, ts) {
+            let (e, c) = acc
+            let (t, star_next) = ts
+            case t {
+                tree.Leaf(tok) -> if tok.kind == lexer.TK_Comma and !star_next {
+                    (e.push((c.to_list(), Some(tok))), buf.new())
+                } else {
+                    (e, c.push(t))
+                }
+                _ -> (e, c.push(t))
+            }
+        })
+    (if cur.is_empty() { es } else { es.push((cur.to_list(), None)) }).to_list()
+}
+
+fn holds_block(g) {
+    g.any(is_block)
+}
+
+fn last_holds_block(elems: [(_, _)]) {
+    case elems.last() {
+        Some(e) -> case e.0.last() {
+            Some(t) -> is_block(t)
+            None -> false
+        }
+        None -> false
+    }
+}
+
+fn spacing(a, a_prev, a_first, b, imports) {
+    let unary = (a == lexer.TK_Minus and (a_first or !ends_operand(a_prev))) or a == lexer.TK_Bang
+    if unary {
+        ""
+    } else if imports and (a == lexer.TK_Slash or b == lexer.TK_Slash) {
+        ""
+    } else if b == lexer.TK_RParen or
+        b == lexer.TK_RBracket or
+        b == lexer.TK_Comma or
+        b == lexer.TK_Dot or
+        b == lexer.TK_Question or
+        b == lexer.TK_Colon {
+        ""
+    } else if a == lexer.TK_LParen or
+        a == lexer.TK_LBracket or
+        a == lexer.TK_Dot or
+        a == lexer.TK_DotDot {
+        ""
+    } else if b == lexer.TK_LParen and
+        (
+            a == lexer.TK_Ident or
+                a == lexer.TK_RParen or
+                a == lexer.TK_RBracket or
+                a == lexer.TK_Fn or
+                a == lexer.TK_Panic
+        ) {
+        ""
+    } else {
+        " "
+    }
+}
+
+fn ends_operand(k) {
+    case k {
+        Some(lexer.TK_Int) -> true
+        Some(lexer.TK_Float) -> true
+        Some(lexer.TK_String) -> true
+        Some(lexer.TK_Ident) -> true
+        Some(lexer.TK_True) -> true
+        Some(lexer.TK_False) -> true
+        Some(lexer.TK_RParen) -> true
+        Some(lexer.TK_RBracket) -> true
+        Some(lexer.TK_RBrace) -> true
+        Some(lexer.TK_Interp_End) -> true
+        Some(lexer.TK_Question) -> true
+        _ -> false
+    }
+}

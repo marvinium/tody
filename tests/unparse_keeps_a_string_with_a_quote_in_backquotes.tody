@@ -1,0 +1,16 @@
+import std/assert
+import std/string
+import driver
+import unparse
+
+fn round_trip(src) {
+    string.join(unparse.decls(driver.parse_text(src).decls), "\n\n")
+}
+
+test "a string containing a double quote is unparsed in backquotes" {
+    assert.ok(round_trip("fn f() { `say \"hi\"` }\n").contains("`say \"hi\"`"), "stays backquoted")
+}
+
+test "a plain string is unparsed with double quotes" {
+    assert.ok(round_trip("fn f() { \"plain\" }\n").contains("\"plain\""), "stays plain")
+}

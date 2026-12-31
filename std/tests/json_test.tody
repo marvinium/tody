@@ -1,0 +1,230 @@
+// OUTPUT: ok decode int
+// OUTPUT: ok decode big int
+// OUTPUT: ok decode float
+// OUTPUT: ok decode literals
+// OUTPUT: ok decode string
+// OUTPUT: ok decode unicode escape
+// OUTPUT: ok decode surrogate pair
+// OUTPUT: ok decode lone surrogate
+// OUTPUT: ok decode raw unicode
+// OUTPUT: ok decode array
+// OUTPUT: ok decode object order
+// OUTPUT: ok decode whitespace
+// OUTPUT: ok err empty
+// OUTPUT: ok err trailing
+// OUTPUT: ok err colon
+// OUTPUT: ok err key
+// OUTPUT: ok err comma
+// OUTPUT: ok err close
+// OUTPUT: ok err literal
+// OUTPUT: ok err char
+// OUTPUT: ok err unterminated
+// OUTPUT: ok err escape
+// OUTPUT: ok err hex
+// OUTPUT: ok err control
+// OUTPUT: ok err number
+// OUTPUT: ok err trailing comma
+// OUTPUT: ok err unterminated array
+// OUTPUT: ok encode scalars
+// OUTPUT: ok encode string
+// OUTPUT: ok encode nested
+// OUTPUT: ok encode empty
+// OUTPUT: ok roundtrip
+// OUTPUT: ok get
+// OUTPUT: ok get_str
+// OUTPUT: ok get_int
+// OUTPUT: ok get_float
+// OUTPUT: ok get_bool
+// OUTPUT: ok get_array
+// OUTPUT: ok path
+// OUTPUT: ok path_str
+// OUTPUT: ok path_int
+// OUTPUT: ok path_bool
+// OUTPUT: ok duplicate keys
+// OUTPUT: 43/43 json checks passed
+import std/io
+import std/json
+import std/list
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " json checks passed")
+}
+
+fn roundtrip(text) {
+    case json.decode(text) {
+        Ok(v) -> v.encode() == text
+        Err(_) -> false
+    }
+}
+
+pub fn main() {
+    let doc = json.decode(
+        "{\"name\": \"tody\", \"n\": 3, \"pi\": 3.5, \"ok\": true, \"none\": null, \"xs\": [1, 2], \"sub\": {\"deep\": {\"k\": \"v\", \"flag\": false, \"count\": 7}}}"
+    )
+    let obj = case doc {
+        Ok(v) -> v
+        Err(e) -> {
+            io.println(e)
+            json.Null
+        }
+    }
+    let nested = json.Object([("a", json.Array([json.Int(1), json.Object([("b", json.Null)])]))])
+    report(
+        [
+            (
+                "decode int",
+                json.decode("42") == Ok(json.Int(42)) and json.decode("-0") == Ok(json.Int(0))
+            ),
+            ("decode big int", roundtrip("123456789012345678901234567890")),
+            (
+                "decode float",
+                json.decode("1.5") == Ok(json.Float(1.5)) and
+                    json.decode("1e2") == Ok(json.Float(100.0)) and
+                    json.decode("-2.5E-1") == Ok(json.Float(-0.25))
+            ),
+            (
+                "decode literals",
+                json.decode("true") == Ok(json.Bool(true)) and
+                    json.decode("false") == Ok(json.Bool(false)) and
+                    json.decode(" null ") == Ok(json.Null)
+            ),
+            (
+                "decode string",
+                json.decode("\"a\\\"b\\\\c\\n\\t\\/\"") == Ok(json.String("a\"b\\c\n\t/"))
+            ),
+            ("decode unicode escape", json.decode("\"\\u4f60\\u597d\"") == Ok(json.String("你好"))),
+            (
+                "decode surrogate pair",
+                json.decode("\"\\ud83d\\ude00\"") == Ok(json.String(string.from_codepoint(128512)))
+            ),
+            (
+                "decode lone surrogate",
+                json.decode("\"\\ud83d\"") == Ok(json.String(string.from_codepoint(65533)))
+            ),
+            ("decode raw unicode", json.decode("\"héllo 你好\"") == Ok(json.String("héllo 你好"))),
+            (
+                "decode array",
+                json.decode("[1, \"a\", [], {}]") == Ok(
+                    json.Array([json.Int(1), json.String("a"), json.Array([]), json.Object([])])
+                )
+            ),
+            (
+                "decode object order",
+                json.decode("{\"b\": 1, \"a\": 2}") == Ok(
+                    json.Object([("b", json.Int(1)), ("a", json.Int(2))])
+                )
+            ),
+            (
+                "decode whitespace",
+                json.decode(" \n{ \"a\" : [ 1 , 2 ] } \t") == Ok(
+                    json.Object([("a", json.Array([json.Int(1), json.Int(2)]))])
+                )
+            ),
+            ("err empty", json.decode("") == Err("unexpected end of input at position 0")),
+            (
+                "err trailing",
+                json.decode("1 2") == Err("unexpected trailing characters at position 2")
+            ),
+            ("err colon", json.decode("{\"a\" 1}") == Err("expected ':' at position 5")),
+            ("err key", json.decode("{a: 1}") == Err("expected '\"' at position 1")),
+            ("err comma", json.decode("[1 2]") == Err("expected ',' or ']' at position 3")),
+            (
+                "err close",
+                json.decode("{\"a\": 1 \"b\": 2}") == Err("expected ',' or '}' at position 8")
+            ),
+            (
+                "err literal",
+                json.decode("tru") == Err("expected 'true' at position 0") and
+                    json.decode("nul") == Err("expected 'null' at position 0")
+            ),
+            ("err char", json.decode("@") == Err("unexpected character '@' at position 0")),
+            ("err unterminated", json.decode("\"abc") == Err("unterminated string at position 4")),
+            ("err escape", json.decode("\"\\q\"") == Err("invalid escape sequence at position 2")),
+            (
+                "err hex",
+                json.decode("\"\\u12G4\"") == Err("expected hex digit in \\u escape at position 5")
+            ),
+            (
+                "err control",
+                json.decode("\"a\nb\"") == Err("control character in string at position 2")
+            ),
+            (
+                "err number",
+                json.decode("01") == Err("unexpected trailing characters at position 1") and
+                    json.decode("1.") == Err("invalid number at position 0") and
+                    json.decode("-") == Err("invalid number at position 0") and
+                    json.decode("1e+") == Err("invalid number at position 0")
+            ),
+            (
+                "err trailing comma",
+                json.decode("[1,]") == Err("unexpected character ']' at position 3")
+            ),
+            (
+                "err unterminated array",
+                json.decode("[1") == Err("expected ',' or ']' at position 2")
+            ),
+            (
+                "encode scalars",
+                json.Null.encode() == "null" and
+                    json.Bool(true)
+                    .encode() == "true" and
+                    json.Int(-5)
+                    .encode() == "-5" and
+                    json.Float(1.5)
+                    .encode() == "1.5"
+            ),
+            (
+                "encode string",
+                json.String("a\"b\\c\n\t" + string.from_codepoint(1) + "你")
+                    .encode() == "\"a\\\"b\\\\c\\n\\t\\u0001你\""
+            ),
+            ("encode nested", nested.encode() == "{\"a\":[1,{\"b\":null}]}"),
+            ("encode empty", json.Array([]).encode() == "[]" and json.Object([]).encode() == "{}"),
+            ("roundtrip", roundtrip("{\"a\":[1,2.5,\"x\",true,null],\"b\":{\"c\":-1}}")),
+            (
+                "get",
+                obj.get("n") == Some(json.Int(3)) and
+                    obj.get("missing") == None and
+                    json.Int(1)
+                    .get("n") == None
+            ),
+            ("get_str", obj.get_str("name") == Some("tody") and obj.get_str("n") == None),
+            ("get_int", obj.get_int("n") == Some(3) and obj.get_int("pi") == None),
+            ("get_float", obj.get_float("pi") == Some(3.5) and obj.get_float("n") == None),
+            ("get_bool", obj.get_bool("ok") == Some(true) and obj.get_bool("none") == None),
+            (
+                "get_array",
+                obj.get_array("xs") == Some([json.Int(1), json.Int(2)]) and
+                    obj.get_array("n") == None
+            ),
+            (
+                "path",
+                obj.path("sub.deep.k") == Some(json.String("v")) and
+                    obj.path("sub.nope.k") == None and
+                    obj.path("") == Some(obj)
+            ),
+            (
+                "path_str",
+                obj.path_str("sub.deep.k") == Some("v") and obj.path_str("sub.deep.count") == None
+            ),
+            (
+                "path_int",
+                obj.path_int("sub.deep.count") == Some(7) and obj.path_int("name") == None
+            ),
+            (
+                "path_bool",
+                obj.path_bool("sub.deep.flag") == Some(false) and obj.path_bool("sub") == None
+            ),
+            (
+                "duplicate keys",
+                json.Object([("a", json.Int(1)), ("a", json.Int(2))]).get_int("a") == Some(1)
+            )
+        ]
+    )
+}

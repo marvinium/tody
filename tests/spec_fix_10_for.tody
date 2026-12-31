@@ -1,0 +1,4 @@
+// ERROR: `for` is not a keyword. Iterate with `list.each`, `list.map`, `list.fold`, or a recursive function.
+import std/io
+
+pub fn f(xs: [Int]) -> Unit { for x in xs { io.println(x) } }

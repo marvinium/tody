@@ -1,0 +1,10 @@
+// ERROR: if branches must agree
+import std/process
+
+fn pick(b: Bool) -> Int {
+    if b { 1 } else { "two" }
+}
+
+pub fn main() {
+    process.exit(pick(true))
+}

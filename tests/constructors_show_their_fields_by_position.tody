@@ -1,0 +1,24 @@
+// OUTPUT: Point(1, 2)
+// OUTPUT: Labeled("a", ["b", "c"])
+// OUTPUT: Pair(1, "x")
+// OUTPUT: Some(Point(0, -1))
+// OUTPUT: [Wrap(None), Wrap(Some("q"))]
+// OUTPUT: Point(3, 4) / Pair(5, "y")
+import std/io
+
+type Point { Point(x: Int, y: Int) }
+
+type Labeled { Labeled(name: String, tags: [String]) }
+
+type Pair { Pair(Int, String) }
+
+type Wrap { Wrap(inner: Option(String)) }
+
+pub fn main() {
+    io.println(Point(1, 2))
+    io.println(Labeled("a", ["b", "c"]))
+    io.println(Pair(1, "x"))
+    io.println(Some(Point(0, -1)))
+    io.println([Wrap(None), Wrap(Some("q"))])
+    io.println("#{Point(3, 4)} / #{Pair(5, "y")}")
+}

@@ -1,0 +1,168 @@
+#!chezscheme
+(library (program)
+  (export tody:start tody_process:exit tody_run_test tody_test_summary)
+  (import (chezscheme) (core) (ffi))
+
+  (define (code-after-flushing code)
+    (guard (e ((tody:panic? e) 1))
+      (tody:flush (current-output-port))
+      (tody:flush (current-error-port))
+      code))
+
+  (define (finish code)
+    (disable-interrupts)
+    (let ((code (code-after-flushing code)))
+      (tody:dump-instrumentation!)
+      (write-samples!)
+      (exit code)))
+
+  (define (tody_process:exit code) (finish (bitwise-and code #xFF)))
+
+  (define (on-stop-signal leave)
+    (when (foreign-entry? "tody_watch_stop_signals")
+      (let ((stop-signal (foreign-procedure "tody_stop_signal" () int)))
+        (keyboard-interrupt-handler (lambda () (leave (fx+ 128 (stop-signal)))))
+        ((foreign-procedure "tody_watch_stop_signals" () void)))))
+
+  (define (die-of-sigpipe)
+    ((tody_ffi:resolve "c" "signal" (lambda () (foreign-procedure "signal" (int uptr) uptr))) 13 0)
+    ((tody_ffi:resolve "c" "raise" (lambda () (foreign-procedure "raise" (int) int))) 13)
+    (exit 141))
+
+  (define (run-main thunk int? args)
+    (command-line (cons (or (getenv "TODY_ARGV0") "tody-program") args))
+    (command-line-arguments args)
+    (putenv "TODY_BOOT_EMBEDDED" "")
+    (when sample-path (start-sampling!))
+    (guard (e ((tody:broken-std-pipe? e) (die-of-sigpipe)))
+      (finish
+        (call/cc
+          (lambda (leave)
+            (on-stop-signal leave)
+            (guard (e ((tody:panic? e) 1)
+                      ((not (tody:broken-std-pipe? e)) (tody:report-failure e)))
+              (let ((r (thunk)))
+                (cond ((and int? (fixnum? r)) r)
+                      ((tody:Err? r) (tody:report-err (tody:Err-error r)) 1)
+                      (else 0)))))))))
+
+  (define (tody:start thunk int?)
+    (suppress-greeting #t)
+    (collect-trip-bytes (* 32 1024 1024))
+    (if (getenv "TODY_BOOT_EMBEDDED")
+        (scheme-start (lambda args (run-main thunk int? args)))
+        (run-main thunk int? (command-line-arguments))))
+
+  (define passed 0)
+  (define failed 0)
+
+  (define (panic-message thunk)
+    (call/cc
+      (lambda (k)
+        (with-exception-handler
+          (lambda (e)
+            (cond
+              ((tody:broken-std-pipe? e) (raise e))
+              ((not (tody:panic? e)) (tody:report-failure e) (k "internal error"))
+              ((tody_ffi:in-c-frame?) (finish 1))
+              (else (k (condition-message e)))))
+          (lambda () (thunk) #f)))))
+
+  (define (tody_run_test thunk name)
+    (let ((message (panic-message thunk)) (p (current-output-port)))
+      (put-string p (if message "FAIL " "ok "))
+      (put-string p name)
+      (when message (put-string p ": ") (put-string p message))
+      (put-char p #\newline)
+      (if message (set! failed (+ failed 1)) (set! passed (+ passed 1)))
+      (void)))
+
+  (define (tody_test_summary)
+    (let ((p (current-output-port)) (code (if (> failed 0) 1 0)))
+      (put-string p (number->string passed))
+      (put-string p " passed, ")
+      (put-string p (number->string failed))
+      (put-string p " failed")
+      (put-char p #\newline)
+      (set! passed 0)
+      (set! failed 0)
+      code))
+
+  (define sample-path (let ((v (getenv "TODY_SAMPLE"))) (and v (not (string=? v "")) v)))
+  (define sample-ticks 10000)
+  (define sample-interval-ns 500000)
+  (define sample-count 0)
+  (define sample-ns 0)
+  (define last-sample-ns 0)
+  (define samples (make-hashtable equal-hash equal?))
+  (define sampler-frames '("take-sample!" "on-sample-timer" "$event-and-resume"))
+
+  (define (start-sampling!)
+    (set! last-sample-ns (thread-ns))
+    (timer-interrupt-handler on-sample-timer)
+    (set-timer sample-ticks))
+
+  (define (on-sample-timer)
+    (take-sample!)
+    (set-timer sample-ticks))
+
+  (define (thread-ns)
+    (let ((t (current-time 'time-thread)))
+      (+ (* (time-second t) 1000000000) (time-nanosecond t))))
+
+  (define (stack-names k)
+    (let loop ((o (inspect/object k)) (n 0) (acc '()))
+      (if (or (fx= n 200) (not (eq? (o 'type) 'continuation)))
+          (reverse acc)
+          (loop (o 'link) (fx+ n 1)
+                (let ((name ((o 'code) 'name)))
+                  (if (and name (not (member name sampler-frames))) (cons name acc) acc))))))
+
+  (define (tody-name? name) (and (memv #\: (string->list name)) #t))
+
+  (define (count-sample! section name ns)
+    (hashtable-update! samples (cons section name)
+      (lambda (c) (cons (+ (car c) ns) (fx+ (cdr c) 1)))
+      '(0 . 0)))
+
+  (define (take-sample!)
+    (let ((ns (- (thread-ns) last-sample-ns)))
+      (when (>= ns sample-interval-ns)
+        (sample-stack! ns)
+        (set! last-sample-ns (thread-ns)))))
+
+  (define (sample-stack! ns)
+    (call/1cc
+      (lambda (k)
+        (let ((names (stack-names k)))
+          (unless (null? names)
+            (set! sample-count (fx+ sample-count 1))
+            (set! sample-ns (+ sample-ns ns))
+            (let ((self (car names))
+                  (owner (or (find tody-name? (cdr names)) "?")))
+              (count-sample! 'self self ns)
+              (count-sample! 'caller (string-append self " <- " owner) ns))
+            (for-each (lambda (n) (count-sample! 'inclusive n ns))
+                      (fold-left (lambda (seen n) (if (member n seen) seen (cons n seen))) '() names)))))))
+
+  (define (write-section p section)
+    (let-values (((keys vals) (hashtable-entries samples)))
+      (let ((rows (sort (lambda (a b) (> (cadr a) (cadr b)))
+                        (filter (lambda (row) (eq? (caar row) section))
+                                (map cons (vector->list keys) (vector->list vals))))))
+        (put-string p (format "~a:\n" section))
+        (for-each (lambda (row)
+                    (put-string p (format "  ~5,1f%  ~9,1fms  ~6d  ~a\n"
+                                          (/ (* 100.0 (cadr row)) (max sample-ns 1))
+                                          (/ (cadr row) 1e6)
+                                          (cddr row)
+                                          (cdar row))))
+                  (list-head rows (min 60 (length rows)))))))
+
+  (define (write-samples!)
+    (when sample-path
+      (call-with-output-file sample-path
+        (lambda (p)
+          (put-string p (format "tody sample profile: ~,1fms in ~a samples\n" (/ sample-ns 1e6) sample-count))
+          (for-each (lambda (section) (write-section p section)) '(self caller inclusive)))
+        '(replace)))))

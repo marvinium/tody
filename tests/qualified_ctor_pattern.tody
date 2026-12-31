@@ -1,0 +1,33 @@
+// OUTPUT: circle=5
+// OUTPUT: square=3
+// OUTPUT: empty=0
+// OUTPUT: bare_ann_circle=7
+
+import std/io
+import helpers/shapes
+
+fn describe(s) {
+    case s {
+        shapes.Circle(r) -> r
+        shapes.Square(side) -> side
+        shapes.Empty -> 0
+    }
+}
+
+fn radius_of(s) {
+    case s {
+        shapes.Circle(r) -> r
+        _ -> 0
+    }
+}
+
+pub fn main() {
+    io.print("circle=")
+    io.println(describe(shapes.Circle(5)))
+    io.print("square=")
+    io.println(describe(shapes.Square(3)))
+    io.print("empty=")
+    io.println(describe(shapes.Empty))
+    io.print("bare_ann_circle=")
+    io.println(radius_of(shapes.Circle(7)))
+}

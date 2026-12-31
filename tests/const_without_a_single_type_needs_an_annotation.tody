@@ -1,0 +1,6 @@
+// ERROR: cannot work out a single type for const `EMPTY`; annotate it as `const EMPTY: Type = ...`
+const EMPTY = []
+
+pub fn main() {
+    ()
+}

@@ -1,0 +1,31 @@
+import std/assert
+import std/dict
+import std/list
+import std/option
+
+test "update inserts on a missing key and transforms an existing one" {
+    let bump = fn(old) { old.unwrap_or(0) + 1 }
+    let d = dict.new().update("a", bump).update("a", bump).update("b", bump)
+    assert.eq(d, dict.from_list([("a", 2), ("b", 1)]))
+}
+
+test "fold and each visit every entry once" {
+    let d = dict.from_list([(1, 10), (2, 20), (3, 30)])
+    assert.eq(d.fold(0, fn(acc, k, v) { acc + k * v }), 140)
+    d.each(fn(k, v) { assert.eq(v, k * 10) })
+}
+
+test "group_by buckets by key and keeps input order inside each group" {
+    let g = dict.group_by(list.range(0, 7), fn(x) { x % 3 })
+    assert.eq(g, dict.from_list([(0, [0, 3, 6]), (1, [1, 4]), (2, [2, 5])]))
+    assert.eq(dict.group_by([], fn(x) { x }).length(), 0)
+}
+
+test "dicts with equal contents are equal and hash alike whatever the history" {
+    let built = list.range(0, 2000).fold(dict.new(), fn(d, i) { d.insert(i, i) })
+    let trimmed = list.range(1000, 2000).fold(built, fn(d, i) { d.delete(i) })
+    let direct = dict.from_list(list.range(0, 1000).reverse().map(fn(i) { (i, i) }))
+    assert.eq(trimmed, direct)
+    assert.ne(trimmed, direct.insert(0, -1))
+    assert.eq(dict.new().insert(trimmed, "x").get(direct), Some("x"))
+}

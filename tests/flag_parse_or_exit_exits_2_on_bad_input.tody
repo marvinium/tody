@@ -1,0 +1,19 @@
+// OUTPUT: before
+// OUTPUT: error: invalid value "x" for --count: expected an integer
+// OUTPUT:
+// OUTPUT: Usage: tool [flags] [args]
+// OUTPUT:
+// OUTPUT: Flags:
+// OUTPUT:   -n, --count int   how many (default 1)
+// OUTPUT:   -h, --help        show this help
+// EXIT: 2
+import std/flag
+import std/io
+
+pub fn main() {
+    io.println("before")
+    let p = flag.new("tool", "")
+        .int_flag("count", "n", 1, "how many")
+        .parse_or_exit(["--count", "x"])
+    io.println(p.get_int("count"))
+}

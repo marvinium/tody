@@ -1,0 +1,12 @@
+// OUTPUT: 30
+import std/io
+
+const A: Int = 10
+
+const B: Int = A + 10
+
+const C: Int = B + 10
+
+pub fn main() {
+    io.println(C)
+}

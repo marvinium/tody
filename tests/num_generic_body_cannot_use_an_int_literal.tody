@@ -1,0 +1,9 @@
+// ERROR: arithmetic operands must agree: expected Int, got t
+
+fn double(x: t) -> t where t: Num {
+    x * 2
+}
+
+pub fn main() {
+    let _ = double(1)
+}

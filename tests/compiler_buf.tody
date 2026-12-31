@@ -1,0 +1,28 @@
+import std/assert
+import std/list
+import buf
+
+test "empty buf is the empty list" {
+    assert.eq(buf.new().to_list(), [])
+    assert.ok(buf.new().is_empty(), "new buf is empty")
+}
+
+test "push keeps insertion order" {
+    let b = buf.new().push(1).push(2).push(3)
+    assert.eq(b.to_list(), [1, 2, 3])
+    assert.ok(!b.is_empty(), "pushed buf is not empty")
+}
+
+test "push_all and push interleave" {
+    let b = buf.new().push_all([1, 2]).push(3).push_all([4, 5])
+    assert.eq(b.push_all([]).to_list(), [1, 2, 3, 4, 5])
+    assert.eq(buf.from_list([7, 8]).to_list(), [7, 8])
+}
+
+test "large buf keeps order" {
+    let b = list.range(0, 5000)
+        .fold(buf.new(), fn(acc, i) { if i % 100 == 0 { acc.push_all([i]) } else { acc.push(i) } })
+    let xs = b.to_list()
+    assert.eq(xs.length(), 5000)
+    assert.eq(xs, list.range(0, 5000))
+}

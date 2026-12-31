@@ -1,0 +1,15 @@
+// OUTPUT: 7
+
+import std/io
+
+fn pick(o) {
+    case o { Some(_) | None -> 7 }
+}
+
+pub fn main() {
+    io.println(string_of(pick(Some(1))))
+}
+
+fn string_of(n) {
+    "#{n}"
+}

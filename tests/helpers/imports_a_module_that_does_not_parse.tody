@@ -1,0 +1,3 @@
+import does_not_parse
+
+pub fn main() { }

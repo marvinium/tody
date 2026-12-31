@@ -1,0 +1,75 @@
+import std/dict
+import std/list
+import std/option
+
+pub type Sym {
+    AbsoluteStrongest
+    Required
+    StrongPreferred
+    Preferred
+    StrongDefault
+    Default
+    WeakDefault
+    AbsoluteWeakest
+}
+
+pub type Strength = { arithmetic_value: Int, symbolic_value: Sym }
+
+const STRENGTH_TABLE = dict.from_list(
+    [
+        (AbsoluteStrongest, -10000),
+        (Required, -800),
+        (StrongPreferred, -600),
+        (Preferred, -400),
+        (StrongDefault, -200),
+        (Default, 0),
+        (WeakDefault, 500),
+        (AbsoluteWeakest, 10000),
+    ]
+)
+
+const STRENGTH_CONSTANT = STRENGTH_TABLE.keys()
+    .fold(dict.new(), fn(constants, key) { constants.insert(key, create(key)) })
+
+const ABSOLUTE_WEAKEST = of(AbsoluteWeakest)
+
+const REQUIRED = of(Required)
+
+fn create(symbolic_value: Sym) -> Strength {
+    {
+        arithmetic_value: STRENGTH_TABLE.get(symbolic_value).unwrap(),
+        symbolic_value: symbolic_value
+    }
+}
+
+pub fn same_as(a: Strength, b: Strength) -> Bool {
+    a.arithmetic_value == b.arithmetic_value
+}
+
+pub fn stronger(a: Strength, b: Strength) -> Bool {
+    a.arithmetic_value < b.arithmetic_value
+}
+
+pub fn weaker(a: Strength, b: Strength) -> Bool {
+    a.arithmetic_value > b.arithmetic_value
+}
+
+pub fn strongest(a: Strength, b: Strength) -> Strength {
+    if b.stronger(a) { b } else { a }
+}
+
+pub fn weakest(a: Strength, b: Strength) -> Strength {
+    if b.weaker(a) { b } else { a }
+}
+
+pub fn of(sym: Sym) -> Strength {
+    STRENGTH_CONSTANT.get(sym).unwrap()
+}
+
+pub fn absolute_weakest() -> Strength {
+    ABSOLUTE_WEAKEST
+}
+
+pub fn required() -> Strength {
+    REQUIRED
+}

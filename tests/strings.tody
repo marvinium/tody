@@ -1,0 +1,37 @@
+// OUTPUT: Hello, World!
+// OUTPUT: 5
+// OUTPUT: 0
+// OUTPUT: Hello
+// OUTPUT: World
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: H
+// OUTPUT: o
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: ababab
+// OUTPUT: xxxxx
+
+import std/io
+import std/string
+import std/option
+
+pub fn main() {
+    io.println("Hello, " + "World!")
+    io.println("Hello".length())
+    io.println("".length())
+    io.println("Hello, World!".substring(0, 5))
+    io.println("Hello, World!".substring(7, 12))
+    io.println(if "".is_empty() { "1" } else { "0" })
+    io.println(if "not empty".is_empty() { "1" } else { "0" })
+    io.println("Hello".char_at(0).unwrap_or(""))
+    io.println("Hello".char_at(4).unwrap_or(""))
+    io.println(if "Hello, World!".starts_with("Hello") { "1" } else { "0" })
+    io.println(if "Hello, World!".starts_with("World") { "1" } else { "0" })
+    io.println(if "Hello, World!".ends_with("World!") { "1" } else { "0" })
+    io.println(if "Hello, World!".ends_with("Hello") { "1" } else { "0" })
+    io.println("ab".repeat(3))
+    io.println("x".repeat(5))
+}

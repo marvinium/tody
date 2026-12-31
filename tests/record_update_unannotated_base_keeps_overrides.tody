@@ -1,0 +1,22 @@
+// OUTPUT: 3 a
+// OUTPUT: 2
+
+import std/io
+
+type P = { errors: Int, name: String }
+
+type Q = { name: String, n: Int }
+
+fn with_errors(p, errors) {
+    { ..p, errors: errors }
+}
+
+fn bump(q) {
+    { ..q, n: q.n + 1 }
+}
+
+pub fn main() {
+    let p = with_errors({ errors: 1, name: "a" }, 3)
+    io.println("#{p.errors} #{p.name}")
+    io.println(bump({ name: "q", n: 1 }).n)
+}

@@ -1,0 +1,10 @@
+// ERROR: does not cover `{kind: _, line: _}`
+type Tok = { kind: Int, line: Int }
+
+fn f(t: Tok) -> Int {
+    case t { { kind: 0, .. } -> 1 }
+}
+
+pub fn main() {
+    let _ = f({ kind: 0, line: 1 })
+}

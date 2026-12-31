@@ -1,0 +1,42 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: two
+// OUTPUT: 4
+// OUTPUT: 5
+
+import std/io
+import std/list
+
+type A = { v: Int, w: Int }
+
+type B = { w: Int, v: Int }
+
+fn get_v(p) {
+    p.v
+}
+
+fn via(p) {
+    get_v(p)
+}
+
+fn snd(t: (_, _)) {
+    t.1
+}
+
+fn apply(f, x) {
+    f(x)
+}
+
+fn pinned_in_body(b) {
+    let w = b.w
+    let _ = { ..b, v: 0 }
+    w
+}
+
+pub fn main() {
+    io.println(get_v({ v: 1, w: 2 }))
+    io.println(via({ v: 2, w: 3 }))
+    io.println(snd((1, "two")))
+    io.println(apply(fn(p) { p.w }, { v: 0, w: 4 }))
+    io.println([{ w: 5, v: 0 }].fold(0, fn(acc, b) { acc + pinned_in_body(b) }))
+}

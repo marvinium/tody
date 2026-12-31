@@ -1,0 +1,9 @@
+// OUTPUT: 42
+// OUTPUT: 3.14
+
+import std/io
+
+pub fn main() {
+    io.println(42)
+    io.println(3.14)
+}

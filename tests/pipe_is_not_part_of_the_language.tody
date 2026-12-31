@@ -1,0 +1,4 @@
+// ERROR: `|>` is not part of Tody; call the function as a method
+fn double(x: Int) -> Int { x * 2 }
+
+pub fn main() { let _ = 5 |> double }

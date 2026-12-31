@@ -1,0 +1,30 @@
+import std/io
+
+type Light { Red, Yellow, Green }
+
+fn next(l: Light) -> Light {
+    case l {
+        Red -> Green
+        Green -> Yellow
+        Yellow -> Red
+    }
+}
+
+fn seconds(l: Light) -> Int {
+    case l {
+        Red -> 30
+        Green -> 25
+        Yellow -> 5
+    }
+}
+
+fn show_steps(l: Light, n: Int) -> Unit {
+    if n > 0 {
+        io.println("#{l} #{seconds(l)}")
+        show_steps(next(l), n - 1)
+    }
+}
+
+pub fn main() {
+    show_steps(Red, 4)
+}

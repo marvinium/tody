@@ -1,0 +1,9 @@
+// OUTPUT: ✓ Test 1: Implicit alias 'import std/io' works
+// OUTPUT: ✓ All import syntax tests passed!
+
+import std/io
+
+pub fn main() {
+    io.println("✓ Test 1: Implicit alias 'import std/io' works")
+    io.println("✓ All import syntax tests passed!")
+}

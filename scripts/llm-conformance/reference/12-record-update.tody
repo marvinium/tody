@@ -1,0 +1,37 @@
+import std/io
+
+type Account = { owner: String, balance: Int, ops: Int }
+
+fn deposit(a: Account, amount: Int) -> Account {
+    { ..a, balance: a.balance + amount, ops: a.ops + 1 }
+}
+
+fn withdraw(a: Account, amount: Int) -> Result(Account, String) {
+    if amount > a.balance {
+        Err("insufficient funds")
+    } else {
+        Ok({ ..a, balance: a.balance - amount, ops: a.ops + 1 })
+    }
+}
+
+fn show(a: Account) -> String {
+    "#{a.owner}: #{a.balance} (#{a.ops} ops)"
+}
+
+fn report(r: Result(Account, String)) -> Unit {
+    case r {
+        Ok(a) -> io.println(show(a))
+        Err(e) -> io.println("error: #{e}")
+    }
+}
+
+pub fn main() {
+    let a = deposit({ owner: "kim", balance: 100, ops: 0 }, 50)
+    io.println(show(a))
+    let r = withdraw(a, 30)
+    report(r)
+    case r {
+        Ok(b) -> report(withdraw(b, 500))
+        Err(_) -> ()
+    }
+}

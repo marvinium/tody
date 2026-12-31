@@ -1,0 +1,27 @@
+// OUTPUT: rect
+// OUTPUT: 1
+
+type Shape {
+    Rect(w: Int, h: Int)
+    Circle(r: Int)
+    Triangle(a: Int, b: Int, c: Int)
+}
+
+import std/io
+import std/string
+
+pub fn main() {
+    let s = Rect(3, 4)
+    let label = case s {
+        Rect(_, _) -> "rect"
+        _ -> "other"
+    }
+    io.println(label)
+
+    let flag = true
+    let v = case flag {
+        true -> 1
+        _ -> 0
+    }
+    io.println(string.show(v))
+}

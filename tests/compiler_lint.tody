@@ -1,0 +1,470 @@
+import std/list
+import std/string
+import std/assert
+import lint
+import infer
+import ast
+import driver
+
+fn check_module_of(src) {
+    let (m, parse_errs) = driver.parse_text_count_errors(src)
+    parse_errs == 0 and infer.check_module(m).length() == 0
+}
+
+fn mod_check_ok(src) {
+    check_module_of(src)
+}
+
+fn parse_str(src) {
+    driver.parse_text(src)
+}
+
+fn count_warnings(src, code) {
+    let mod = driver.parse_text(src)
+    if code == "non_exhaustive_match" or
+        code == "unreachable_pattern" or
+        code == "duplicate_pattern" {
+        let needle = if code == "non_exhaustive_match" {
+            "non_exhaustive_case"
+        } else if code == "unreachable_pattern" {
+            "unreachable"
+        } else {
+            "duplicate"
+        }
+        infer.check_module_with_env(mod, infer.prelude_tenv())
+            .filter(fn(w) { w.msg.contains(needle) })
+            .length()
+    } else {
+        let diags = lint.collect_warning_diagnostics(mod, "")
+        diags.fold(0, fn(acc, d) { if d.code == code { acc + 1 } else { acc } })
+    }
+}
+
+test "well-typed fn accepted" {
+    assert.ok(
+        check_module_of("fn add(a: Int, b: Int) -> Int { a + b }"),
+        "Int,Int -> Int body type-checks"
+    )
+}
+
+test "fn return-type mismatch rejected" {
+    assert.ok(
+        !check_module_of("fn bad(a: Int) -> String { a + 1 }"),
+        "Int body against String return rejected"
+    )
+}
+
+test "no false mismatch on a valid fn" {
+    assert.ok(check_module_of("fn ok(a: Int) -> Int { a + 1 }"), "valid fn not flagged")
+}
+
+test "check_module hello world" {
+    let src = "import std/io
+pub fn main() -> Unit {
+    io.println(\"hi\")
+}"
+    let diags = driver.source_diagnostics(
+        driver.new_cfg(driver.find_home()),
+        "tests/lint_probe.tody",
+        src
+    )
+    assert.ok(diags.is_empty(), "check_module hello world")
+}
+
+test "check_module mutually-recursive fns" {
+    let src = "fn a(n: Int) -> Int {
+    if n == 0 { 0 } else { b(n - 1) }
+}
+fn b(n: Int) -> Int {
+    if n == 0 { 0 } else { a(n - 1) }
+}"
+    assert.ok(check_module_of(src), "check_module mutually-recursive fns")
+}
+
+test "recursive call with wrong arg type is rejected" {
+    let src = "fn rec(n: Int, lit: [String]) -> ([Int], Int) {
+    if n <= 0 { ([], n) } else { rec(n - 1, 42) }
+}
+fn main() -> Unit { () }"
+    assert.ok(!check_module_of(src), "recursive call with wrong arg type rejected")
+}
+
+test "infer lambda + apply" {
+    let src = "fn _t() -> Int { let f = fn(x: Int) -> Int { x + 1 }
+f(5) }"
+    assert.ok(check_module_of(src), "infer lambda + apply")
+}
+
+test "infer method call" {
+    let src = "fn double(x: Int) -> Int { x * 2 }
+fn _t(n: Int) -> Int { n.double() }"
+    assert.ok(check_module_of(src), "infer method call")
+}
+
+test "unknown bare call rejected" {
+    let src = "pub fn main() -> Unit {
+    unknown_bare_fn(1)
+}"
+    assert.ok(!check_module_of(src), "unknown bare call rejected")
+}
+
+test "parser does not stack-overflow on malformed lambda" {
+    let src = "fn m() -> Int { ap(fn(y) -> y and true, 5) }"
+    let mod = driver.parse_text(src)
+    assert.ok(mod.decls.length() >= 1, "parsed malformed input without crashing")
+}
+
+test "type error inside a field-access receiver is rejected" {
+    let src = "fn m() -> { a: Int, b: Bool } { { a: 1, b: 2 } }"
+    assert.ok(!check_module_of(src), "bad ctor arg under field access rejected")
+}
+
+test "valid field access still type-checks" {
+    let src = "fn m() -> Bool { { a: 1, b: false }.b }"
+    assert.ok(check_module_of(src), "valid field access accepted")
+}
+
+test "case on enum" {
+    let src = "type Color { Red, Green, Blue }
+fn rgb(c: Color) -> Int {
+    case c {
+        Red -> 1
+        Green -> 2
+        Blue -> 3
+    }
+}"
+    assert.ok(check_module_of(src), "case on enum")
+}
+
+test "case + ctor with fields" {
+    let src = "type Shape { Rect(w: Int, h: Int), Circle(r: Int) }
+fn area(s: Shape) -> Int {
+    case s {
+        Rect(w, h) -> w * h
+        Circle(r) -> r * r * 3
+    }
+}
+fn make() -> Shape { Rect(4, 5) }"
+    assert.ok(check_module_of(src), "case + ctor with fields")
+}
+
+test "unknown variant on known type rejected" {
+    let src = "pub fn main() -> Option(Int) {
+    Nope(1)
+}"
+    assert.ok(!check_module_of(src), "unknown variant on known type rejected")
+}
+
+test "unknown variant on user type rejected" {
+    let src = "type T { A, B }
+fn m() -> T { C }"
+    assert.ok(!check_module_of(src), "unknown variant on user type rejected")
+}
+
+test "type-prefixed variant rejected" {
+    let src = "type T { A, B }
+fn m() -> T { T.A }"
+    assert.ok(!check_module_of(src), "type-prefixed variant rejected")
+}
+
+test "unknown qualified ref rejected" {
+    let src = "import std/list
+pub fn main() -> Unit {
+    let _ = lst.map([1], fn(x: Int) -> Int { x })
+    ()
+}"
+    assert.ok(!check_module_of(src), "unknown qualified ref rejected")
+}
+
+test "a qualified call without its import is rejected" {
+    let src = "fn f() -> Unit { io.println(1) }"
+    assert.ok(!check_module_of(src), "qualified call without its import rejected")
+}
+
+test "field access on Int value rejected" {
+    let src = "pub fn main() -> Int {
+    let x = 5
+    x.foo
+}"
+    assert.ok(!check_module_of(src), "field access on Int value rejected")
+}
+
+test "field access on String value rejected" {
+    let src = "fn f(s: String) -> Int { s.len }"
+    assert.ok(!check_module_of(src), "field access on String value rejected")
+}
+
+test "record field access still accepted" {
+    let src = "fn unbox(b: { v: Int }) -> Int { b.v }"
+    assert.ok(check_module_of(src), "record field access still accepted")
+}
+
+test "unknown field on record value rejected" {
+    let src = "type Box { Box(v: Int) }
+pub fn main() -> Int {
+    let r = Box(1)
+    r.nope
+}"
+    assert.ok(!check_module_of(src), "unknown field on record value rejected")
+}
+
+test "case arm mismatch rejected" {
+    let src = "type B { On, Off }
+fn bad(b: B) -> Int {
+    case b {
+        On -> 1
+        Off -> \"no\"
+    }
+}"
+    assert.ok(!check_module_of(src), "case arm mismatch rejected")
+}
+
+test "wildcard + bind in ctor pattern" {
+    let src = "type Pair { Pair(a: Int, b: Int) }
+fn first(p: Pair) -> Int {
+    case p {
+        Pair(x, _) -> x
+    }
+}"
+    assert.ok(check_module_of(src), "wildcard + bind in ctor pattern")
+}
+
+test "const usable as Int in expression" {
+    let src = "const limit: Int = 100
+fn over_limit(n: Int) -> Bool { n > limit }"
+    assert.ok(mod_check_ok(src), "const usable as Int in expression")
+}
+
+test "const String + concat" {
+    let src = "const greeting: String = \"hello\"
+fn say(name: String) -> String { greeting + name }"
+    assert.ok(mod_check_ok(src), "const String + concat")
+}
+
+test "nested constructor pattern typechecks" {
+    let src = "fn deep(o: Option(Option(Int))) -> Int {
+    case o {
+        Some(Some(n)) -> n
+        _ -> 0
+    }
+}"
+    assert.ok(mod_check_ok(src), "nested constructor pattern typechecks")
+}
+
+test "+ on strings" {
+    let src = "fn join(a: String, b: String) -> String { a + b }"
+    assert.ok(mod_check_ok(src), "+ on strings")
+}
+
+test "+ mixing Int and String rejected" {
+    let src = "fn bad(a: Int, b: String) -> String { a + b }"
+    assert.ok(!check_module_of(src), "+ mixing Int and String rejected")
+}
+
+test "removed <> operator rejected" {
+    let src = "fn join(a: String, b: String) -> String { a <> b }"
+    assert.ok(!check_module_of(src), "removed <> operator rejected")
+}
+
+test "tuple .N field access types" {
+    let src = "fn fst(p: (Int, String)) -> Int { p.0 }
+fn snd(p: (Int, String)) -> String { p.1 }"
+    assert.ok(mod_check_ok(src), "tuple .N field access types")
+}
+
+test "tuple .N out-of-range index rejected" {
+    let src = "fn f(p: (Int, Int)) -> Int { p.5 }"
+    assert.ok(!check_module_of(src), "tuple .N out-of-range index rejected")
+}
+
+test "list pattern destructure" {
+    let src = "fn head(xs: [Int]) -> Int {
+    case xs {
+        [] -> 0
+        [h, ..t] -> h
+    }
+}"
+    assert.ok(mod_check_ok(src), "list pattern destructure")
+}
+
+test "list [a]-only is non-exhaustive" {
+    let n = count_warnings(
+        "fn f(xs: [Int]) -> Int { case xs { [a] -> a } }",
+        "non_exhaustive_match"
+    )
+    assert.ok(n >= 1, "single-element list pattern flagged non-exhaustive")
+}
+
+test "list [a] + wildcard not falsely unreachable" {
+    let n = count_warnings(
+        "fn f(xs: [Int]) -> Int { case xs {\n [a] -> a\n _ -> 0\n } }",
+        "unreachable_pattern"
+    )
+    assert.eq(n, 0)
+}
+
+test "exhaustive [] + [h,..t] has no non-exhaustive warning" {
+    let n = count_warnings(
+        "fn f(xs: [Int]) -> Int { case xs { [] -> 0, [h, ..t] -> h } }",
+        "non_exhaustive_match"
+    )
+    assert.eq(n, 0)
+}
+
+test "Unit return type" {
+    let src = "fn nothing() -> Unit { () }"
+    assert.ok(mod_check_ok(src), "Unit return type")
+}
+
+test "unknown var rejected" {
+    let src = "fn bad() -> Int { undefined_var }"
+    assert.ok(!check_module_of(src), "unknown var rejected")
+}
+
+test "param types used in body" {
+    let src = "fn double_int(n: Int) -> Int { n * 2 }
+fn twice(s: String) -> String { s + s }"
+    assert.ok(mod_check_ok(src), "param types used in body")
+}
+
+test "if cond non-Bool rejected" {
+    let src = "fn bad() -> Int { if 42 { 1 } else { 0 } }"
+    assert.ok(!check_module_of(src), "if cond non-Bool rejected")
+}
+
+test "wrong arg count rejected" {
+    let src = "fn add(a: Int, b: Int) -> Int { a + b }
+fn bad() -> Int { add(1) }"
+    assert.ok(!check_module_of(src), "wrong arg count rejected")
+}
+
+test "arg type mismatch rejected" {
+    let src = "fn need_int(n: Int) -> Int { n }
+fn bad() -> Int { need_int(\"hi\") }"
+    assert.ok(!check_module_of(src), "arg type mismatch rejected")
+}
+
+test "extern fn callable" {
+    let src = "pub extern fn parse(s: String) -> Int = \"tody_x:parse\"
+fn use_it() -> Int { parse(\"42\") }"
+    assert.ok(mod_check_ok(src), "extern fn callable")
+}
+
+test "partial-app desugar produces AST" {
+    let mod = parse_str(
+        "fn add(a: Int, b: Int) -> Int { a + b }
+fn use_it() -> Int { let f = add(10, _) \n 0 }"
+    )
+    assert.ok(mod.decls.length() == 2, "partial-app desugar produces AST")
+}
+
+test "chained method call typing" {
+    let src = "fn double(x: Int) -> Int { x * 2 }
+fn add1(x: Int) -> Int { x + 1 }
+fn chain(n: Int) -> Int { n.double().add1() }"
+    assert.ok(mod_check_ok(src), "chained method call typing")
+}
+
+test "panic satisfies String" {
+    let src = "fn must_str(b: Bool) -> String {
+    if b { \"yes\" } else { panic(\"bad\") }
+}"
+    assert.ok(mod_check_ok(src), "panic satisfies String")
+}
+
+test "let-tuple destructure types" {
+    let src = "fn split(p: (Int, String)) -> Int {
+    let (n, _) = p
+    n
+}"
+    assert.ok(mod_check_ok(src), "let-tuple destructure types")
+}
+
+test "let-tuple too few names rejected" {
+    let src = "fn f() -> Int { let (a, b) = (1, 2, 3)
+    a + b }"
+    assert.ok(!check_module_of(src), "let-tuple too few names rejected")
+}
+
+test "let-tuple too many names rejected" {
+    let src = "fn f() -> Int { let (a, b, c) = (1, 2)
+    a + b + c }"
+    assert.ok(!check_module_of(src), "let-tuple too many names rejected")
+}
+
+test "generic consistency: f(x:a,y:a) rejects (Int,String)" {
+    let src = "fn same(x: a, y: a) -> a { x }
+fn bad() -> Int { same(1, \"two\") }"
+    assert.ok(!mod_check_ok(src), "generic consistency: f(x:a,y:a) rejects (Int,String)")
+}
+
+test "generic consistency: matching args accepted" {
+    let src = "fn same(x: a, y: a) -> a { x }
+fn good() -> Int { same(1, 2) }"
+    assert.ok(mod_check_ok(src), "generic consistency: matching args accepted")
+}
+
+test "lambda return inferred (String body != Int)" {
+    let src = "fn use_it() -> Int { let f = fn(x: Int) { \"str\" }
+ f(1) }"
+    assert.ok(!mod_check_ok(src), "lambda return inferred (String body != Int)")
+}
+
+test "distinct placeholders independent" {
+    let src = "fn pair(a, b) -> (a, b) { (a, b) }
+fn ok() -> Int { let (x, _y) = pair(1, \"two\")
+ x }"
+    assert.ok(mod_check_ok(src), "distinct placeholders independent")
+}
+
+test "let call type-error surfaced" {
+    let src = "fn add(a: Int, b: Int) -> Int { a + b }
+fn main() -> Unit {
+    let x = add(1, \"two\")
+    ()
+}"
+    assert.ok(!check_module_of(src), "let call type-error surfaced")
+}
+
+test "question mark needs a matching return container" {
+    let src = "fn f(o: Option(Int)) -> Int {
+    let x = o?
+    x + 99
+}"
+    assert.ok(!check_module_of(src), "`?` in a function returning Int is rejected")
+}
+
+test "question mark on a matching container checks" {
+    let src = "fn f(o: Option(Int)) -> Option(Int) {
+    let x = o?
+    Some(x + 99)
+}"
+    assert.ok(check_module_of(src), "`?` in a function returning Option is accepted")
+}
+
+test "record-style field access resolves" {
+    let src = "fn snd(p: { left: Int, right: String }) -> String { p.right }"
+    assert.ok(check_module_of(src), "record-style field access resolves")
+}
+
+test "generic call instantiation propagates concrete type" {
+    let src = "type Item { I_Foo(name: String), I_Bar(value: Int) }
+fn wrap(x: a) -> Option(a) { Some(x) }
+fn pick(item: Item) -> Bool {
+    case wrap(item) {
+        Some(d) -> case d {
+            I_Foo(_) -> true
+            I_Bar(_) -> false
+        }
+        None -> false
+    }
+}"
+    assert.ok(mod_check_ok(src), "generic call instantiation propagates concrete type")
+}
+
+test "panic satisfies any return type" {
+    let src = "fn must_int(b: Bool) -> Int {
+    if b { 42 } else { panic(\"bad\") }
+}"
+    assert.ok(mod_check_ok(src), "panic satisfies any return type")
+}

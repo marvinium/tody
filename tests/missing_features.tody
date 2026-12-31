@@ -1,0 +1,15 @@
+// OUTPUT: Success:
+// OUTPUT: 42
+
+import std/io
+
+pub fn main() {
+    let ok_val = Ok(42)
+    case ok_val {
+        Ok(value) -> {
+            io.println("Success:")
+            io.println(value)
+        }
+        Err(error) -> io.println(error)
+    }
+}

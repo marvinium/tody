@@ -1,0 +1,17 @@
+// OUTPUT: 42
+// OUTPUT: 3.0
+
+import std/io
+
+fn twice(x) {
+    x * 2
+}
+
+fn sum_self(x) {
+    x + x
+}
+
+pub fn main() {
+    io.println(twice(21))
+    io.println(sum_self(1.5))
+}

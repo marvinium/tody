@@ -1,0 +1,185 @@
+// OUTPUT: ok length
+// OUTPUT: ok char_at
+// OUTPUT: ok char_at out
+// OUTPUT: ok chars
+// OUTPUT: ok substring
+// OUTPUT: ok substring clip
+// OUTPUT: ok substring empty
+// OUTPUT: ok starts_with
+// OUTPUT: ok ends_with
+// OUTPUT: ok contains
+// OUTPUT: ok index_of
+// OUTPUT: ok trim
+// OUTPUT: ok to_upper
+// OUTPUT: ok to_lower
+// OUTPUT: ok is_empty
+// OUTPUT: ok split
+// OUTPUT: ok split edges
+// OUTPUT: ok split multi
+// OUTPUT: ok split none
+// OUTPUT: ok join
+// OUTPUT: ok join empty sep
+// OUTPUT: ok replace
+// OUTPUT: ok replace empty from
+// OUTPUT: ok repeat
+// OUTPUT: ok parse_int
+// OUTPUT: ok parse_int big
+// OUTPUT: ok parse_int bad
+// OUTPUT: ok parse_float
+// OUTPUT: ok parse_float forms
+// OUTPUT: ok parse_float bad
+// OUTPUT: ok show int
+// OUTPUT: ok show float
+// OUTPUT: ok show string
+// OUTPUT: ok show bool
+// OUTPUT: ok show list
+// OUTPUT: ok show tuple
+// OUTPUT: ok show nested string
+// OUTPUT: ok show adt
+// OUTPUT: ok show option
+// OUTPUT: ok compare
+// OUTPUT: ok compare prefix
+// OUTPUT: ok from_codepoint
+// OUTPUT: ok from_codepoint invalid
+// OUTPUT: ok to_codepoint
+// OUTPUT: ok roundtrip
+// OUTPUT: ok concat
+// OUTPUT: 46/46 string checks passed
+import std/io
+import std/list
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " string checks passed")
+}
+
+type Shape { Circle(r: Int), Rect(w: Int, h: Int) }
+
+pub fn main() {
+    let s = "héllo 你好"
+    report(
+        [
+            ("length", s.length() == 8 and "".length() == 0),
+            ("char_at", s.char_at(1) == Some("é") and s.char_at(6) == Some("你")),
+            ("char_at out", s.char_at(8) == None and s.char_at(-1) == None),
+            ("chars", "a你c".chars() == ["a", "你", "c"] and "".chars() == []),
+            ("substring", s.substring(1, 4) == "éll"),
+            ("substring clip", s.substring(6, 16) == "你好" and s.substring(-2, 3) == "hél"),
+            ("substring empty", s.substring(9, 11) == "" and s.substring(0, 0) == ""),
+            ("starts_with", s.starts_with("hé") and !s.starts_with("hello") and s.starts_with("")),
+            ("ends_with", s.ends_with("你好") and !s.ends_with("好你") and !"a".ends_with("ab")),
+            ("contains", s.contains("lo 你") and !s.contains("xyz")),
+            (
+                "index_of",
+                s.index_of("你") == Some(6) and
+                    s.index_of("zz") == None and
+                    s.index_of("") == Some(0)
+            ),
+            ("trim", "  \t a b \n ".trim() == "a b" and "   ".trim() == "" and "x".trim() == "x"),
+            ("to_upper", "héllo".to_upper() == "HÉLLO"),
+            ("to_lower", "HÉLLO".to_lower() == "héllo"),
+            ("is_empty", "".is_empty() and !" ".is_empty()),
+            ("split", "a,b,,c".split(",") == ["a", "b", "", "c"]),
+            ("split edges", ",a,".split(",") == ["", "a", ""] and "".split(",") == [""]),
+            (
+                "split multi",
+                "a::b::c".split("::") == ["a", "b", "c"] and "abc".split("") == ["abc"]
+            ),
+            ("split none", "abc".split(",") == ["abc"]),
+            (
+                "join",
+                string.join(["a", "b", "c"], ", ") == "a, b, c" and
+                    string.join([], "-") == "" and
+                    string.join(["x"], "-") == "x"
+            ),
+            ("join empty sep", string.join(["a", "b"], "") == "ab"),
+            ("replace", "a.b.c".replace(".", "::") == "a::b::c" and "aaa".replace("a", "") == ""),
+            ("replace empty from", "abc".replace("", "x") == "abc"),
+            (
+                "repeat",
+                "ab".repeat(3) == "ababab" and "ab".repeat(0) == "" and "ab".repeat(-1) == ""
+            ),
+            (
+                "parse_int",
+                "42".parse_int() == Some(42) and
+                    "-7".parse_int() == Some(-7) and
+                    "+7".parse_int() == Some(7)
+            ),
+            (
+                "parse_int big",
+                string.show(
+                    "123456789012345678901234567890".parse_int()
+                ) == "Some(123456789012345678901234567890)"
+            ),
+            (
+                "parse_int bad",
+                "".parse_int() == None and
+                    "-".parse_int() == None and
+                    "4 2".parse_int() == None and
+                    "0x10".parse_int() == None and
+                    "1.0".parse_int() == None
+            ),
+            (
+                "parse_float",
+                "1.5".parse_float() == Some(1.5) and
+                    "-2".parse_float() == Some(-2.0) and
+                    "1e3".parse_float() == Some(1000.0)
+            ),
+            (
+                "parse_float forms",
+                ".5".parse_float() == Some(0.5) and
+                    "5.".parse_float() == Some(5.0) and
+                    "2.5E-1".parse_float() == Some(0.25)
+            ),
+            (
+                "parse_float bad",
+                "".parse_float() == None and
+                    ".".parse_float() == None and
+                    "1e".parse_float() == None and
+                    "1.5x".parse_float() == None and
+                    "abc".parse_float() == None
+            ),
+            ("show int", string.show(42) == "42" and string.show(-7) == "-7"),
+            ("show float", string.show(1.5) == "1.5"),
+            ("show string", string.show("hi") == "hi"),
+            ("show bool", string.show(true) == "true"),
+            ("show list", string.show([1, 2, 3]) == "[1, 2, 3]" and string.show([]) == "[]"),
+            ("show tuple", string.show((1, "a")) == "(1, \"a\")"),
+            (
+                "show nested string",
+                string.show(Some("a")) == "Some(\"a\")" and string.show(["x"]) == "[\"x\"]"
+            ),
+            (
+                "show adt",
+                string.show(Rect(2, 3)) == "Rect(2, 3)" and string.show(Circle(1)) == "Circle(1)"
+            ),
+            ("show option", string.show(Some(1)) == "Some(1)" and string.show(None) == "None"),
+            ("compare", "a".compare("b") == -1 and "b".compare("a") == 1 and "a".compare("a") == 0),
+            ("compare prefix", "ab".compare("abc") == -1 and "".compare("a") == -1),
+            (
+                "from_codepoint",
+                string.from_codepoint(65) == "A" and string.from_codepoint(20320) == "你"
+            ),
+            (
+                "from_codepoint invalid",
+                string.from_codepoint(-1) == string.from_codepoint(65533) and
+                    string.from_codepoint(55296) == string.from_codepoint(65533) and
+                    string.from_codepoint(1114112) == string.from_codepoint(65533)
+            ),
+            ("to_codepoint", "A".to_codepoint() == 65 and "你好".to_codepoint() == 20320),
+            (
+                "roundtrip",
+                string.join(
+                    s.chars().map(fn(c) { string.from_codepoint(c.to_codepoint()) }),
+                    ""
+                ) == s
+            ),
+            ("concat", "a" + "b" + "" == "ab")
+        ]
+    )
+}

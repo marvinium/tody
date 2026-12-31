@@ -1,0 +1,15 @@
+// OUTPUT: 0
+import std/io
+
+type Nest(a) { NNil, NCons(v: a, rest: Nest((a, a))) }
+
+fn depth(n: Nest(a)) -> Int {
+    case n {
+        NNil -> 0
+        NCons(_, r) -> 1 + depth(r)
+    }
+}
+
+pub fn main() {
+    io.println(depth(NNil))
+}

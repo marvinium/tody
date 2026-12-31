@@ -1,0 +1,75 @@
+import std/array
+import std/option
+
+pub type BasicBlock = { name: Int, in_edges: array.Array(Int), out_edges: array.Array(Int) }
+
+pub type BasicBlockEdge = { from: Int, to: Int }
+
+pub type ControlFlowGraph = {
+    basic_block_map: array.Array(Option(BasicBlock)),
+    start_node: Option(Int),
+    edge_list: array.Array(BasicBlockEdge)
+}
+
+fn basic_block(name: Int) -> BasicBlock {
+    { name: name, in_edges: array.from_list([]), out_edges: array.from_list([]) }
+}
+
+pub fn num_pred(bb: BasicBlock) -> Int {
+    bb.in_edges.length()
+}
+
+fn add_out_edge(bb: BasicBlock, to: Int) -> BasicBlock {
+    { ..bb, out_edges: bb.out_edges.push(to) }
+}
+
+fn add_in_edge(bb: BasicBlock, from: Int) -> BasicBlock {
+    { ..bb, in_edges: bb.in_edges.push(from) }
+}
+
+pub fn new() -> ControlFlowGraph {
+    { basic_block_map: array.from_list([]), start_node: None, edge_list: array.from_list([]) }
+}
+
+fn block_at(cfg: ControlFlowGraph, name: Int) -> Option(BasicBlock) {
+    cfg.basic_block_map.get(name).flat_map(fn(bb) { bb })
+}
+
+pub fn block(cfg: ControlFlowGraph, name: Int) -> BasicBlock {
+    case block_at(cfg, name) {
+        Some(bb) -> bb
+        None -> panic("no basic block with this name")
+    }
+}
+
+fn grow_to(map: array.Array(Option(BasicBlock)), size: Int) -> array.Array(Option(BasicBlock)) {
+    if map.length() >= size { map } else { grow_to(map.push(None), size) }
+}
+
+fn at_put(cfg: ControlFlowGraph, name: Int, bb: BasicBlock) -> ControlFlowGraph {
+    { ..cfg, basic_block_map: grow_to(cfg.basic_block_map, name + 1).set(name, Some(bb)) }
+}
+
+pub fn create_node(cfg: ControlFlowGraph, name: Int) -> (ControlFlowGraph, Int) {
+    let cfg = case block_at(cfg, name) {
+        Some(_) -> cfg
+        None -> at_put(cfg, name, basic_block(name))
+    }
+    if num_nodes(cfg) == 1 { ({ ..cfg, start_node: Some(name) }, name) } else { (cfg, name) }
+}
+
+fn add_edge(cfg: ControlFlowGraph, edge: BasicBlockEdge) -> ControlFlowGraph {
+    { ..cfg, edge_list: cfg.edge_list.push(edge) }
+}
+
+pub fn basic_block_edge(cfg: ControlFlowGraph, from_name: Int, to_name: Int) -> ControlFlowGraph {
+    let (cfg, from) = create_node(cfg, from_name)
+    let (cfg, to) = create_node(cfg, to_name)
+    let cfg = at_put(cfg, from, add_out_edge(block(cfg, from), to))
+    let cfg = at_put(cfg, to, add_in_edge(block(cfg, to), from))
+    add_edge(cfg, { from: from, to: to })
+}
+
+pub fn num_nodes(cfg: ControlFlowGraph) -> Int {
+    cfg.basic_block_map.length()
+}

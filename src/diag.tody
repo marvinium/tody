@@ -1,0 +1,40 @@
+import std/io
+import std/list
+import std/string
+
+pub type Diag = {
+    severity: String,
+    path: String,
+    line: Int,
+    col: Int,
+    width: Int,
+    text: String,
+    msg: String,
+    help: String
+}
+
+pub fn render(d: Diag) -> String {
+    let pad = " ".repeat(string.show(d.line).length())
+    let head = if d.msg.starts_with(d.severity + "[") { d.msg } else { "#{d.severity}: #{d.msg}" }
+    let at = if d.path == "" { "#{d.line}:#{d.col}" } else { "#{d.path}:#{d.line}:#{d.col}" }
+    let source = if d.text == "" {
+        []
+    } else {
+        [
+            "#{pad} |",
+            "#{d.line} | #{d.text}",
+            "#{pad} | #{" ".repeat(d.col - 1)}#{"^".repeat(caret_width(d))}"
+        ]
+    }
+    let help = if d.help == "" { [] } else { ["#{pad} = help: #{d.help}"] }
+    [head, "#{pad}--> #{at}", ..source].append(help).map(fn(l) { l + "\n" }).join("")
+}
+
+fn caret_width(d: Diag) -> Int {
+    let room = d.text.length() - d.col + 1
+    if d.width > room and room > 0 { room } else if d.width < 1 { 1 } else { d.width }
+}
+
+pub fn eprint(d: Diag) -> Unit {
+    io.eprint(render(d))
+}

@@ -1,0 +1,4 @@
+// ERROR: `return` is not a keyword; the last expression of a function body is its value.
+fn double(n: Int) -> Int { return n * 2 }
+
+pub fn main() { let _ = double(2) }

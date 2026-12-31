@@ -1,0 +1,113 @@
+pub const PI: Float = 3.141592653589793
+
+pub const E: Float = 2.718281828459045
+
+pub fn abs(n) {
+    if n < 0 { 0 - n } else { n }
+}
+
+pub fn min(a, b) {
+    if a <= b { a } else { b }
+}
+
+pub fn max(a, b) {
+    if a >= b { a } else { b }
+}
+
+pub extern fn pow(base: Float, exp: Float) -> Float = "tody_math:pow"
+
+pub extern fn sqrt(x: Float) -> Float = "tody_math:sqrt"
+
+pub extern fn floor(x: Float) -> Int = "tody_math:floor"
+
+pub extern fn ceil(x: Float) -> Int = "tody_math:ceil"
+
+pub extern fn fmod(a: Float, b: Float) -> Float = "tody_math:fmod"
+
+pub extern fn round(x: Float) -> Int = "tody_math:round"
+
+pub extern fn to_int(x: Float) -> Int = "tody_math:to_int"
+
+pub extern fn to_float(n: Int) -> Float = "tody_math:to_float"
+
+pub extern fn bit_and(a: Int, b: Int) -> Int = "tody_math:bit_and"
+
+pub extern fn bit_or(a: Int, b: Int) -> Int = "tody_math:bit_or"
+
+pub extern fn bit_xor(a: Int, b: Int) -> Int = "tody_math:bit_xor"
+
+pub extern fn shift_left(n: Int, bits: Int) -> Int = "tody_math:shift_left"
+
+pub extern fn shift_right(n: Int, bits: Int) -> Int = "tody_math:shift_right"
+
+extern fn prim_isqrt(n: Int) -> Int = "isqrt"
+
+extern fn prim_expt(base: Int, exp: Int) -> Int = "expt"
+
+pub fn isqrt(n) {
+    if n < 0 { panic("math.isqrt: negative argument") } else { prim_isqrt(n) }
+}
+
+pub extern fn gcd(a: Int, b: Int) -> Int = "gcd"
+
+pub extern fn lcm(a: Int, b: Int) -> Int = "lcm"
+
+pub fn pow_int(base, exp) {
+    if exp < 0 { panic("math.pow_int: negative exponent") } else { prim_expt(base, exp) }
+}
+
+pub extern fn exp(x: Float) -> Float = "flexp"
+
+pub extern fn log(x: Float) -> Float = "fllog"
+
+pub extern fn sin(x: Float) -> Float = "flsin"
+
+pub extern fn cos(x: Float) -> Float = "flcos"
+
+pub extern fn tan(x: Float) -> Float = "fltan"
+
+pub extern fn asin(x: Float) -> Float = "flasin"
+
+pub extern fn acos(x: Float) -> Float = "flacos"
+
+pub extern fn atan(x: Float) -> Float = "flatan"
+
+pub extern fn atan2(y: Float, x: Float) -> Float = "flatan"
+
+pub extern fn popcount(n: Int) -> Int = "bitwise-bit-count"
+
+pub extern fn bit_length(n: Int) -> Int = "bitwise-length"
+
+pub extern fn bit_not(n: Int) -> Int = "bitwise-not"
+
+pub extern "c" fn log2(x: Float) -> Float
+
+pub extern "c" fn log10(x: Float) -> Float
+
+pub extern "c" fn hypot(x: Float, y: Float) -> Float
+
+pub extern fn fabs(x: Float) -> Float = "flabs"
+
+pub extern fn is_nan(x: Float) -> Bool = "flnan?"
+
+pub extern fn is_inf(x: Float) -> Bool = "flinfinite?"
+
+pub fn infinity() -> Float {
+    1.0 / 0.0
+}
+
+pub fn nan() -> Float {
+    0.0 / 0.0
+}
+
+pub fn clamp(x, lo, hi) {
+    if lo > hi {
+        panic("math.clamp: lo above hi")
+    } else if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}

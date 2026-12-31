@@ -1,0 +1,63 @@
+import std/assert
+import std/list
+import std/result
+import std/time
+
+const T: Int = 1760342709
+
+test "format renders strftime directives in the given zone" {
+    assert.eq(time.format(T, 0, "%Y-%m-%d %H:%M:%S"), "2025-10-13 08:05:09")
+    assert.eq(time.format(T, 8 * 3600, "%Y-%m-%d %H:%M %z"), "2025-10-13 16:05 +0800")
+    assert.eq(time.format(T, -5 * 3600 - 1800, "%:z"), "-05:30")
+    assert.eq(time.format(T, 0, "%a %A %b %B %j %y"), "Mon Monday Oct October 286 25")
+    assert.eq(time.format(T, 0, "%I:%M %p|%e|%s|100%%|%q"), "08:05 AM|13|1760342709|100%|%q")
+    assert.eq(time.format(T + 6 * 3600, 0, "%I %p"), "02 PM")
+}
+
+test "rfc3339 writes Z for UTC and a colon offset otherwise" {
+    assert.eq(time.rfc3339(T, 0), "2025-10-13T08:05:09Z")
+    assert.eq(time.rfc3339(T, 9 * 3600), "2025-10-13T17:05:09+09:00")
+}
+
+test "parse_rfc3339 reads offsets fractions and lowercase separators" {
+    assert.eq(time.parse_rfc3339("2025-10-13T08:05:09Z"), Ok(T))
+    assert.eq(time.parse_rfc3339("2025-10-13T17:05:09+09:00"), Ok(T))
+    assert.eq(time.parse_rfc3339("2025-10-13t08:05:09.123456z"), Ok(T))
+    assert.eq(time.parse_rfc3339("2025-10-13 03:05:09-05:00"), Ok(T))
+    assert.eq(time.parse_rfc3339("2025-10-13T08:05:09"), Err("expected a zone offset"))
+}
+
+test "parse is the inverse of format and validates the calendar" {
+    let p = "%d %b %Y %I:%M:%S %p %z"
+    assert.eq(time.parse(time.format(T, 3600, p), p, 0), Ok(T))
+    assert.eq(time.parse("2025-10-13", "%Y-%m-%d", 0), Ok(T - 8 * 3600 - 5 * 60 - 9))
+    assert.eq(time.parse("13/10/2025 16:05:09", "%d/%m/%Y %H:%M:%S", 8 * 3600), Ok(T))
+    assert.ok(time.parse("2024-02-29", "%Y-%m-%d", 0).is_ok(), "leap day")
+    assert.eq(time.parse("2025-02-29", "%Y-%m-%d", 0), Err("day out of range"))
+    assert.eq(time.parse("2025-13-01", "%Y-%m-%d", 0), Err("month out of range"))
+    assert.eq(time.parse("2025-10-13 24:00", "%Y-%m-%d %H:%M", 0), Err("time of day out of range"))
+    assert.eq(time.parse("2025/10/13", "%Y-%m-%d", 0), Err("expected \"-\""))
+    assert.eq(time.parse("2025-10-13x", "%Y-%m-%d", 0), Err("unexpected text \"x\""))
+}
+
+test "format_duration follows Go's layout" {
+    assert.eq(time.format_duration(0), "0s")
+    assert.eq(time.format_duration(450), "450ms")
+    assert.eq(time.format_duration(3500), "3.5s")
+    assert.eq(time.format_duration(120000), "2m0s")
+    assert.eq(time.format_duration(3723050), "1h2m3.05s")
+    assert.eq(time.format_duration(-1500), "-1.5s")
+}
+
+test "parse_duration reads unit sequences and round trips format_duration" {
+    assert.eq(time.parse_duration("1h30m"), Ok(5400000))
+    assert.eq(time.parse_duration("-2.5s"), Ok(-2500))
+    assert.eq(time.parse_duration("1.5ms"), Ok(1))
+    assert.eq(time.parse_duration("0"), Ok(0))
+    assert.eq(time.parse_duration(""), Err("empty duration"))
+    assert.eq(time.parse_duration("5d"), Err("unknown unit \"d\""))
+    assert.eq(time.parse_duration("ms"), Err("expected a number"))
+    [0, 450, 3500, 120000, 3723050, -1500].each(fn(ms) {
+        assert.eq(time.parse_duration(time.format_duration(ms)), Ok(ms))
+    })
+}

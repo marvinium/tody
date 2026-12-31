@@ -1,0 +1,13 @@
+// OUTPUT: 11
+// OUTPUT: <hi>
+// OUTPUT: 6
+import std/io
+import helpers/diamond_left
+import helpers/diamond_right
+import helpers/diamond_base as b
+
+pub fn main() {
+    io.println(diamond_left.left(5))
+    io.println(diamond_right.right("hi"))
+    io.println(b.twice(3))
+}

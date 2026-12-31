@@ -1,0 +1,49 @@
+// OUTPUT: 1
+// OUTPUT: two
+// OUTPUT: b
+// OUTPUT: 2.5
+// OUTPUT: 1.0
+// OUTPUT: s
+// OUTPUT: x#3
+// OUTPUT: 3
+
+import std/io
+
+type A = { v: Int, w: Int }
+
+type B = { w: Int, v: String }
+
+pub fn get_v(p: { v: b, .. }) -> b {
+    p.v
+}
+
+pub fn larger(x: t, y: t) -> t where t: Ord {
+    if x >= y { x } else { y }
+}
+
+fn half(x: t) -> t where t: Num {
+    x / x
+}
+
+fn second(p: (a, b)) -> b {
+    p.1
+}
+
+fn label(p: { v: String, w: Int, .. }) -> String {
+    p.v + "#" + "#{p.w}"
+}
+
+fn minus(x: t, y) where t: Num {
+    x - y
+}
+
+pub fn main() {
+    io.println(get_v({ v: 1, w: 2 }))
+    io.println(get_v({ w: 1, v: "two" }))
+    io.println(larger("a", "b"))
+    io.println(larger(2.5, 1.0))
+    io.println(half(4.0))
+    io.println(second((1, "s")))
+    io.println(label({ w: 3, v: "x" }))
+    io.println(minus(5, 2))
+}

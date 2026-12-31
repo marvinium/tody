@@ -1,0 +1,43 @@
+import std/assert
+import std/list
+import std/set
+
+test "from_list drops duplicates and contains answers membership" {
+    let s = set.from_list([3, 1, 3, 2])
+    assert.eq(s.length(), 3)
+    assert.ok(s.contains(1) and !s.contains(4), "membership")
+    assert.eq(s.to_list().sort(), [1, 2, 3])
+}
+
+test "insert and delete return new sets and leave the old one unchanged" {
+    let s = set.from_list(["a"])
+    let t = s.insert("b").delete("a")
+    assert.eq(t, set.from_list(["b"]))
+    assert.eq(s, set.from_list(["a"]))
+    assert.ok(set.new().is_empty() and !s.is_empty(), "empty")
+}
+
+test "equal sets compare equal whatever the insertion order" {
+    assert.eq(set.from_list(list.range(0, 100)), set.from_list(list.range(0, 100).reverse()))
+}
+
+test "union intersection and difference follow set algebra" {
+    let a = set.from_list([1, 2, 3])
+    let b = set.from_list([2, 3, 4])
+    assert.eq(a.union(b), set.from_list([1, 2, 3, 4]))
+    assert.eq(a.intersection(b), set.from_list([2, 3]))
+    assert.eq(a.difference(b), set.from_list([1]))
+    assert.ok(set.from_list([2, 3]).is_subset(a) and !a.is_subset(b), "subset")
+}
+
+test "filter map fold and each work over elements" {
+    let s = set.from_list([1, 2, 3, 4])
+    assert.eq(s.filter(fn(x) { x % 2 == 0 }), set.from_list([2, 4]))
+    assert.eq(s.map(fn(x) { x % 2 }), set.from_list([0, 1]))
+    assert.eq(s.fold(0, fn(acc, x) { acc + x }), 10)
+    s.each(fn(x) { assert.ok(x >= 1 and x <= 4, "range") })
+}
+
+test "show lists elements in a stable order" {
+    assert.eq("#{set.from_list([2, 1])}", "set.from_list([1, 2])")
+}

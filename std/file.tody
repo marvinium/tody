@@ -1,0 +1,218 @@
+import std/bytes
+import std/compress/gzip
+import std/result
+
+extern fn prim_read(path: String) -> (String, String) = "tody_file:read"
+
+extern fn prim_write(path: String, content: String) -> String = "tody_file:write"
+
+extern fn prim_append(path: String, content: String) -> String = "tody_file:append"
+
+extern fn prim_exists(path: String) -> Bool = "tody_file:exists"
+
+extern fn prim_is_dir(path: String) -> Bool = "tody_file:is_dir"
+
+extern fn prim_delete(path: String) -> String = "tody_file:delete"
+
+extern fn prim_mkdir(path: String) -> String = "tody_file:mkdir"
+
+extern fn prim_list_dir(path: String) -> (String, [String]) = "tody_file:list_dir"
+
+extern fn prim_rename(from: String, to: String) -> String = "tody_file:rename"
+
+extern fn prim_copy(from: String, to: String) -> String = "tody_file:copy"
+
+extern fn prim_mtime_s(path: String) -> (String, Int) = "tody_file:mtime_s"
+
+extern fn prim_size(path: String) -> (String, Int) = "tody_file:size"
+
+extern fn prim_mode(path: String) -> (String, Int) = "tody_file:mode"
+
+extern fn prim_chmod(path: String, mode: Int) -> String = "tody_file:chmod"
+
+extern fn prim_read_bytes_all(path: String) -> (String, Bytes) = "tody_file:read_bytes"
+
+extern fn prim_write_bytes_all(path: String, data: Bytes) -> String = "tody_file:write_bytes"
+
+fn value(r) {
+    let (err, v) = r
+    if err == "" { Ok(v) } else { Err(err) }
+}
+
+fn status(err) {
+    if err == "" { Ok(()) } else { Err(err) }
+}
+
+pub fn read(path) {
+    let (err, content) = prim_read(path)
+    if err == "" { Ok(content) } else { Err(err) }
+}
+
+pub fn write(path, content) {
+    status(prim_write(path, content))
+}
+
+pub fn append(path, content) {
+    status(prim_append(path, content))
+}
+
+pub fn exists(path) {
+    prim_exists(path)
+}
+
+pub fn is_dir(path) {
+    prim_is_dir(path)
+}
+
+pub fn delete(path) {
+    status(prim_delete(path))
+}
+
+pub fn mkdir(path) {
+    status(prim_mkdir(path))
+}
+
+pub fn list_dir(path) {
+    let (err, names) = prim_list_dir(path)
+    if err == "" { Ok(names) } else { Err(err) }
+}
+
+pub fn rename(from, to) {
+    status(prim_rename(from, to))
+}
+
+pub fn copy(from, to) {
+    status(prim_copy(from, to))
+}
+
+pub extern fn is_file(path: String) -> Bool = "file-regular?"
+
+pub extern fn is_symlink(path: String) -> Bool = "file-symbolic-link?"
+
+pub fn mtime_s(path) {
+    value(prim_mtime_s(path))
+}
+
+pub fn size(path) {
+    value(prim_size(path))
+}
+
+pub fn mode(path) {
+    value(prim_mode(path))
+}
+
+pub fn chmod(path, mode) {
+    status(prim_chmod(path, mode))
+}
+
+fn has_gzip_magic(data: Bytes) -> Bool {
+    data.length() >= 2 and data.get(0) == 0x1f and data.get(1) == 0x8b
+}
+
+pub fn read_gzip(path) {
+    read_bytes_all(path)
+        .flat_map(fn(data) { if has_gzip_magic(data) { gzip.decompress(data) } else { Ok(data) } })
+        .map(bytes.to_string)
+}
+
+pub fn write_gzip(path, content) {
+    write_bytes_all(path, gzip.compress(bytes.from_string(content)))
+}
+
+pub opaque type Reader { Reader(raw: Foreign) }
+
+pub opaque type Writer { Writer(raw: Foreign) }
+
+extern fn prim_open(path: String, mode: Int) -> (String, Foreign) = "tody_port:open"
+
+extern fn prim_using(raw: Foreign, body: fn() -> a) -> a = "tody_port:using"
+
+extern fn prim_next_line(raw: Foreign) -> (String, (Bool, String)) = "tody_port:next_line"
+
+extern fn prim_read_line(raw: Foreign) -> (Bool, String) = "tody_port:read_line"
+
+extern fn prim_read_bytes(raw: Foreign, n: Int) -> Bytes = "tody_port:read_bytes"
+
+extern fn prim_read_all(raw: Foreign) -> String = "tody_port:read_all"
+
+extern fn prim_write_text(raw: Foreign, s: String) -> Unit = "tody_port:write"
+
+extern fn prim_write_bytes(raw: Foreign, b: Bytes) -> Unit = "tody_port:write_bytes"
+
+extern fn prim_flush(raw: Foreign) -> Unit = "tody_port:flush"
+
+fn with_port(path, mode, body) {
+    case value(prim_open(path, mode)) {
+        Ok(raw) -> Ok(prim_using(raw, fn() { body(raw) }))
+        Err(e) -> Err(e)
+    }
+}
+
+pub fn with_reader(path: String, f: fn(Reader) -> a) -> Result(a, String) {
+    with_port(path, 0, fn(raw) { f(Reader(raw)) })
+}
+
+pub fn with_writer(path: String, f: fn(Writer) -> a) -> Result(a, String) {
+    with_port(path, 1, fn(raw) { f(Writer(raw)) })
+}
+
+pub fn with_appender(path: String, f: fn(Writer) -> a) -> Result(a, String) {
+    with_port(path, 2, fn(raw) { f(Writer(raw)) })
+}
+
+fn reader_raw(r: Reader) -> Foreign {
+    case r { Reader(raw) -> raw }
+}
+
+fn writer_raw(w: Writer) -> Foreign {
+    case w { Writer(raw) -> raw }
+}
+
+pub fn read_line(r: Reader) -> Option(String) {
+    let (found, line) = prim_read_line(reader_raw(r))
+    if found { Some(line) } else { None }
+}
+
+pub fn read_bytes(r: Reader, n: Int) -> Bytes {
+    prim_read_bytes(reader_raw(r), n)
+}
+
+pub fn read_all(r: Reader) -> String {
+    prim_read_all(reader_raw(r))
+}
+
+pub fn write_string(w: Writer, s: String) -> Unit {
+    prim_write_text(writer_raw(w), s)
+}
+
+pub fn write_bytes(w: Writer, b: Bytes) -> Unit {
+    prim_write_bytes(writer_raw(w), b)
+}
+
+pub fn flush(w: Writer) -> Unit {
+    prim_flush(writer_raw(w))
+}
+
+fn fold_port(raw, acc, f) {
+    case value(prim_next_line(raw)) {
+        Ok((true, line)) -> fold_port(raw, f(acc, line), f)
+        Ok((false, _)) -> Ok(acc)
+        Err(e) -> Err(e)
+    }
+}
+
+pub fn fold_lines(path: String, init: acc, f: fn(acc, String) -> acc) -> Result(acc, String) {
+    with_port(path, 0, fn(raw) { fold_port(raw, init, f) }).flat_map(fn(folded) { folded })
+}
+
+pub fn each_line(path: String, f: fn(String) -> Unit) -> Result(Unit, String) {
+    fold_lines(path, (), fn(_acc, line) { f(line) })
+}
+
+pub fn read_bytes_all(path: String) -> Result(Bytes, String) {
+    value(prim_read_bytes_all(path))
+}
+
+pub fn write_bytes_all(path: String, data: Bytes) -> Result(Unit, String) {
+    status(prim_write_bytes_all(path, data))
+}

@@ -1,0 +1,56 @@
+import std/list
+import std/option
+import std/string
+
+fn escape_char(c: String) -> String {
+    case c {
+        "&" -> "&amp;"
+        "<" -> "&lt;"
+        ">" -> "&gt;"
+        "\"" -> "&quot;"
+        "'" -> "&#39;"
+        _ -> c
+    }
+}
+
+pub fn escape(s: String) -> String {
+    s.chars().map(escape_char).join("")
+}
+
+const NAMED: [(String, String)] = [
+    ("amp", "&"),
+    ("lt", "<"),
+    ("gt", ">"),
+    ("quot", "\""),
+    ("apos", "'"),
+    ("nbsp", "\u{a0}")
+]
+
+fn entity(name: String) -> Option(String) {
+    if name.starts_with("#x") or name.starts_with("#X") {
+        name.substring(2, name.length()).parse_int_base(16).map(string.from_codepoint)
+    } else if name.starts_with("#") {
+        name.substring(1, name.length()).parse_int().map(string.from_codepoint)
+    } else {
+        NAMED.find(fn(kv) { kv.0 == name }).map(fn(kv) { kv.1 })
+    }
+}
+
+fn unescape_loop(cs: [String], acc: [String]) -> String {
+    case cs {
+        [] -> acc.reverse().join("")
+        ["&", ..rest] -> {
+            let name = rest.take_while(fn(c) { c != ";" and c != "&" }).take(10)
+            let after = rest.drop(name.length())
+            case after, entity(name.join("")) {
+                [";", ..more], Some(text) -> unescape_loop(more, [text, ..acc])
+                _, _ -> unescape_loop(rest, ["&", ..acc])
+            }
+        }
+        [c, ..rest] -> unescape_loop(rest, [c, ..acc])
+    }
+}
+
+pub fn unescape(s: String) -> String {
+    unescape_loop(s.chars(), [])
+}

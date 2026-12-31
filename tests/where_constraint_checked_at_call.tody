@@ -1,0 +1,9 @@
+// ERROR: 'larger' needs Ord (Int, Float or String): got Bool
+
+fn larger(x: t, y: t) -> t where t: Ord {
+    if x >= y { x } else { y }
+}
+
+pub fn main() {
+    let _ = larger(true, false)
+}

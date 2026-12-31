@@ -1,0 +1,14 @@
+// ERROR: x
+import std/process
+
+type Pair = { a: Int, b: Int }
+
+type Box = { p: Pair, q: Pair }
+
+fn f(b: Box) -> Int {
+    case b { { p: { a: x, b: _ }, q: { a: x, b: _ } } -> x }
+}
+
+pub fn main() {
+    process.exit(f({ p: { a: 1, b: 2 }, q: { a: 3, b: 4 } }))
+}

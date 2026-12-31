@@ -1,0 +1,35 @@
+import std/assert
+import std/encoding/csv
+
+test "csv decode splits records and fields" {
+    assert.eq(csv.decode("a,b,c\n1,2,3\n"), Ok([["a", "b", "c"], ["1", "2", "3"]]))
+    assert.eq(csv.decode("a,b\r\n1,2"), Ok([["a", "b"], ["1", "2"]]))
+    assert.eq(csv.decode("a,,c\n"), Ok([["a", "", "c"]]))
+    assert.eq(csv.decode("a,\n"), Ok([["a", ""]]))
+    assert.eq(csv.decode(""), Ok([]))
+}
+
+test "csv decode skips blank lines" {
+    assert.eq(csv.decode("a\n\n\nb\n"), Ok([["a"], ["b"]]))
+}
+
+test "csv quoted fields keep commas newlines and doubled quotes" {
+    assert.eq(
+        csv.decode("\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",z"),
+        Ok([["x, y", "say \"hi\""], ["two\nlines", "z"]])
+    )
+    assert.eq(csv.decode("\"\",a"), Ok([["", "a"]]))
+}
+
+test "csv decode reports the line of malformed input" {
+    assert.eq(csv.decode("a\n\"open"), Err("line 2: unterminated quoted field"))
+    assert.eq(csv.decode("a\nb\"c"), Err("line 2: bare quote in unquoted field"))
+    assert.eq(csv.decode("\"a\"b"), Err("line 1: unexpected character after closing quote"))
+}
+
+test "csv encode quotes only fields that need it and round trips" {
+    let rows = [["name", "note"], ["a,b", "say \"hi\""], ["x", "two\nlines"], [""], ["", ""]]
+    assert.eq(csv.encode([["a", "b"], ["1", "2"]]), "a,b\n1,2\n")
+    assert.eq(csv.encode([["a,b", "q\""]]), "\"a,b\",\"q\"\"\"\n")
+    assert.eq(csv.decode(csv.encode(rows)), Ok(rows))
+}

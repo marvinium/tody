@@ -1,0 +1,33 @@
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: 123
+// OUTPUT: 10
+// OUTPUT: 30
+// OUTPUT: 2
+// OUTPUT: true
+// OUTPUT: false
+
+import std/io
+import std/list
+import std/string
+import std/option
+
+pub fn main() {
+    let nums = [1, 2, 3, 4]
+    let evens = nums.map(fn(x) { x % 2 == 0 })
+    io.println(evens.get(0).unwrap_or(false))
+    io.println(evens.get(1).unwrap_or(false))
+
+    let joined = [1, 2, 3].fold("", fn(acc, x) { "#{acc}#{x}" })
+    io.println(joined)
+
+    let strs = [10, 20, 30].map(fn(x) { string.show(x) })
+    io.println(strs.get(0).unwrap_or(""))
+    io.println(strs.get(2).unwrap_or(""))
+
+    let truths = evens.filter(fn(b) { b })
+    io.println(truths.length())
+
+    io.println(evens.any(fn(b) { b }))
+    io.println(evens.all(fn(b) { b }))
+}

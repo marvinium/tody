@@ -1,0 +1,14 @@
+// ERROR: ambiguous constructor
+import std/io
+
+type Expr { Lit(v: Int) }
+
+type Stmt { Lit(s: String) }
+
+fn eval(e: Expr) -> Int {
+    case e { Lit(v) -> v }
+}
+
+pub fn main() {
+    io.println(eval(Lit(3)))
+}

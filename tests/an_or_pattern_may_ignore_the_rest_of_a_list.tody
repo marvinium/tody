@@ -1,0 +1,24 @@
+// OUTPUT: few
+// OUTPUT: many
+// OUTPUT: small limit
+import std/io
+
+fn size(xs: [Int]) -> String {
+    case xs {
+        [] | [_] -> "few"
+        [_, _, .._] -> "many"
+    }
+}
+
+fn describe(xs: [Int], limit: Int) -> String {
+    case xs, limit {
+        [_, _, .._], 0 | [_, _, .._], 1 -> "small limit"
+        _, _ -> "other"
+    }
+}
+
+pub fn main() {
+    io.println(size([1]))
+    io.println(size([1, 2, 3]))
+    io.println(describe([1, 2], 1))
+}

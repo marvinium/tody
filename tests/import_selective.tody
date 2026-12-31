@@ -1,0 +1,9 @@
+// OUTPUT: Hello World
+// OUTPUT: 42
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("Hello" + " World")
+    io.println(string.show(42))
+}

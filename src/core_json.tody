@@ -1,0 +1,134 @@
+import std/json
+import std/list
+import ast
+import core
+import parser
+
+fn str(s) {
+    json.String(s)
+}
+
+fn arr(xs) {
+    json.Array(xs)
+}
+
+fn strs(xs) {
+    arr(xs.map(str))
+}
+
+fn lit(l) {
+    case l {
+        core.LInt(t) -> arr([str("lit"), str("int"), str(t)])
+        core.LFloat(t) -> arr([str("lit"), str("float"), str(t)])
+        core.LString(t) -> arr([str("lit"), str("string"), str(t)])
+    }
+}
+
+pub fn ref(r) {
+    case r {
+        core.Local(n) -> arr([str("local"), str(n)])
+        core.Global(m, n) -> arr([str("global"), str(m), str(n)])
+        core.Ctor(m, t, v, fs) -> arr([str("ctor"), str(m), str(t), str(v), strs(fs)])
+        core.Prim(n) -> arr([str("prim"), str(n)])
+    }
+}
+
+fn pattern(p) {
+    case p {
+        core.Bind(n) -> arr([str("bind"), str(n)])
+        core.PCtor(r, bs) -> arr([str("pctor"), ref(r), strs(bs)])
+    }
+}
+
+pub fn expr(e, loc_of) {
+    case e {
+        core.Lit(l, _) -> lit(l)
+        core.Var(r, _) -> ref(r)
+        core.Lambda(ps, _, body, _) -> arr(
+            [str("fn"), strs(ps.map(fn(p: ast.Param) { p.name })), expr(body, loc_of)]
+        )
+        core.Call(callee, args, sp) -> arr(
+            [
+                str("call"),
+                expr(callee, loc_of),
+                arr(args.map(fn(a) { expr(a, loc_of) })),
+                str(loc_of(sp))
+            ]
+        )
+        core.Let(name, _, value, body, _) -> arr(
+            [str("let"), str(name), expr(value, loc_of), expr(body, loc_of)]
+        )
+        core.Case(subj, arms, _) -> arr(
+            [
+                str("case"),
+                expr(subj, loc_of),
+                arr(arms.map(fn(a: core.Arm) { arr([pattern(a.pat), expr(a.body, loc_of)]) }))
+            ]
+        )
+        core.Field(obj, name, idx, _) -> arr(
+            [str("field"), expr(obj, loc_of), str(name), json.Int(idx)]
+        )
+    }
+}
+
+fn decl(d, loc_of) {
+    case d {
+        core.Def(is_pub, name, _, value, _) -> json.Object(
+            [
+                ("kind", str("def")),
+                ("pub", json.Bool(is_pub)),
+                ("name", str(name)),
+                ("value", expr(value, loc_of))
+            ]
+        )
+        core.Type(is_pub, name, gens, variants, _) -> json.Object(
+            [
+                ("kind", str("type")),
+                ("pub", json.Bool(is_pub)),
+                ("name", str(name)),
+                ("generics", strs(gens)),
+                (
+                    "variants",
+                    arr(
+                        variants.map(fn(v: core.Variant_Decl) {
+                            json.Object(
+                                [
+                                    ("name", str(v.name)),
+                                    ("fields", strs(v.fields.map(fn(p: ast.Param) { p.name })))
+                                ]
+                            )
+                        })
+                    )
+                )
+            ]
+        )
+        core.Import(path, alias, _) -> json.Object(
+            [("kind", str("import")), ("path", str(path)), ("alias", str(alias))]
+        )
+    }
+}
+
+pub fn module(alias, disk, lines, has_source, cm: core.Module) {
+    let loc_of = fn(sp: ast.Span) -> String {
+        if !has_source or sp.start == 0 and sp.end == 0 {
+            ""
+        } else {
+            let (line, _) = parser.index_line_col(lines, sp.start)
+            "#{disk}:#{line}"
+        }
+    }
+    json.Object(
+        [
+            ("alias", str(alias)),
+            ("disk", str(disk)),
+            ("decls", arr(cm.decls.map(fn(d) { decl(d, loc_of) })))
+        ]
+    )
+}
+
+pub fn program(modules, entry, is_int_main) {
+    json.Object(
+        [("entry", str(entry)), ("int_main", json.Bool(is_int_main)), ("modules", arr(modules))]
+    )
+        .encode()
+}

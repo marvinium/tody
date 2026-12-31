@@ -1,0 +1,238 @@
+import std/list
+import ast
+import core
+import core_build as cb
+
+type K {
+    K_Id
+    K_Join(name: String)
+    K_Fn(f: fn(core.Expr) -> core.Expr)
+}
+
+fn apply(k, v) {
+    case k {
+        K_Id -> v
+        K_Join(j) -> core.Call(cb.local(j, cb.span_of(v)), [v], cb.span_of(v))
+        K_Fn(f) -> f(v)
+    }
+}
+
+pub fn elim_try(e) {
+    if has_try(e) { cps(e, K_Id, [], "") } else { e }
+}
+
+fn try_kind(callee) {
+    case callee {
+        core.Var(core.Prim(p), _) -> if p == "%try_result" or p == "%try_option" { p } else { "" }
+        _ -> ""
+    }
+}
+
+fn join_body(name, value) {
+    if !cb.is_generated(name) {
+        None
+    } else {
+        case value {
+            core.Lambda(_, _, body, _) -> Some(body)
+            _ -> None
+        }
+    }
+}
+
+fn has_try(e) {
+    case e {
+        core.Lit(_, _) -> false
+        core.Var(_, _) -> false
+        core.Lambda(_, _, _, _) -> false
+        core.Call(c, args, _) -> try_kind(c) != "" or has_try(c) or args.any(has_try)
+        core.Let(n, _, v, b, _) -> case join_body(n, v) {
+            Some(jb) -> has_try(jb) or has_try(b)
+            None -> has_try(v) or has_try(b)
+        }
+        core.Case(s, arms, _) -> has_try(s) or arms.any(fn(a) { has_try(a.body) })
+        core.Field(o, _, _, _) -> has_try(o)
+    }
+}
+
+fn tails_join(e, js) {
+    case e {
+        core.Call(core.Var(core.Local(j), _), _, _) -> js.contains(j)
+        core.Let(n, _, v, b, _) -> case join_body(n, v) {
+            Some(jb) -> tails_join(jb, js) or tails_join(b, js)
+            None -> tails_join(b, js)
+        }
+        core.Case(_, arms, _) -> arms.any(fn(a) { tails_join(a.body, js) })
+        _ -> false
+    }
+}
+
+fn cps(e, k, js, p) {
+    if !has_try(e) and !tails_join(e, js) {
+        apply(k, e)
+    } else {
+        case e {
+            core.Call(core.Var(core.Local(j), _), _, _) -> if js.contains(j) {
+                e
+            } else {
+                cps_call(e, k, js, p)
+            }
+            core.Call(_, _, _) -> cps_call(e, k, js, p)
+            core.Field(o, n, i, sp) -> cps(
+                o,
+                K_Fn(fn(ov) { apply(k, core.Field(ov, n, i, sp)) }),
+                js,
+                "#{p}f"
+            )
+            core.Let(n, a, v, b, sp) -> case v {
+                core.Lambda(ps, r, lb, lsp) -> if cb.is_generated(n) {
+                    with_join(k, p, sp, fn(k2) {
+                        core.Let(
+                            n,
+                            a,
+                            core.Lambda(ps, r, cps(lb, k2, js, "#{p}j"), lsp),
+                            cps(b, k2, [n, ..js], "#{p}b"),
+                            sp
+                        )
+                    })
+                } else {
+                    core.Let(n, a, v, cps(b, k, js, "#{p}b"), sp)
+                }
+                _ -> cps(
+                    v,
+                    K_Fn(fn(vv) { core.Let(n, a, vv, cps(b, k, js, "#{p}b"), sp) }),
+                    js,
+                    "#{p}v"
+                )
+            }
+            core.Case(s, arms, sp) -> cps(
+                s,
+                K_Fn(fn(sv) {
+                    let branch = fn(k2) {
+                        core.Case(
+                            sv,
+                            arms.zip(list.range(0, arms.length()))
+                                .map(fn(ai) {
+                                    { pat: ai.0.pat, body: cps(ai.0.body, k2, js, "#{p}c#{ai.1}_") }
+                                }),
+                            sp
+                        )
+                    }
+                    if arms.length() <= 1 { branch(k) } else { with_join(k, p, sp, branch) }
+                }),
+                js,
+                "#{p}s"
+            )
+            _ -> apply(k, e)
+        }
+    }
+}
+
+fn cps_call(e, k, js, p) {
+    case e {
+        core.Call(callee, args, sp) -> if try_kind(callee) != "" {
+            let ok = if try_kind(callee) == "%try_result" {
+                core.Ctor("%prelude", "Result", "Ok", ["value"])
+            } else {
+                core.Ctor("%prelude", "Option", "Some", ["value"])
+            }
+            let payload = "%v#{p}"
+            cps(
+                option_first(args, sp),
+                K_Fn(fn(v) {
+                    bind(v, "%q#{p}", sp, fn(x) {
+                        core.Case(
+                            x,
+                            [
+                                {
+                                    pat: core.PCtor(ok, [payload]),
+                                    body: apply(k, cb.local(payload, sp))
+                                },
+                                { pat: core.Bind("_"), body: x }
+                            ],
+                            sp
+                        )
+                    })
+                }),
+                js,
+                "#{p}a"
+            )
+        } else {
+            cps_list([callee, ..args], 0, [], js, p, fn(vs) {
+                apply(k, core.Call(option_first(vs, sp), vs.drop(1), sp))
+            })
+        }
+        _ -> apply(k, e)
+    }
+}
+
+fn option_first(es, sp) {
+    case es {
+        [x, .._] -> x
+        [] -> cb.unit(sp)
+    }
+}
+
+fn cps_list(es, i, acc, js, p, f) {
+    case es {
+        [] -> f(acc)
+        [e, ..rest] -> {
+            let name = "%t#{p}_#{i}"
+            let sp = cb.span_of(e)
+            if has_try(e) {
+                cps(
+                    e,
+                    K_Fn(fn(v) {
+                        bind(v, name, sp, fn(x) {
+                            cps_list(rest, i + 1, acc.append([x]), js, p, f)
+                        })
+                    }),
+                    js,
+                    "#{p}l#{i}_"
+                )
+            } else if rest.any(has_try) and !is_simple(e) {
+                cb.let_(
+                    name,
+                    e,
+                    cps_list(rest, i + 1, acc.append([cb.local(name, sp)]), js, p, f),
+                    sp
+                )
+            } else {
+                cps_list(rest, i + 1, acc.append([e]), js, p, f)
+            }
+        }
+    }
+}
+
+fn is_simple(e) {
+    case e {
+        core.Lit(_, _) -> true
+        core.Var(_, _) -> true
+        core.Lambda(_, _, _, _) -> true
+        _ -> false
+    }
+}
+
+fn bind(v, name, sp, f) {
+    case v {
+        core.Var(core.Local(_), _) -> f(v)
+        core.Lit(_, _) -> f(v)
+        _ -> cb.let_(name, v, f(cb.local(name, sp)), sp)
+    }
+}
+
+fn with_join(k, p, sp, build) {
+    case k {
+        K_Fn(f) -> {
+            let j = "%j#{p}"
+            let r = "%r#{p}"
+            let join = core.Lambda(
+                [{ name: r, ann: cb.infer_ann(sp) }],
+                cb.infer_ann(sp),
+                f(cb.local(r, sp)),
+                sp
+            )
+            cb.let_(j, join, build(K_Join(j)), sp)
+        }
+        _ -> build(k)
+    }
+}

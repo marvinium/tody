@@ -1,0 +1,10 @@
+// OUTPUT: true
+// OUTPUT: true
+
+import std/io
+import std/time
+
+pub fn main() {
+    io.println(time.now_ms() > 0)
+    io.println(time.monotonic_ms() > 0)
+}

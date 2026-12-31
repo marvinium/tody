@@ -1,0 +1,12 @@
+// OUTPUT: 42
+// OUTPUT: open
+// OUTPUT: <opaque>
+
+import std/io
+import helpers/opaque_box
+
+pub fn main() {
+    io.println(opaque_box.box(42).unbox())
+    io.println(opaque_box.Open("open").tag_of())
+    io.println("<opaque>")
+}

@@ -1,0 +1,87 @@
+// OUTPUT: ok PI
+// OUTPUT: ok E
+// OUTPUT: ok abs
+// OUTPUT: ok min
+// OUTPUT: ok max
+// OUTPUT: ok pow
+// OUTPUT: ok sqrt
+// OUTPUT: ok floor
+// OUTPUT: ok ceil
+// OUTPUT: ok fmod
+// OUTPUT: ok fmod exact
+// OUTPUT: ok fmod zero divisor is nan
+// OUTPUT: ok fmod inf divisor
+// OUTPUT: ok round
+// OUTPUT: ok to_int
+// OUTPUT: ok to_float
+// OUTPUT: ok bit_and
+// OUTPUT: ok bit_or
+// OUTPUT: ok bit_xor
+// OUTPUT: ok shift_left
+// OUTPUT: ok shift_left big
+// OUTPUT: ok shift_right
+// OUTPUT: ok bignum add
+// OUTPUT: ok bignum mul
+// OUTPUT: ok bignum show
+// OUTPUT: ok abs bignum
+// OUTPUT: 26/26 math checks passed
+import std/io
+import std/list
+import std/math
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " math checks passed")
+}
+
+pub fn main() {
+    report(
+        [
+            ("PI", math.PI > 3.14159 and math.PI < 3.1416),
+            ("E", math.E > 2.71828 and math.E < 2.71829),
+            ("abs", math.abs(-5) == 5 and math.abs(5) == 5 and math.abs(0) == 0),
+            ("min", math.min(2, 7) == 2 and math.min(7, 2) == 2),
+            ("max", math.max(2, 7) == 7 and math.max(7, 2) == 7),
+            ("pow", math.pow(2.0, 10.0) == 1024.0),
+            ("sqrt", math.sqrt(16.0) == 4.0),
+            ("floor", math.floor(2.7) == 2 and math.floor(-2.7) == -3),
+            ("ceil", math.ceil(2.1) == 3 and math.ceil(-2.1) == -2),
+            (
+                "fmod",
+                math.fmod(5.5, 2.0) == 1.5 and
+                    math.fmod(-5.5, 2.0) == -1.5 and
+                    math.fmod(5.5, -2.0) == 1.5
+            ),
+            (
+                "fmod exact",
+                math.fmod(1.0, 0.1) == 0.09999999999999995 and math.fmod(6.0, 3.0) == 0.0
+            ),
+            ("fmod zero divisor is nan", string.show(math.fmod(1.0, 0.0)) == "nan"),
+            ("fmod inf divisor", math.fmod(7.5, math.pow(10.0, 400.0)) == 7.5),
+            ("round", math.round(2.5) == 3 and math.round(-2.5) == -3 and math.round(2.4) == 2),
+            ("to_int", math.to_int(-2.9) == -2 and math.to_int(2.9) == 2),
+            ("to_float", math.to_float(3) == 3.0),
+            ("bit_and", math.bit_and(12, 10) == 8 and math.bit_and(-1, 255) == 255),
+            ("bit_or", math.bit_or(12, 10) == 14),
+            ("bit_xor", math.bit_xor(12, 10) == 6),
+            ("shift_left", math.shift_left(1, 10) == 1024),
+            (
+                "shift_left big",
+                string.show(math.shift_left(1, 100)) == "1267650600228229401496703205376"
+            ),
+            ("shift_right", math.shift_right(1024, 3) == 128 and math.shift_right(-7, 1) == -4),
+            ("bignum add", string.show(1152921504606846975 + 1) == "1152921504606846976"),
+            (
+                "bignum mul",
+                string.show(1000000000000 * 1000000000000) == "1000000000000000000000000"
+            ),
+            ("bignum show", string.show(math.shift_left(1, 64)) == "18446744073709551616"),
+            ("abs bignum", math.abs(0 - math.shift_left(1, 64)) == math.shift_left(1, 64))
+        ]
+    )
+}

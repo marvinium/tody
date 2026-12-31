@@ -1,0 +1,8 @@
+import helpers/panic_at_helper
+import std/process
+
+// OUTPUT: panic at tests/helpers/panic_at_helper.tody:2: kaboom
+// EXIT: 1
+pub fn main() {
+    process.exit(panic_at_helper.boom())
+}

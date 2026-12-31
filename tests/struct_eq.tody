@@ -1,0 +1,128 @@
+// OUTPUT: int=ok
+// OUTPUT: int_ne=ok
+// OUTPUT: bool=ok
+// OUTPUT: bool_ne=ok
+// OUTPUT: unit=ok
+// OUTPUT: str=ok
+// OUTPUT: str_ne=ok
+// OUTPUT: str_distinct=ok
+// OUTPUT: float=ok
+// OUTPUT: float_ne=ok
+// OUTPUT: negzero=ok
+// OUTPUT: nan_distinct=ok
+// OUTPUT: list=ok
+// OUTPUT: list_nested=ok
+// OUTPUT: list_len=ok
+// OUTPUT: list_elem=ok
+// OUTPUT: tuple=ok
+// OUTPUT: tuple_mixed=ok
+// OUTPUT: tuple_ne=ok
+// OUTPUT: adt=ok
+// OUTPUT: adt_tag=ok
+// OUTPUT: adt_field=ok
+// OUTPUT: bytes=ok
+// OUTPUT: bytes_ne=ok
+// OUTPUT: int_big=ok
+// OUTPUT: int_big_ne=ok
+// OUTPUT: big_top=ok
+// OUTPUT: big_list=ok
+// OUTPUT: big_list_eq=ok
+// OUTPUT: big_negmin=ok
+// OUTPUT: big_tuple=ok
+// OUTPUT: big_adt=ok
+// OUTPUT: big_nested=ok
+// OUTPUT: dict_same=ok
+// OUTPUT: dict_equal=ok
+// OUTPUT: dict_ne=ok
+// OUTPUT: closure_same=ok
+// OUTPUT: ne_flip=ok
+// OUTPUT: struct_eq_ok
+
+import std/io
+import std/bytes
+import std/dict
+
+type Tree {
+    Leaf
+    Node(l: Tree, v: Int, r: Tree)
+}
+
+type Two {
+    A(x: Int)
+    B(x: Int, y: String)
+}
+
+fn chk(label, cond) {
+    io.print(label)
+    io.println(if cond { "=ok" } else { "=BAD" })
+}
+
+fn nan_of(z) {
+    z / z
+}
+
+pub fn main() {
+    chk("int", (2 + 1) == 3)
+    chk("int_ne", !(3 == 4))
+    chk("bool", true == true)
+    chk("bool_ne", !(true == false))
+    chk("unit", () == ())
+
+    chk("str", ("ab" + "c") == "abc")
+    chk("str_ne", !("abc" == "abd"))
+    chk("str_distinct", ("x" + "y") == ("x" + "y"))
+
+    let p = 1.5
+    let q = 1.5
+    chk("float", p == q)
+    chk("float_ne", !(1.5 == 2.5))
+    chk("negzero", 0.0 == (0.0 - 0.0))
+    let n1 = nan_of(0.0)
+    let n2 = nan_of(0.0)
+    chk("nan_distinct", !(n1 == n2))
+
+    chk("list", [1, 2, 3] == [1, 2, 3])
+    chk("list_nested", [[1, 2], [3]] == [[1, 2], [3]])
+    chk("list_len", !([1, 2, 3] == [1, 2]))
+    chk("list_elem", !([1, 9, 3] == [1, 2, 3]))
+
+    chk("tuple", (1, 2) == (1, 2))
+    chk("tuple_mixed", (1, "a" + "b", 2.0) == (1, "ab", 2.0))
+    chk("tuple_ne", !((1, "a") == (1, "b")))
+
+    let t1 = Node(Leaf, 5, Node(Leaf, 6, Leaf))
+    let t2 = Node(Leaf, 5, Node(Leaf, 6, Leaf))
+    chk("adt", t1 == t2)
+    chk("adt_tag", !(A(1) == B(1, "z")))
+    chk("adt_field", !(Node(Leaf, 5, Leaf) == Node(Leaf, 7, Leaf)))
+
+    chk("bytes", bytes.from_string("hello") == bytes.from_string("hello"))
+    chk("bytes_ne", !(bytes.from_string("hi") == bytes.from_string("ho")))
+
+    chk("int_big", 1000000007 * 1000000009 * 1000000021 == 1000000021 * 1000000009 * 1000000007)
+    chk("int_big_ne", !(4611686018427387904 * 4 == 4611686018427387904 * 4 + 1))
+
+    let big1 = 0xfffffffffffffff
+    let big2 = 0x7ffffffffffffff
+    let negmin = 0 - 1152921504606846975 - 1
+    chk("big_top", !(big1 == big2))
+    chk("big_list", !([big1] == [big2]))
+    chk("big_list_eq", [big1] == [big1])
+    chk("big_negmin", !([negmin] == [0]))
+    chk("big_tuple", !((big1, 1) == (big2, 1)))
+    chk("big_adt", !(Some(big1) == Some(big2)))
+    chk("big_nested", !([[big1]] == [[big2]]))
+
+    let d1 = dict.new().insert("k", 1).insert("j", 2)
+    chk("dict_same", d1 == d1)
+    let d2 = dict.new().insert("j", 2).insert("k", 1)
+    chk("dict_equal", d1 == d2)
+    chk("dict_ne", !(d1 == d2.insert("k", 3)))
+
+    let f = fn(x) { x + 1 }
+    chk("closure_same", f == f)
+
+    chk("ne_flip", ([1, 2] != [1, 3]) and !("z" != "z"))
+
+    io.println("struct_eq_ok")
+}

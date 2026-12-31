@@ -1,0 +1,7 @@
+// ERROR: error[non_exhaustive_case]: `case` on `[Int]` does not cover `[_, _, ..]`. Add an arm for it.
+pub fn f(xs: [Int]) -> Int {
+    case xs {
+        [] -> 0
+        [x] -> x
+    }
+}

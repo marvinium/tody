@@ -1,0 +1,10 @@
+// ERROR: `extern fn coerce` binds a runtime procedure, which only std may do; call C with `extern "lib" fn`
+
+import std/io
+
+extern fn coerce(x: a) -> b = "values"
+
+pub fn main() {
+    let s: String = coerce(42)
+    io.println(s)
+}

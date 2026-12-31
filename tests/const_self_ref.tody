@@ -1,0 +1,6 @@
+// ERROR: const 'A' has a cyclic initializer
+const A: Int = A
+
+pub fn main() {
+    ()
+}

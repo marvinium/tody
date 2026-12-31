@@ -1,0 +1,31 @@
+// OUTPUT: true
+// OUTPUT: true
+
+import std/bytes
+import std/io
+import std/list
+
+extern "c" fn qsort(base: Bytes, n: Int, size: Int, cmp: fn(Ptr, Ptr) -> CInt) -> Unit
+
+fn burn(n, acc) {
+    if n == 0 { acc } else { burn(n - 1, acc + n % 3) }
+}
+
+fn compare(a, b) {
+    let _ = burn(2000, 0)
+    let x = bytes.read_i32(bytes.from_ptr(a, 4), 0)
+    let y = bytes.read_i32(bytes.from_ptr(b, 4), 0)
+    if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+fn sort_shuffled(n, seed) {
+    let data = bytes.new(n * 4)
+    list.range(0, n).each(fn(i) { bytes.write_i32(data, i * 4, (i * seed) % n) })
+    qsort(data, n, 4, compare)
+    list.range(0, n).map(fn(i) { bytes.read_i32(data, i * 4) }) == list.range(0, n)
+}
+
+pub fn main() {
+    io.println(sort_shuffled(1500, 7919))
+    io.println(sort_shuffled(1500, 104729))
+}

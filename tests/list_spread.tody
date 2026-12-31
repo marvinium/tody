@@ -1,0 +1,38 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: 4
+// OUTPUT: 5
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: 4
+// OUTPUT: 5
+// OUTPUT: 6
+// OUTPUT: 7
+
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    let base = [3, 4, 5]
+    let extended = [1, 2, ..base]
+
+    io.println(extended.get(0).unwrap_or(0))
+    io.println(extended.get(1).unwrap_or(0))
+    io.println(extended.get(2).unwrap_or(0))
+    io.println(extended.get(3).unwrap_or(0))
+    io.println(extended.get(4).unwrap_or(0))
+
+    let nums = [4, 5, 6, 7]
+    let combined = [1, 2, 3, ..nums]
+
+    io.println(combined.get(0).unwrap_or(0))
+    io.println(combined.get(1).unwrap_or(0))
+    io.println(combined.get(2).unwrap_or(0))
+    io.println(combined.get(3).unwrap_or(0))
+    io.println(combined.get(4).unwrap_or(0))
+    io.println(combined.get(5).unwrap_or(0))
+    io.println(combined.get(6).unwrap_or(0))
+}

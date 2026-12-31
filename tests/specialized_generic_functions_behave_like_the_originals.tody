@@ -1,0 +1,41 @@
+// OUTPUT: 2 1
+// OUTPUT: 3
+// OUTPUT: 30 true
+// OUTPUT: Some(1)
+import std/io
+import std/list
+
+type Light {
+    Red
+    Green
+}
+
+fn count_equal(xs, x, acc) {
+    case xs {
+        [] -> acc
+        [y, ..rest] -> count_equal(rest, x, if y == x { acc + 1 } else { acc })
+    }
+}
+
+fn bump(st) {
+    { ..st, hits: st.hits + 1 }
+}
+
+fn hits_after(st, n) {
+    if n == 0 { st.hits } else { hits_after(bump(st), n - 1) }
+}
+
+fn nest(x: a, n: Int) -> Int {
+    if n == 0 { 0 } else { nest([x], n - 1) + if x == x { 1 } else { 0 } }
+}
+
+fn first_of(xs) {
+    xs.first()
+}
+
+pub fn main() {
+    io.println("#{count_equal([1, 2, 1], 1, 0)} #{count_equal(["a", "b"], "b", 0)}")
+    io.println("#{hits_after({ hits: 0, name: "n" }, 3)}")
+    io.println("#{nest(1, 30)} #{[Red, Green].contains(Green)}")
+    io.println("#{first_of([1])}")
+}

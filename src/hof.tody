@@ -1,0 +1,298 @@
+import std/dict
+import std/list
+import std/option
+import std/string
+import ast
+import core
+
+const BODY_BUDGET: Int = 160
+
+const DEPTH_LIMIT: Int = 3
+
+pub type Candidate = {
+    params: [ast.Param],
+    ret: ast.Type_Ann,
+    body: core.Expr,
+    statics: [Int],
+    located: Bool
+}
+
+type St = { next: Int }
+
+const NO_SPAN: ast.Span = { start: 0, end: 0, expn: 0 }
+
+const LOCATED_PRIMS: [String] = ["%panic", "%unreachable", "%div", "%mod"]
+
+pub fn inline_function_arguments(mods: [(String, core.Module)]) -> [core.Module] {
+    let cands = mods.fold(dict.new(), fn(acc, am) {
+        let (alias, cm) = am
+        cm.decls.fold(acc, fn(a, d) {
+            case d {
+                core.Def(_, name, _, core.Lambda(ps, ret, body, _), _) -> case candidate(
+                    alias,
+                    name,
+                    ps,
+                    ret,
+                    body
+                ) {
+                    Some(c) -> a.insert(key(alias, name), c)
+                    None -> a
+                }
+                _ -> a
+            }
+        })
+    })
+    let (out, _) = mods.fold(([], { next: 0 }), fn(acc, am) {
+        let (done, st) = acc
+        let (alias, cm) = am
+        let (decls, st2) = map_st(cm.decls, st, fn(d, s) { rewrite_decl(cands, alias, d, s) })
+        ([{ decls: decls }, ..done], st2)
+    })
+    out.reverse()
+}
+
+fn key(m, n) {
+    "#{m}\t#{n}"
+}
+
+fn map_st(xs, st, f) {
+    let (rev, st2) = xs.fold(([], st), fn(acc, x) {
+        let (ys, s) = acc
+        let (y, s2) = f(x, s)
+        ([y, ..ys], s2)
+    })
+    (rev.reverse(), st2)
+}
+
+fn candidate(alias, name, ps: [ast.Param], ret, body) -> Option(Candidate) {
+    if size(body) > BODY_BUDGET {
+        None
+    } else {
+        let names = ps.map(fn(p: ast.Param) { p.name })
+        let statics = list.range(0, ps.length())
+            .filter(fn(i) {
+                let p = names.get(i).unwrap_or("")
+                !p.starts_with("%") and !binds(p, body) and self_calls_pass(alias, name, p, i, body)
+            })
+        if statics.is_empty() {
+            None
+        } else {
+            Some(
+                {
+                    params: ps,
+                    ret: ret,
+                    body: body,
+                    statics: statics,
+                    located: has_located_prim(body)
+                }
+            )
+        }
+    }
+}
+
+fn size(e) {
+    case e {
+        core.Lambda(_, _, b, _) -> 1 + size(b)
+        core.Call(c, args, _) -> args.fold(1 + size(c), fn(a, x) { a + size(x) })
+        core.Let(_, _, v, b, _) -> 1 + size(v) + size(b)
+        core.Case(s, arms, _) -> arms.fold(1 + size(s), fn(a, arm) { a + size(arm.body) })
+        core.Field(o, _, _, _) -> 1 + size(o)
+        _ -> 1
+    }
+}
+
+fn has_located_prim(e) {
+    case e {
+        core.Var(core.Prim(p), _) -> LOCATED_PRIMS.any(fn(l) { p.starts_with(l) })
+        core.Lambda(_, _, b, _) -> has_located_prim(b)
+        core.Call(c, args, _) -> has_located_prim(c) or args.any(has_located_prim)
+        core.Let(_, _, v, b, _) -> has_located_prim(v) or has_located_prim(b)
+        core.Case(s, arms, _) -> has_located_prim(s) or arms.any(fn(a) { has_located_prim(a.body) })
+        core.Field(o, _, _, _) -> has_located_prim(o)
+        _ -> false
+    }
+}
+
+fn pattern_binds(p, pat) {
+    case pat {
+        core.Bind(n) -> n == p
+        core.PCtor(_, bs) -> bs.contains(p)
+    }
+}
+
+fn binds(p, e) {
+    case e {
+        core.Lambda(ps, _, b, _) -> ps.any(fn(x: ast.Param) { x.name == p }) or binds(p, b)
+        core.Call(c, args, _) -> binds(p, c) or args.any(fn(a) { binds(p, a) })
+        core.Let(n, _, v, b, _) -> n == p or binds(p, v) or binds(p, b)
+        core.Case(s, arms, _) -> binds(p, s) or
+            arms.any(fn(a) { pattern_binds(p, a.pat) or binds(p, a.body) })
+        core.Field(o, _, _, _) -> binds(p, o)
+        _ -> false
+    }
+}
+
+fn is_self(alias, name, c) {
+    case c {
+        core.Var(core.Global(m, n), _) -> m == alias and n == name
+        _ -> false
+    }
+}
+
+fn passes_through(p, a) {
+    case a {
+        Some(core.Var(core.Local(n), _)) -> n == p
+        _ -> false
+    }
+}
+
+fn self_calls_pass(alias, name, p, i, e) {
+    let go = fn(x) { self_calls_pass(alias, name, p, i, x) }
+    case e {
+        core.Call(c, args, _) if is_self(alias, name, c) -> passes_through(p, args.get(i)) and
+            args.all(go)
+        core.Var(core.Global(_, _), _) -> !is_self(alias, name, e)
+        core.Lambda(_, _, b, _) -> go(b)
+        core.Call(c, args, _) -> go(c) and args.all(go)
+        core.Let(_, _, v, b, _) -> go(v) and go(b)
+        core.Case(s, arms, _) -> go(s) and arms.all(fn(a) { go(a.body) })
+        core.Field(o, _, _, _) -> go(o)
+        _ -> true
+    }
+}
+
+fn rewrite_decl(cands, here, d, st) {
+    case d {
+        core.Def(is_pub, name, ann, value, sp) -> {
+            let (v, st2) = rewrite(cands, here, dict.new(), 0, value, st)
+            (core.Def(is_pub, name, ann, v, sp), st2)
+        }
+        _ -> (d, st)
+    }
+}
+
+fn is_known(known, a) {
+    case a {
+        core.Lambda(_, _, _, _) -> true
+        core.Var(core.Global(_, _), _) -> true
+        core.Var(core.Local(n), _) -> known.has_key(n)
+        _ -> false
+    }
+}
+
+fn rewrite(cands, here, known, depth, e, st) {
+    let go = fn(x, s) { rewrite(cands, here, known, depth, x, s) }
+    case e {
+        core.Call(core.Var(core.Global(m, g), gsp), args, sp) -> {
+            let (args2, st2) = map_st(args, st, go)
+            case cands.get(key(m, g)) {
+                Some(c) if depth < DEPTH_LIMIT and
+                    (!c.located or m == here) and
+                    c.statics.any(fn(i) {
+                        args2.get(i).map(fn(a) { is_known(known, a) }).unwrap_or(false)
+                    }) -> clone(cands, here, known, depth, m, g, c, args2, sp, st2)
+                _ -> (core.Call(core.Var(core.Global(m, g), gsp), args2, sp), st2)
+            }
+        }
+        core.Lambda(ps, ret, b, sp) -> {
+            let (b2, st2) = go(b, st)
+            (core.Lambda(ps, ret, b2, sp), st2)
+        }
+        core.Call(c, args, sp) -> {
+            let (c2, st2) = go(c, st)
+            let (args2, st3) = map_st(args, st2, go)
+            (core.Call(c2, args2, sp), st3)
+        }
+        core.Let(n, ann, v, b, sp) -> {
+            let (v2, st2) = go(v, st)
+            let (b2, st3) = go(b, st2)
+            (core.Let(n, ann, v2, b2, sp), st3)
+        }
+        core.Case(s, arms, sp) -> {
+            let (s2, st2) = go(s, st)
+            let (arms2, st3) = map_st(arms, st2, fn(a, s3) {
+                let (b2, s4) = go(a.body, s3)
+                ({ pat: a.pat, body: b2 }, s4)
+            })
+            (core.Case(s2, arms2, sp), st3)
+        }
+        core.Field(o, n, i, sp) -> {
+            let (o2, st2) = go(o, st)
+            (core.Field(o2, n, i, sp), st2)
+        }
+        _ -> (e, st)
+    }
+}
+
+fn clone(cands, here, known, depth, m, g, c: Candidate, args, sp, st) {
+    let n = st.next
+    let loop_name = "%hof#{n}"
+    let indexed = args.zip(list.range(0, args.length()))
+    let fixed = indexed.filter(fn(ai) { c.statics.contains(ai.1) and is_known(known, ai.0) })
+    let fixed_idx = fixed.map(fn(ai) { ai.1 })
+    let bound = fixed.map(fn(ai) {
+        case ai.0 {
+            core.Var(core.Local(name), _) -> (ai.1, name, None)
+            other -> (ai.1, "%hof#{n}_#{ai.1}", Some(other))
+        }
+    })
+    let renames = bound.fold(dict.new(), fn(acc, b) {
+        let (i, name, _) = b
+        acc.insert(c.params.get(i).map(fn(p: ast.Param) { p.name }).unwrap_or(""), name)
+    })
+    let kept_params = list.range(0, c.params.length())
+        .filter(fn(i) { !fixed_idx.contains(i) })
+        .flat_map(fn(i) { c.params.get(i).map(fn(p) { [p] }).unwrap_or([]) })
+    let body = substitute(m, g, loop_name, fixed_idx, renames, m == here, c.body)
+    let known2 = bound.fold(known, fn(acc, b) {
+        let (_, name, _) = b
+        acc.insert(name, true)
+    })
+    let (body2, st2) = rewrite(cands, here, known2, depth + 1, body, { next: n + 1 })
+    let rest = indexed.filter(fn(ai) { !fixed_idx.contains(ai.1) }).map(fn(ai) { ai.0 })
+    let call = core.Let(
+        loop_name,
+        ast.Unit(NO_SPAN),
+        core.Lambda(kept_params, c.ret, body2, NO_SPAN),
+        core.Call(core.Var(core.Local(loop_name), NO_SPAN), rest, sp),
+        NO_SPAN
+    )
+    let wrapped = bound.reverse()
+        .fold(call, fn(acc, b) {
+            case b {
+                (_, name, Some(value)) -> core.Let(name, ast.Unit(NO_SPAN), value, acc, NO_SPAN)
+                _ -> acc
+            }
+        })
+    (wrapped, st2)
+}
+
+fn substitute(m, g, loop_name, fixed_idx, renames, keep, e) {
+    let go = fn(x) { substitute(m, g, loop_name, fixed_idx, renames, keep, x) }
+    let at = fn(sp) { if keep { sp } else { NO_SPAN } }
+    case e {
+        core.Call(core.Var(core.Global(cm, cn), _), args, _) if cm == m and
+            cn == g -> core.Call(
+                core.Var(core.Local(loop_name), NO_SPAN),
+                args.zip(list.range(0, args.length()))
+                    .filter(fn(ai) { !fixed_idx.contains(ai.1) })
+                    .map(fn(ai) { go(ai.0) }),
+                NO_SPAN
+            )
+        core.Var(core.Local(n), sp) -> case renames.get(n) {
+            Some(r) -> core.Var(core.Local(r), at(sp))
+            None -> core.Var(core.Local(n), at(sp))
+        }
+        core.Var(r, sp) -> core.Var(r, at(sp))
+        core.Lit(l, sp) -> core.Lit(l, at(sp))
+        core.Lambda(ps, ret, b, sp) -> core.Lambda(ps, ret, go(b), at(sp))
+        core.Call(c, args, sp) -> core.Call(go(c), args.map(go), at(sp))
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, go(v), go(b), at(sp))
+        core.Case(s, arms, sp) -> core.Case(
+            go(s),
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            at(sp)
+        )
+        core.Field(o, n, i, sp) -> core.Field(go(o), n, i, at(sp))
+    }
+}

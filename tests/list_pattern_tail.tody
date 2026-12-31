@@ -1,0 +1,20 @@
+// OUTPUT: 1
+// OUTPUT: 0
+
+import std/io
+
+pub fn main() {
+    let arr1 = [1, 2, 3]
+    let result1 = case arr1 {
+        [h, ..t] -> h
+        [] -> 0
+    }
+    io.println(result1)
+
+    let arr2 = []
+    let result2 = case arr2 {
+        [x, ..xs] -> x
+        [] -> 0
+    }
+    io.println(result2)
+}

@@ -1,0 +1,7 @@
+// ERROR: panic expects a String message
+
+import std/process
+
+pub fn main() {
+    process.exit(panic(42))
+}

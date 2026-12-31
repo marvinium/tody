@@ -1,0 +1,14 @@
+// WARN: unused variable 'x'
+// WARN: unused function 'helper'
+import std/io
+
+fn helper() {
+    42
+}
+
+pub fn main() {
+    let x = 10
+    let _y = 20
+    let z = 30
+    io.println(z)
+}

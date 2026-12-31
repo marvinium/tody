@@ -1,0 +1,33 @@
+// OUTPUT: 42
+// OUTPUT: 100
+// OUTPUT: default
+// OUTPUT: true
+// OUTPUT: false
+
+import std/io
+import std/result
+import std/string
+
+pub fn main() {
+    let r1 = Ok(42)
+    let r2 = r1.map(fn(x) { string.show(x) })
+    case r2 {
+        Ok(s) -> io.println(s)
+        Err(_) -> io.println("err")
+    }
+
+    let r3 = Ok(100)
+    let r4 = r3.flat_map(fn(x) { if x > 0 { Ok(string.show(x)) } else { Err("negative") } })
+    case r4 {
+        Ok(s) -> io.println(s)
+        Err(e) -> io.println(e)
+    }
+
+    let r5 = Err("failed")
+    let val = r5.unwrap_or("default")
+    io.println(val)
+
+    let r6 = Ok("hello")
+    io.println(r6.is_ok())
+    io.println(r6.is_err())
+}

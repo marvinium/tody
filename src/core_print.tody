@@ -1,0 +1,156 @@
+import std/list
+import std/string
+import ast
+import core
+import unparse
+
+fn indent(level) {
+    "    ".repeat(level)
+}
+
+fn join(xs) {
+    string.join(xs, ", ")
+}
+
+fn qualify(module, name) {
+    if module == "" { name } else { "#{module}.#{name}" }
+}
+
+pub fn ref(r) {
+    case r {
+        core.Local(n) -> n
+        core.Global(m, n) -> qualify(m, n)
+        core.Ctor("%builtin", _, v, _) -> case v {
+            "nil" -> "[]"
+            "unit" -> "()"
+            _ -> v
+        }
+        core.Ctor("%prelude", _, v, _) -> v
+        core.Ctor(m, t, v, _) -> qualify(m, "#{t}.#{v}")
+        core.Prim(n) -> n
+    }
+}
+
+fn lit(l) {
+    case l {
+        core.LInt(t) -> t
+        core.LFloat(t) -> t
+        core.LString(t) -> "\"" + t + "\""
+    }
+}
+
+fn param(p) {
+    case p.ann {
+        ast.Named("_", [], _) -> p.name
+        _ -> "#{p.name}: #{unparse.type_ann(p.ann)}"
+    }
+}
+
+fn ret_ann(ret) {
+    case ret {
+        ast.Named("_", [], _) -> ""
+        _ -> "-> #{unparse.type_ann(ret)} "
+    }
+}
+
+pub fn pattern(p) {
+    case p {
+        core.Bind(n) -> n
+        core.PCtor(r, []) -> ref(r)
+        core.PCtor(core.Ctor("%builtin", _, "tuple", _), bs) -> "(#{join(bs)})"
+        core.PCtor(r, bs) -> "#{ref(r)}(#{join(bs)})"
+    }
+}
+
+pub fn expr(e, lvl) {
+    case e {
+        core.Lit(l, _) -> lit(l)
+        core.Var(r, _) -> ref(r)
+        core.Lambda(ps, ret, body, _) -> {
+            let head = "fn(#{join(ps.map(param))}) #{ret_ann(ret)}"
+            head + block(body, lvl)
+        }
+        core.Call(core.Var(core.Ctor("%builtin", _, "tuple", _), _), args, _) -> {
+            "(#{args_text(args, lvl)})"
+        }
+        core.Call(callee, args, _) -> "#{expr(callee, lvl)}(#{args_text(args, lvl)})"
+        core.Let(_, _, _, _, _) -> block(e, lvl)
+        core.Case(subj, arms, _) -> {
+            let lines = arms.map(fn(a) {
+                "#{indent(lvl + 1)}#{pattern(a.pat)} -> #{expr(a.body, lvl + 1)}"
+            })
+            "case #{expr(subj, lvl)} {\n#{string.join(lines, "\n")}\n#{indent(lvl)}}"
+        }
+        core.Field(obj, name, _, _) -> "#{expr(obj, lvl)}.#{name}"
+    }
+}
+
+fn args_text(args: [core.Expr], lvl: Int) -> String {
+    join(args.map(fn(a: core.Expr) -> String { expr(a, lvl) }))
+}
+
+fn block(e: core.Expr, lvl: Int) -> String {
+    case e {
+        core.Let(_, _, _, _, _) -> {
+            let lines = statements(e, lvl + 1, [])
+                .map(fn(s: String) -> String { indent(lvl + 1) + s })
+            "{\n#{string.join(lines, "\n")}\n#{indent(lvl)}}"
+        }
+        _ -> {
+            let one = expr(e, lvl)
+            if one.contains("\n") {
+                "{\n#{indent(lvl + 1)}#{expr(e, lvl + 1)}\n#{indent(lvl)}}"
+            } else {
+                "{ #{one} }"
+            }
+        }
+    }
+}
+
+fn statements(e: core.Expr, lvl: Int, acc: [String]) -> [String] {
+    case e {
+        core.Let(name, ann, value, body, _) -> {
+            let a = case ann {
+                ast.Named("_", [], _) -> ""
+                _ -> ": #{unparse.type_ann(ann)}"
+            }
+            let s = if name == "_" {
+                expr(value, lvl)
+            } else {
+                "let #{name}#{a} = #{expr(value, lvl)}"
+            }
+            statements(body, lvl, [s, ..acc])
+        }
+        _ -> [expr(e, lvl), ..acc].reverse()
+    }
+}
+
+pub fn decl(d: core.Decl) -> String {
+    let vis = fn(is_pub: Bool) -> String { if is_pub { "pub " } else { "" } }
+    case d {
+        core.Import(path, "", _) -> "import #{path}"
+        core.Import(path, alias, _) -> "import #{path} as #{alias}"
+        core.Def(is_pub, name, ann, value, _) -> {
+            let a = case ann {
+                ast.Named("_", [], _) -> ""
+                _ -> ": #{unparse.type_ann(ann)}"
+            }
+            "#{vis(is_pub)}def #{name}#{a} = #{expr(value, 0)}"
+        }
+        core.Type(is_pub, name, gens, variants, _) -> {
+            let g = if gens.is_empty() { "" } else { "(#{join(gens)})" }
+            let vs = variants.map(fn(v: core.Variant_Decl) -> String {
+                if v.fields.is_empty() {
+                    "    #{v.name}"
+                } else {
+                    "    #{v.name}(#{join(v.fields.map(param))})"
+                }
+            })
+            "#{vis(is_pub)}type #{name}#{g} {\n#{string.join(vs, "\n")}\n}"
+        }
+    }
+}
+
+pub fn module(m: core.Module) -> String {
+    string.join(m.decls.map(decl), "\n\n") + "\n"
+}

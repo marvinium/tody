@@ -1,0 +1,23 @@
+// OUTPUT: hello+world+%26+more
+// OUTPUT: hello world & more
+// OUTPUT: a%3Db%26c%3Dd
+// OUTPUT: a=b&c=d
+// OUTPUT: café round-trip okay
+
+import std/io
+import std/url
+
+pub fn main() {
+    let s1 = "hello world & more"
+    let e1 = url.encode(s1)
+    io.println(e1)
+    io.println(url.decode(e1))
+
+    let s2 = "a=b&c=d"
+    let e2 = url.encode(s2)
+    io.println(e2)
+    io.println(url.decode(e2))
+
+    let r = url.decode("caf%C3%A9 round-trip okay")
+    io.println(r)
+}

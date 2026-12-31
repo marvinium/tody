@@ -1,0 +1,6 @@
+// ERROR: field 'x' appears twice in a record type
+type Pt = { x: Int, x: String }
+
+pub fn main() {
+    ()
+}

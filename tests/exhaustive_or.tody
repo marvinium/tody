@@ -1,0 +1,26 @@
+// OUTPUT: small
+// OUTPUT: other
+
+type Color {
+    Red
+    Green
+    Blue
+}
+
+import std/io
+
+pub fn main() {
+    let c = Red
+    let label = case c {
+        Red | Green -> "small"
+        Blue -> "other"
+    }
+    io.println(label)
+
+    let c2 = Blue
+    let label2 = case c2 {
+        Red | Green -> "small"
+        Blue -> "other"
+    }
+    io.println(label2)
+}

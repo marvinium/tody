@@ -1,0 +1,70 @@
+import std/io
+import std/dict
+import std/file
+import std/json
+import std/list
+import std/option
+import std/process
+import std/string
+
+type Line = { item: String, qty: Int, price: Int }
+
+const INPUT: String = `[{"item": "bolt", "qty": 120, "price": 2}, {"item": "nut", "qty": 280, "price": 1}, {"item": "gear", "qty": 7, "price": 45}, {"item": "bolt", "qty": 30, "price": 2}]`
+
+const PATH: String = "/tmp/tody_conformance_30.txt"
+
+fn parse_line(j: json.Json) -> Result(Line, String) {
+    let item = j.get_str("item").ok_or("missing item")?
+    let qty = j.get_int("qty").ok_or("missing qty for #{item}")?
+    let price = j.get_int("price").ok_or("missing price for #{item}")?
+    Ok({ item, qty, price })
+}
+
+fn parse_all(items: [json.Json], acc: [Line]) -> Result([Line], String) {
+    case items {
+        [] -> Ok(acc.reverse())
+        [j, ..rest] -> parse_all(rest, [parse_line(j)?, ..acc])
+    }
+}
+
+fn merge(lines: [Line]) -> [Line] {
+    lines.fold(dict.new(), fn(d, l) {
+        case d.get(l.item) {
+            Some(prev) -> d.insert(l.item, { ..prev, qty: prev.qty + l.qty })
+            None -> d.insert(l.item, l)
+        }
+    })
+        .values()
+}
+
+fn value(l: Line) -> Int {
+    l.qty * l.price
+}
+
+fn report(lines: [Line]) -> String {
+    let sorted = lines.sort_by(fn(a, b) { value(a) > value(b) })
+    let rows = sorted.map(fn(l) { "#{l.item} #{l.qty} #{value(l)}" })
+    let total = lines.map(value).sum()
+    rows.append(["total #{total}"]).join("\n") + "\n"
+}
+
+fn run() -> Result(Unit, String) {
+    let lines = case json.decode(INPUT)? {
+        json.Array(items) -> parse_all(items, [])?
+        _ -> []
+    }
+    file.write(PATH, report(merge(lines)))?
+    io.print(file.read(PATH)?)
+    file.delete(PATH)?
+    Ok(())
+}
+
+pub fn main() {
+    case run() {
+        Ok(()) -> ()
+        Err(e) -> {
+            io.eprintln(e)
+            process.exit(1)
+        }
+    }
+}

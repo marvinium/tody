@@ -1,0 +1,16 @@
+// OUTPUT: port 8080
+// EXIT: 0
+
+import std/io
+import std/option
+import std/string
+
+fn port(s) {
+    s.parse_int().ok_or("cannot parse port: #{s}")
+}
+
+pub fn main() {
+    let p = port("8080")?
+    io.println("port #{p}")
+    Ok(())
+}

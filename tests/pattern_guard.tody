@@ -1,0 +1,22 @@
+// OUTPUT: positive
+// OUTPUT: zero or negative
+
+import std/io
+
+pub fn main() {
+    let x = 10
+    let msg1 = case x {
+        0 -> "zero"
+        v if v > 0 -> "positive"
+        _ -> "negative"
+    }
+    io.println(msg1)
+
+    let y = 0
+    let msg2 = case y {
+        0 -> "zero or negative"
+        v if v > 0 -> "positive"
+        _ -> "negative"
+    }
+    io.println(msg2)
+}

@@ -1,0 +1,49 @@
+import ast
+
+pub type Lit {
+    LInt(text: String)
+    LFloat(text: String)
+    LString(text: String)
+}
+
+pub type Ref {
+    Local(name: String)
+    Global(module: String, name: String)
+    Ctor(module: String, type_name: String, variant: String, fields: [String])
+    Prim(name: String)
+}
+
+pub type Expr {
+    Lit(value: Lit, span: ast.Span)
+    Var(ref: Ref, span: ast.Span)
+    Lambda(params: [ast.Param], ret: ast.Type_Ann, body: Expr, span: ast.Span)
+    Call(callee: Expr, args: [Expr], span: ast.Span)
+    Let(name: String, ann: ast.Type_Ann, value: Expr, body: Expr, span: ast.Span)
+    Case(subject: Expr, arms: [Arm], span: ast.Span)
+    Field(obj: Expr, name: String, index: Int, span: ast.Span)
+}
+
+pub type Arm = { pat: Pattern, body: Expr }
+
+pub type Pattern {
+    Bind(name: String)
+    PCtor(ctor: Ref, binds: [String])
+}
+
+pub type Variant_Decl = { name: String, fields: [ast.Param] }
+
+pub type Decl {
+    Def(is_pub: Bool, name: String, ann: ast.Type_Ann, value: Expr, span: ast.Span)
+    Type(is_pub: Bool, name: String, generics: [String], variants: [Variant_Decl], span: ast.Span)
+    Import(path: String, alias: String, span: ast.Span)
+}
+
+pub type Module = { decls: [Decl] }
+
+pub const SHOW_DESC: String = "%show_d"
+
+pub const DESC: String = "%desc:"
+
+pub const TARGS: String = "@targs:"
+
+pub const DPARAM: String = "%d"

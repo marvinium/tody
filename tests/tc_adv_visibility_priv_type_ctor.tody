@@ -1,0 +1,8 @@
+// ERROR: Hidden
+import std/io
+import helpers/tc_priv as p
+
+pub fn main() {
+    let h = p.Mk(5)
+    io.println("unreached")
+}

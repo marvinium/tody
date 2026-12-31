@@ -1,0 +1,4 @@
+// ERROR: `return` is not a keyword; the last expression of a function body is its value.
+pub fn f(n: Int) -> Int {
+    if n > 0 { return } else { n }
+}

@@ -1,0 +1,12 @@
+// OUTPUT: panic at tests/int_remainder_by_zero_panics_at_its_line.tody:7: division by zero
+// EXIT: 1
+
+import std/io
+
+fn parity(n, m) {
+    n % m
+}
+
+pub fn main() {
+    io.println(parity(7, 0))
+}

@@ -1,0 +1,183 @@
+import std/list
+import std/assert
+import lint
+import driver
+
+fn unused_imports(src, exports) {
+    let m = driver.parse_text(src)
+    let ds = lint.collect_warning_diagnostics_with(m, "", exports)
+    ds.flat_map(fn(d) { if d.code == "unused_import" { [d.message] } else { [] } })
+}
+
+fn expect(actual, expected, what) {
+    assert.ok(actual == expected, what)
+}
+
+fn assert_used(src, what) {
+    expect(unused_imports(src, []), [], what)
+}
+
+fn assert_used_with(src, exports, what) {
+    expect(unused_imports(src, exports), [], what)
+}
+
+const dict_exports: [(String, [String])] = [("std/dict", ["Node", "Dict"])]
+
+const json_exports: [(String, [String])] = [("std/json", ["Json", "JNull"])]
+
+const shape_exports: [(String, [String])] = [("shape", ["Shape", "Circle", "Square", "Area"])]
+
+test "qualified call in an expression" {
+    assert_used("import std/string\nfn f() -> Int { string.length(\"a\") }", "call")
+}
+
+test "inside an interpolation hole" {
+    assert_used(
+        "import std/string\nfn f(s: String) -> String { \"[\#{string.trim(s)}]\" }",
+        "interpolation"
+    )
+}
+
+test "in a method call" {
+    assert_used_with(
+        "import std/list\nfn f(xs: [Int]) -> Int { xs.length() }",
+        [("std/list", [".length"])],
+        "method call"
+    )
+}
+
+test "in a partial application" {
+    assert_used(
+        "import std/list\nfn f() -> fn([Int]) -> [Int] { list.map(_, fn(x: Int) -> Int { x }) }",
+        "partial application"
+    )
+}
+
+test "parameter and return annotations" {
+    assert_used_with(
+        "import std/dict\nfn f(d: dict.Dict(String, Int)) -> Int { 0 }",
+        dict_exports,
+        "parameter type"
+    )
+    assert_used_with(
+        "import std/dict\nfn f() -> dict.Dict(String, Int) { panic }",
+        dict_exports,
+        "return type"
+    )
+}
+
+test "let and lambda annotations" {
+    assert_used_with(
+        "import std/dict\nfn f() -> Int {\n    let d: [dict.Dict(Int, Int)] = []\n    0\n}",
+        dict_exports,
+        "let type"
+    )
+    assert_used_with(
+        "import std/dict\nfn f() -> Int {\n    let g = fn(d: dict.Dict(Int, Int)) -> Int { 0 }\n    0\n}",
+        dict_exports,
+        "lambda parameter type"
+    )
+    assert_used_with(
+        "import std/dict\nfn f() -> Int {\n    let g = fn() -> fn(dict.Dict(Int, Int)) -> Int { panic }\n    0\n}",
+        dict_exports,
+        "lambda return type"
+    )
+}
+
+test "type declarations, aliases, externs and consts" {
+    assert_used_with(
+        "import std/dict\npub type Box { Box(d: dict.Dict(Int, Int)) }",
+        dict_exports,
+        "variant field type"
+    )
+    assert_used_with(
+        "import std/dict\npub type M = dict.Dict(String, Int)",
+        dict_exports,
+        "type alias target"
+    )
+    assert_used_with(
+        "import std/dict\nextern fn f(d: dict.Dict(Int, Int)) -> Int = \"x\"",
+        dict_exports,
+        "extern parameter type"
+    )
+    assert_used_with(
+        "import std/json\nconst nothing: Option(json.Json) = None",
+        json_exports,
+        "const type"
+    )
+}
+
+test "qualified constructor in a pattern" {
+    assert_used(
+        "import lexer\nfn f(k: lexer.Token_Kind) -> Bool {\n    case k {\n        lexer.TK_Eof -> true\n        _ -> false\n    }\n}",
+        "pattern"
+    )
+    assert_used(
+        "import ast\nfn f(e: Int) -> Int {\n    case Some(e) {\n        Some(_) | None -> 0\n    }\n}\nfn g(p: Option(Int)) -> Int {\n    case p {\n        Some(x) -> x\n        None -> 0\n    }\n}\nfn h(x: Int) -> Bool {\n    case [x] {\n        [ast.Wildcard(_)] -> true\n        _ -> false\n    }\n}",
+        "nested in a list pattern"
+    )
+}
+
+test "qualified named construction and update" {
+    assert_used(
+        "import ast\nfn f() -> Int {\n    let s = ast.Span(start: 0, end: 1)\n    0\n}",
+        "named construction"
+    )
+    assert_used(
+        "import ast\nfn f(s: Int) -> Int {\n    let t = ast.Span(..s, end: 1)\n    0\n}",
+        "record update"
+    )
+}
+
+test "bare constructor or type the import declares" {
+    let ctor = "import shape\nfn f() -> Int {\n    let c = Circle(1)\n    0\n}"
+    expect(unused_imports(ctor, shape_exports), [], "constructor in an expression")
+    let pat = "import shape\nfn f(x: Int) -> Int {\n    case x {\n        Square(n) -> n\n        _ -> 0\n    }\n}"
+    expect(unused_imports(pat, shape_exports), [], "constructor in a pattern")
+    let ty = "import shape\nfn f(s: [Shape]) -> Int { 0 }"
+    expect(unused_imports(ty, shape_exports), [], "type in an annotation")
+    let named = "import shape\nfn f() -> Int {\n    let a = Area(value: 1)\n    0\n}"
+    expect(unused_imports(named, shape_exports), [], "named construction")
+}
+
+test "use inside a test block" {
+    assert_used("import std/string\ntest \"t\" {\n    let n = string.length(\"a\")\n}", "test body")
+}
+
+test "alias override" {
+    assert_used("import std/string as s\nfn f() -> Int { s.length(\"a\") }", "as-alias")
+    expect(
+        unused_imports("import std/string as s\nfn f() -> Int { string.length(\"a\") }", []),
+        ["unused import 'std/string'"],
+        "the module name is not the alias"
+    )
+}
+
+test "unused imports are still reported" {
+    expect(
+        unused_imports("import std/string\nfn f(n: Int) -> String { \"\#{n}\" }", []),
+        ["unused import 'std/string'"],
+        "an interpolation alone does not use std/string"
+    )
+    expect(
+        unused_imports("import shape\nfn f() -> Int { 0 }", shape_exports),
+        ["unused import 'shape'"],
+        "exports that are never named"
+    )
+    expect(
+        unused_imports(
+            "import shape\nfn f() -> Int {\n    let c = Hexagon(1)\n    0\n}",
+            shape_exports
+        ),
+        ["unused import 'shape'"],
+        "a bare name the import does not declare"
+    )
+    expect(
+        unused_imports(
+            "import std/list\nimport std/dict\nfn f(xs: [Int]) -> Int { list.length(xs) }",
+            []
+        ),
+        ["unused import 'std/dict'"],
+        "only the unused one"
+    )
+}

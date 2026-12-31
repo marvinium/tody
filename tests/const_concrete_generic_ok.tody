@@ -1,0 +1,9 @@
+// OUTPUT: 2
+import std/io
+import std/list
+
+const PAIRS: [(String, Option(Int))] = [("a", Some(1)), ("b", None)]
+
+pub fn main() {
+    io.println(PAIRS.length())
+}

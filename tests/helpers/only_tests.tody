@@ -1,0 +1,5 @@
+import std/assert
+
+test "one" {
+    assert.eq(1, 1)
+}

@@ -1,0 +1,37 @@
+// OUTPUT: 3
+// OUTPUT: 3
+// OUTPUT: 12
+// OUTPUT: 4
+// OUTPUT: HEY!
+// OUTPUT: a-b
+
+import std/io
+import std/list
+import std/option
+import std/string
+
+type Tree { Leaf, Node(left: Tree, value: Int, right: Tree) }
+
+fn size(t: Tree) -> Int {
+    case t {
+        Leaf -> 0
+        Node(l, _, r) -> l.size() + 1 + r.size()
+    }
+}
+
+fn words(s) {
+    s.trim().split(" ").filter(fn(w) { w != "" })
+}
+
+fn shout(s: String) -> String {
+    s.to_upper() + "!"
+}
+
+pub fn main() {
+    io.println(Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf)).size())
+    io.println(words("  a b  c ").length())
+    io.println([1, 2, 3].map(fn(x) { x * 2 }).fold(0, fn(a, b) { a + b }))
+    io.println(Some(3).map(fn(x) { x + 1 }).unwrap_or(0))
+    io.println("hey".shout())
+    io.println(["a", "b"].join("-"))
+}

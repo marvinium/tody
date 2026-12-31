@@ -1,0 +1,23 @@
+// OUTPUT: 6
+// OUTPUT: 9
+// OUTPUT: 6
+// OUTPUT: 0
+// OUTPUT: 105
+// OUTPUT: 105
+
+import std/io
+
+pub fn main() {
+    let n = 3
+    let triple = fn(x) { x * n }
+    io.println(triple(2))
+    io.println(triple(3))
+    io.println(triple(2))
+    io.println(triple(0))
+
+    let base = 100
+    let add_base = fn(x) { x + base }
+    let double_base = fn(x) { x + base }
+    io.println(add_base(5))
+    io.println(double_base(5))
+}

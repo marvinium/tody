@@ -1,0 +1,149 @@
+import std/html
+import std/list
+import std/option
+import std/string
+
+const KEYWORDS = [
+    "fn",
+    "pub",
+    "let",
+    "const",
+    "type",
+    "import",
+    "extern",
+    "case",
+    "true",
+    "false",
+    "panic",
+    "test",
+    "if",
+    "else",
+    "and",
+    "or",
+]
+
+type Hole = { quote: String, depth: Int }
+
+pub fn tody(code: String) -> String {
+    let cs = code.chars()
+    let painted = case tokens(cs, [], false, []) {
+        Some(parts) -> Some(parts)
+        None -> tokens(cs, [], true, [])
+    }
+    painted.unwrap_or([]).reverse().join("")
+}
+
+fn span(class: String, text: String) -> String {
+    "<span class=\"#{class}\">#{html.escape(text)}</span>"
+}
+
+fn is_word_start(c: String) -> Bool {
+    (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+}
+
+fn is_word_char(c: String) -> Bool {
+    is_word_start(c) or c.is_digit()
+}
+
+fn take_while(cs: [String], keep: fn(String) -> Bool, taken: [String]) -> (String, [String]) {
+    case cs {
+        [c, ..rest] if keep(c) -> take_while(rest, keep, [c, ..taken])
+        _ -> (taken.reverse().join(""), cs)
+    }
+}
+
+fn take_comment(
+    cs: [String],
+    in_hole: Bool,
+    depth: Int,
+    taken: [String]
+) -> (String, [String], Int) {
+    case cs {
+        ["{", ..rest] if in_hole -> take_comment(rest, in_hole, depth + 1, ["{", ..taken])
+        ["}", ..rest] if in_hole and depth > 0 -> {
+            take_comment(rest, in_hole, depth - 1, ["}", ..taken])
+        }
+        [c, ..rest] if c != "\n" and !(in_hole and c == "}") -> {
+            take_comment(rest, in_hole, depth, [c, ..taken])
+        }
+        _ -> (taken.reverse().join(""), cs, depth)
+    }
+}
+
+fn word_class(word: String) -> String {
+    let first = word.substring(0, 1)
+    if KEYWORDS.contains(word) { "k" } else if first >= "A" and first <= "Z" { "t" } else { "" }
+}
+
+fn literal(
+    cs: [String],
+    quote: String,
+    holes: [Hole],
+    recovering: Bool,
+    taken: [String],
+    acc: [String]
+) -> Option([String]) {
+    let painted = fn(last) { [span("s", [last, ..taken].reverse().join("")), ..acc] }
+    case cs {
+        [] -> if recovering { Some(painted("")) } else { None }
+        ["\n", .._] if recovering and ends_with_line(quote, cs) -> {
+            tokens(cs, holes, recovering, painted(""))
+        }
+        ["#", "{", ..rest] -> {
+            tokens(rest, [{ quote, depth: 0 }, ..holes], recovering, painted("\#{"))
+        }
+        [c, ..rest] if c == quote -> tokens(rest, holes, recovering, painted(c))
+        ["\\", c, ..rest] if escapes(c, quote, recovering) -> {
+            literal(rest, quote, holes, recovering, [c, "\\", ..taken], acc)
+        }
+        [c, ..rest] -> literal(rest, quote, holes, recovering, [c, ..taken], acc)
+    }
+}
+
+fn ends_with_line(quote: String, rest: [String]) -> Bool {
+    quote == "\"" or !rest.contains("`")
+}
+
+fn escapes(c: String, quote: String, recovering: Bool) -> Bool {
+    !(quote == "`" and c == "`") and !(recovering and c == "\n")
+}
+
+fn tokens(cs: [String], holes: [Hole], recovering: Bool, acc: [String]) -> Option([String]) {
+    case cs {
+        [] -> if recovering or holes.is_empty() { Some(acc) } else { None }
+        ["\n", ..rest] if recovering and !holes.is_empty() -> {
+            let open = holes.filter(fn(h) { !ends_with_line(h.quote, rest) })
+            tokens(rest, open, recovering, ["\n", ..acc])
+        }
+        ["/", "/", ..rest] -> {
+            let depth = holes.first().map(fn(h) { h.depth }).unwrap_or(0)
+            let (text, after, left) = take_comment(rest, !holes.is_empty(), depth, [])
+            let inside = case holes {
+                [h, ..outer] -> [{ ..h, depth: left }, ..outer]
+                [] -> []
+            }
+            tokens(after, inside, recovering, [span("c", "//" + text), ..acc])
+        }
+        [q, ..rest] if q == "\"" or q == "`" -> literal(rest, q, holes, recovering, [q], acc)
+        [c, .._] if c.is_digit() -> {
+            let (text, after) = take_while(cs, is_word_char, [])
+            tokens(after, holes, recovering, [span("n", text), ..acc])
+        }
+        [c, .._] if is_word_start(c) -> {
+            let (word, after) = take_while(cs, is_word_char, [])
+            let class = word_class(word)
+            let painted = if class == "" { word } else { span(class, word) }
+            tokens(after, holes, recovering, [painted, ..acc])
+        }
+        [c, ..rest] -> case holes {
+            [h, ..outer] if c == "}" and h.depth == 0 -> {
+                literal(rest, h.quote, outer, recovering, ["}"], acc)
+            }
+            [h, ..outer] if c == "{" or c == "}" -> {
+                let depth = if c == "{" { h.depth + 1 } else { h.depth - 1 }
+                tokens(rest, [{ ..h, depth }, ..outer], recovering, [c, ..acc])
+            }
+            _ -> tokens(rest, holes, recovering, [html.escape(c), ..acc])
+        }
+    }
+}

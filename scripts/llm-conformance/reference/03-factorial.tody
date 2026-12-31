@@ -1,0 +1,10 @@
+import std/io
+
+fn factorial(n: Int) -> Int {
+    if n <= 1 { 1 } else { n * factorial(n - 1) }
+}
+
+pub fn main() {
+    io.println(factorial(20))
+    io.println(factorial(30))
+}

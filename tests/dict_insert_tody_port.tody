@@ -1,0 +1,49 @@
+// OUTPUT: 0
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: 99
+// OUTPUT: 3
+// OUTPUT: 2
+// OUTPUT: 100
+// OUTPUT: 0
+
+import std/dict
+import std/io
+import std/option
+
+fn fill(d, i, n) {
+    if i >= n { d } else { fill(d.insert(i, i * 10), i + 1, n) }
+}
+
+fn check(d, i, n) {
+    if i >= n {
+        0
+    } else {
+        case d.get(i) {
+            Some(v) -> if v == i * 10 { check(d, i + 1, n) } else { 0 - 1 }
+            None -> 0 - 2
+        }
+    }
+}
+
+pub fn main() {
+    let d0 = dict.new()
+    io.println(d0.length())
+    let d1 = d0.insert("a", 1)
+    io.println(d1.length())
+    let d2 = d1.insert("b", 2)
+    io.println(d2.length())
+    let d3 = d2.insert("c", 3)
+    io.println(d3.length())
+
+    let d4 = d3.insert("b", 99)
+    io.println(d4.get("b").unwrap_or(0))
+    io.println(d4.length())
+
+    io.println(d3.get("b").unwrap_or(0))
+
+    let big = fill(dict.new(), 0, 100)
+    io.println(big.length())
+    io.println(check(big, 0, 100))
+}

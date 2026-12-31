@@ -1,0 +1,6 @@
+// ERROR: all elements of a list must have the same type
+fn f() -> [Int] {
+    [1, "two", 3]
+}
+
+pub fn main() { }

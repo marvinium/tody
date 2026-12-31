@@ -1,0 +1,645 @@
+import std/list
+import std/math
+import std/option
+import std/result
+import std/string
+
+pub type Json {
+    Null
+    Bool(value: Bool)
+    Int(value: Int)
+    Float(value: Float)
+    String(value: String)
+    Array(items: [Json])
+    Object(pairs: [(String, Json)])
+}
+
+fn fail(msg, pos) {
+    Err(msg + " at position " + string.show(pos))
+}
+
+extern fn prim_char_at(s: String, index: Int) -> String = "tody_string:char_at"
+
+extern fn prim_length(s: String) -> Int = "tody_string:length"
+
+fn ch(s, i) {
+    if i >= 0 and i < prim_length(s) { prim_char_at(s, i) } else { "" }
+}
+
+fn is_ws(c) {
+    c == " " or c == "\t" or c == "\n" or c == "\r"
+}
+
+fn skip_ws(s, i, n) {
+    if i < n and is_ws(ch(s, i)) { skip_ws(s, i + 1, n) } else { i }
+}
+
+fn is_digit(c) {
+    c >= "0" and c <= "9"
+}
+
+pub fn decode(input) {
+    let n = input.length()
+    let start = skip_ws(input, 0, n)
+    case parse_value(input, start, n) {
+        Err(e) -> Err(e)
+        Ok((value, pos)) -> {
+            let end = skip_ws(input, pos, n)
+            if end >= n { Ok(value) } else { fail("unexpected trailing characters", end) }
+        }
+    }
+}
+
+fn parse_value(s, i, n) {
+    if i >= n {
+        fail("unexpected end of input", i)
+    } else {
+        let c = ch(s, i)
+        if c == "\"" {
+            parse_string_value(s, i, n)
+        } else if c == "{" {
+            parse_object(s, skip_ws(s, i + 1, n), n)
+        } else if c == "[" {
+            parse_array(s, skip_ws(s, i + 1, n), n)
+        } else if c == "t" {
+            parse_literal(s, i, n, "true", Bool(true))
+        } else if c.to_codepoint() == 102 {
+            parse_literal(s, i, n, "false", Bool(false))
+        } else if c == "n" {
+            parse_literal(s, i, n, "null", Null)
+        } else if c == "-" or is_digit(c) {
+            parse_number(s, i, n)
+        } else {
+            fail("unexpected character '" + c + "'", i)
+        }
+    }
+}
+
+fn parse_literal(s, i, n, word, value) {
+    let len = word.length()
+    if s.substring(i, i + len) == word {
+        Ok((value, i + len))
+    } else {
+        fail("expected '" + word + "'", i)
+    }
+}
+
+fn parse_string_value(s, i, n) {
+    case parse_string(s, i + 1, n, i + 1, []) {
+        Err(e) -> Err(e)
+        Ok((text, pos)) -> Ok((String(text), pos))
+    }
+}
+
+fn parse_string(s, i, n, seg_start, pieces) {
+    if i >= n {
+        fail("unterminated string", i)
+    } else {
+        let c = ch(s, i)
+        if c == "\"" {
+            Ok((string.join(flush(s, seg_start, i, pieces).reverse(), ""), i + 1))
+        } else if c == "\\" {
+            parse_escape(s, i + 1, n, flush(s, seg_start, i, pieces))
+        } else if c.to_codepoint() < 32 {
+            fail("control character in string", i)
+        } else {
+            parse_string(s, i + 1, n, seg_start, pieces)
+        }
+    }
+}
+
+fn flush(s, from, to, pieces) {
+    if to > from { [s.substring(from, to), ..pieces] } else { pieces }
+}
+
+fn resume(s, i, n, pieces, decoded) {
+    parse_string(s, i, n, i, [decoded, ..pieces])
+}
+
+fn parse_escape(s, i, n, pieces) {
+    if i >= n {
+        fail("unterminated string", i)
+    } else {
+        let c = ch(s, i)
+        if c == "\"" {
+            resume(s, i + 1, n, pieces, "\"")
+        } else if c == "\\" {
+            resume(s, i + 1, n, pieces, "\\")
+        } else if c == "/" {
+            resume(s, i + 1, n, pieces, "/")
+        } else if c == "n" {
+            resume(s, i + 1, n, pieces, "\n")
+        } else if c == "r" {
+            resume(s, i + 1, n, pieces, "\r")
+        } else if c == "t" {
+            resume(s, i + 1, n, pieces, "\t")
+        } else if c == "b" {
+            resume(s, i + 1, n, pieces, string.from_codepoint(8))
+        } else if c.to_codepoint() == 102 {
+            resume(s, i + 1, n, pieces, string.from_codepoint(12))
+        } else if c == "u" {
+            parse_unicode_escape(s, i + 1, n, pieces)
+        } else {
+            fail("invalid escape sequence", i)
+        }
+    }
+}
+
+fn parse_unicode_escape(s, i, n, pieces) {
+    case hex4(s, i, n) {
+        Err(e) -> Err(e)
+        Ok(h) -> {
+            if h >= 55296 and h <= 56319 {
+                case low_surrogate(s, i + 4, n) {
+                    Some(low) -> resume(
+                        s,
+                        i + 10,
+                        n,
+                        pieces,
+                        string.from_codepoint(65536 + (h - 55296) * 1024 + (low - 56320))
+                    )
+                    None -> resume(s, i + 4, n, pieces, string.from_codepoint(65533))
+                }
+            } else {
+                resume(s, i + 4, n, pieces, string.from_codepoint(h))
+            }
+        }
+    }
+}
+
+fn low_surrogate(s, i, n) {
+    if ch(s, i) == "\\" and ch(s, i + 1) == "u" {
+        case hex4(s, i + 2, n) {
+            Ok(v) -> if v >= 56320 and v <= 57343 { Some(v) } else { None }
+            Err(_) -> None
+        }
+    } else {
+        None
+    }
+}
+
+fn hex4(s, i, n) {
+    if i + 4 > n { fail("unterminated \\u escape", i) } else { hex4_loop(s, i, i + 4, 0) }
+}
+
+fn hex4_loop(s, i, end, acc) {
+    if i >= end {
+        Ok(acc)
+    } else {
+        case "0123456789ABCDEF".index_of(ch(s, i).to_upper()) {
+            Some(d) -> hex4_loop(s, i + 1, end, acc * 16 + d)
+            None -> fail("expected hex digit in \\u escape", i)
+        }
+    }
+}
+
+fn skip_digits(s, i, n) {
+    if i < n and is_digit(ch(s, i)) { skip_digits(s, i + 1, n) } else { i }
+}
+
+fn parse_number(s, i, n) {
+    let after_sign = if ch(s, i) == "-" { i + 1 } else { i }
+    let int_end = if ch(s, after_sign) == "0" {
+        after_sign + 1
+    } else {
+        skip_digits(s, after_sign, n)
+    }
+    if int_end == after_sign {
+        fail("invalid number", i)
+    } else {
+        let frac_end = if ch(s, int_end) == "." { skip_digits(s, int_end + 1, n) } else { int_end }
+        if ch(s, int_end) == "." and frac_end == int_end + 1 {
+            fail("invalid number", i)
+        } else {
+            let exp_c = ch(s, frac_end)
+            let has_exp = exp_c == "e" or exp_c == "E"
+            let exp_digits = if has_exp {
+                let sc = ch(s, frac_end + 1)
+                if sc == "+" or sc == "-" { frac_end + 2 } else { frac_end + 1 }
+            } else {
+                frac_end
+            }
+            let end = if has_exp { skip_digits(s, exp_digits, n) } else { frac_end }
+            if has_exp and end == exp_digits {
+                fail("invalid number", i)
+            } else {
+                let text = s.substring(i, end)
+                if frac_end == int_end and !has_exp {
+                    case text.parse_int() {
+                        Some(v) -> Ok((Int(v), end))
+                        None -> fail("invalid number", i)
+                    }
+                } else {
+                    case text.parse_float() {
+                        Some(v) -> Ok((Float(v), end))
+                        None -> fail("invalid number", i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_array(s, i, n) {
+    if ch(s, i) == "]" { Ok((Array([]), i + 1)) } else { parse_array_items(s, i, n, []) }
+}
+
+fn parse_array_items(s, i, n, acc) {
+    case parse_value(s, i, n) {
+        Err(e) -> Err(e)
+        Ok((value, pos)) -> {
+            let items = [value, ..acc]
+            let next = skip_ws(s, pos, n)
+            let c = ch(s, next)
+            if c == "," {
+                parse_array_items(s, skip_ws(s, next + 1, n), n, items)
+            } else if c == "]" {
+                Ok((Array(items.reverse()), next + 1))
+            } else {
+                fail("expected ',' or ']'", next)
+            }
+        }
+    }
+}
+
+fn parse_object(s, i, n) {
+    if ch(s, i) == "}" { Ok((Object([]), i + 1)) } else { parse_members(s, i, n, []) }
+}
+
+fn parse_members(s, i, n, acc) {
+    if ch(s, i) != "\"" {
+        fail("expected '\"'", i)
+    } else {
+        case parse_string(s, i + 1, n, i + 1, []) {
+            Err(e) -> Err(e)
+            Ok((key, key_end)) -> {
+                let colon = skip_ws(s, key_end, n)
+                if ch(s, colon) != ":" {
+                    fail("expected ':'", colon)
+                } else {
+                    case parse_value(s, skip_ws(s, colon + 1, n), n) {
+                        Err(e) -> Err(e)
+                        Ok((value, pos)) -> {
+                            let members = [(key, value), ..acc]
+                            let next = skip_ws(s, pos, n)
+                            let c = ch(s, next)
+                            if c == "," {
+                                parse_members(s, skip_ws(s, next + 1, n), n, members)
+                            } else if c == "}" {
+                                Ok((Object(members.reverse()), next + 1))
+                            } else {
+                                fail("expected ',' or '}'", next)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hex_digit(d) {
+    "0123456789ABCDEF".substring(d, d + 1)
+}
+
+fn escape_char(c) {
+    if c == "\"" {
+        "\\\""
+    } else if c == "\\" {
+        "\\\\"
+    } else {
+        let cp = c.to_codepoint()
+        if cp >= 32 {
+            c
+        } else if cp == 10 {
+            "\\n"
+        } else if cp == 13 {
+            "\\r"
+        } else if cp == 9 {
+            "\\t"
+        } else if cp == 8 {
+            "\\b"
+        } else if cp == 12 {
+            "\\" + string.from_codepoint(102)
+        } else {
+            "\\u00" + hex_digit(cp / 16) + hex_digit(cp % 16)
+        }
+    }
+}
+
+extern fn prim_codepoint_at(s: String, index: Int) -> Int = "tody_string:codepoint_at"
+
+fn quote_string(s) {
+    let n = prim_length(s)
+    if plain_from(s, 0, n) {
+        "\"#{s}\""
+    } else {
+        string.join(run_pieces(s, 0, n, 0, ["\""]).reverse(), "") + "\""
+    }
+}
+
+fn plain_from(s, i, n) {
+    if i >= n {
+        true
+    } else {
+        let c = prim_codepoint_at(s, i)
+        c >= 32 and c != 34 and c != 92 and plain_from(s, i + 1, n)
+    }
+}
+
+fn run_pieces(s, i, n, start, acc) {
+    if i >= n {
+        if start < n { [s.substring(start, n), ..acc] } else { acc }
+    } else {
+        let c = prim_codepoint_at(s, i)
+        if c >= 32 and c != 34 and c != 92 {
+            run_pieces(s, i + 1, n, start, acc)
+        } else {
+            let before = if start < i { [s.substring(start, i), ..acc] } else { acc }
+            run_pieces(s, i + 1, n, i + 1, [escape_char(string.from_codepoint(c)), ..before])
+        }
+    }
+}
+
+fn value_pieces(value, acc) {
+    case value {
+        Null -> ["null", ..acc]
+        Bool(b) -> [if b { "true" } else { "false" }, ..acc]
+        Int(n) -> [string.show(n), ..acc]
+        Float(x) -> [if x - x == 0.0 { string.show(x) } else { "null" }, ..acc]
+        String(s) -> [quote_string(s), ..acc]
+        Array(items) -> ["]", ..items_pieces(items, ["[", ..acc])]
+        Object(pairs) -> ["}", ..members_pieces(pairs, ["{", ..acc])]
+    }
+}
+
+fn items_pieces(items, acc) {
+    case items {
+        [] -> acc
+        [x] -> value_pieces(x, acc)
+        [x, ..rest] -> items_pieces(rest, [",", ..value_pieces(x, acc)])
+    }
+}
+
+fn members_pieces(pairs, acc) {
+    case pairs {
+        [] -> acc
+        [(key, value)] -> value_pieces(value, [":", quote_string(key), ..acc])
+        [(key, value), ..rest] -> members_pieces(
+            rest,
+            [",", ..value_pieces(value, [":", quote_string(key), ..acc])]
+        )
+    }
+}
+
+pub fn encode(value) {
+    string.join(value_pieces(value, []).reverse(), "")
+}
+
+fn find_member(pairs, key) {
+    case pairs {
+        [] -> None
+        [(k, v), ..rest] -> if k == key { Some(v) } else { find_member(rest, key) }
+    }
+}
+
+pub fn get(obj, key) {
+    case obj {
+        Object(pairs) -> find_member(pairs, key)
+        _ -> None
+    }
+}
+
+fn as_str(v) {
+    case v {
+        String(s) -> Some(s)
+        _ -> None
+    }
+}
+
+fn as_int(v) {
+    case v {
+        Int(n) -> Some(n)
+        _ -> None
+    }
+}
+
+fn as_float(v) {
+    case v {
+        Float(x) -> Some(x)
+        _ -> None
+    }
+}
+
+fn as_bool(v) {
+    case v {
+        Bool(b) -> Some(b)
+        _ -> None
+    }
+}
+
+fn as_array(v) {
+    case v {
+        Array(items) -> Some(items)
+        _ -> None
+    }
+}
+
+pub fn get_str(obj, key) {
+    get(obj, key).flat_map(as_str)
+}
+
+pub fn get_int(obj, key) {
+    get(obj, key).flat_map(as_int)
+}
+
+pub fn get_float(obj, key) {
+    get(obj, key).flat_map(as_float)
+}
+
+pub fn get_bool(obj, key) {
+    get(obj, key).flat_map(as_bool)
+}
+
+pub fn get_array(obj, key) {
+    get(obj, key).flat_map(as_array)
+}
+
+fn walk(cur, parts) {
+    case parts {
+        [] -> Some(cur)
+        [p, ..rest] -> get(cur, p).flat_map(fn(next) { walk(next, rest) })
+    }
+}
+
+pub fn path(obj, dotted) {
+    if dotted.is_empty() { Some(obj) } else { walk(obj, dotted.split(".")) }
+}
+
+pub fn path_str(obj, dotted) {
+    path(obj, dotted).flat_map(as_str)
+}
+
+pub fn path_int(obj, dotted) {
+    path(obj, dotted).flat_map(as_int)
+}
+
+pub fn path_bool(obj, dotted) {
+    path(obj, dotted).flat_map(as_bool)
+}
+
+fn set_member(pairs, key, value) {
+    case pairs {
+        [] -> [(key, value)]
+        [(k, v), ..rest] -> if k == key {
+            [(key, value), ..rest]
+        } else {
+            [(k, v), ..set_member(rest, key, value)]
+        }
+    }
+}
+
+pub fn set(obj, key, value) {
+    case obj {
+        Object(pairs) -> Object(set_member(pairs, key, value))
+        _ -> obj
+    }
+}
+
+pub fn delete(obj, key) {
+    case obj {
+        Object(pairs) -> Object(pairs.filter(fn(m: (String, Json)) { m.0 != key }))
+        _ -> obj
+    }
+}
+
+fn set_walk(cur, parts, value) {
+    case parts {
+        [] -> value
+        [p, ..rest] -> set(cur, p, set_walk(get(cur, p).unwrap_or(Object([])), rest, value))
+    }
+}
+
+pub fn set_path(obj, dotted, value) {
+    if dotted.is_empty() { value } else { set_walk(obj, dotted.split("."), value) }
+}
+
+fn kind(v) {
+    case v {
+        Null -> "null"
+        Bool(_) -> "Bool"
+        Int(_) -> "Int"
+        Float(_) -> "Float"
+        String(_) -> "String"
+        Array(_) -> "an array"
+        Object(_) -> "an object"
+    }
+}
+
+fn mismatch(want, v) {
+    Err("expected #{want}, got #{kind(v)}")
+}
+
+pub fn decode_int(v) {
+    case v {
+        Int(n) -> Ok(n)
+        _ -> mismatch("Int", v)
+    }
+}
+
+pub fn decode_float(v) {
+    case v {
+        Float(x) -> Ok(x)
+        Int(n) -> Ok(math.to_float(n))
+        _ -> mismatch("Float", v)
+    }
+}
+
+pub fn decode_string(v) {
+    case v {
+        String(s) -> Ok(s)
+        _ -> mismatch("String", v)
+    }
+}
+
+pub fn decode_bool(v) {
+    case v {
+        Bool(b) -> Ok(b)
+        _ -> mismatch("Bool", v)
+    }
+}
+
+pub fn decode_list(v, item) {
+    case v {
+        Array(items) -> decode_items(items, item, 0, [])
+        _ -> mismatch("an array", v)
+    }
+}
+
+fn decode_items(items, item, i, acc) {
+    case items {
+        [] -> Ok(acc.reverse())
+        [x, ..rest] -> case item(x) {
+            Ok(y) -> decode_items(rest, item, i + 1, [y, ..acc])
+            Err(e) -> Err("[#{i}]: #{e}")
+        }
+    }
+}
+
+pub fn decode_option(v, item) {
+    case v {
+        Null -> Ok(None)
+        _ -> item(v).map(Some)
+    }
+}
+
+pub fn decode_field(obj, key, item) {
+    case obj {
+        Object(pairs) -> {
+            let found = find_member(pairs, key)
+            case item(found.unwrap_or(Null)) {
+                Ok(x) -> Ok(x)
+                Err(e) -> Err(if found.is_some() { "#{key}: #{e}" } else { "#{key}: missing" })
+            }
+        }
+        _ -> mismatch("an object", obj)
+    }
+}
+
+pub fn decode_variant(v) {
+    case v {
+        String(name) -> Ok((name, Null))
+        Object([(name, fields)]) -> Ok((name, fields))
+        _ -> mismatch("a constructor name or an object with one member", v)
+    }
+}
+
+pub fn encode_list(xs, item) {
+    Array(xs.map(item))
+}
+
+pub fn object(members) {
+    Object(
+        members.flat_map(fn(m: (String, Option(Json))) {
+            case m.1 {
+                Some(v) -> [(m.0, v)]
+                None -> []
+            }
+        })
+    )
+}
+
+pub fn member(key, value) {
+    (key, Some(value))
+}
+
+pub fn optional(key, value, item) {
+    (key, option.map(value, item))
+}
+
+pub fn encode_option(x, item) {
+    case x {
+        Some(v) -> item(v)
+        None -> Null
+    }
+}

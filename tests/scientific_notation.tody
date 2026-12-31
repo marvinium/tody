@@ -1,0 +1,17 @@
+// OUTPUT: 70000000
+// OUTPUT: 15
+// OUTPUT: small
+
+import std/io
+import std/math
+
+pub fn main() {
+    let big = 7.0e7
+    io.println(math.round(big))
+
+    let fifteen = 1.5e1
+    io.println(math.round(fifteen))
+
+    let tiny = 3.0e-4
+    io.println(if tiny < 1.0 { "small" } else { "big" })
+}

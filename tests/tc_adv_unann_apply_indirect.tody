@@ -1,0 +1,14 @@
+// ERROR: type mismatch
+import std/io
+
+fn apply(f, x) {
+    f(x)
+}
+
+fn inc(n) {
+    n + 1
+}
+
+pub fn main() {
+    io.println(apply(inc, "oops"))
+}

@@ -1,0 +1,17 @@
+/tody
+/tody.*
+/build/
+/build.bootstrap/
+_build/
+*.dump
+*.dSYM/
+test_output.txt
+
+.claude/settings.local.json
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+/fuzz-failures/
+__pycache__/

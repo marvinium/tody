@@ -1,0 +1,9 @@
+// OUTPUT: ababab
+// OUTPUT: xxxxx
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("ab".repeat(3))
+    io.println("x".repeat(5))
+}

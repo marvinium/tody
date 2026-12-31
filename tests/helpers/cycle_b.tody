@@ -1,0 +1,9 @@
+import cycle_a
+
+pub fn b() -> Int {
+    1
+}
+
+pub fn back() -> Int {
+    cycle_a.a()
+}

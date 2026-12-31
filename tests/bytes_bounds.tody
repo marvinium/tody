@@ -1,0 +1,12 @@
+// OUTPUT: ok
+// OUTPUT: panic: bytes.read_u32: offset 2 out of range for 4 byte(s) in a buffer of length 4
+// EXIT: 1
+
+import std/bytes
+import std/io
+
+pub fn main() {
+    let b = bytes.new(4)
+    io.println("ok")
+    io.println(bytes.read_u32(b, 2))
+}

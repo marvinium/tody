@@ -1,0 +1,15 @@
+// OUTPUT: 1
+// OUTPUT: -1
+// OUTPUT: 1.5
+import std/io
+import std/math
+
+fn rem(x, y) {
+    x % y
+}
+
+pub fn main() {
+    io.println(rem(7, 2))
+    io.println(rem(-7, 2))
+    io.println(math.fmod(5.5, 2.0))
+}

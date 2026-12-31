@@ -1,0 +1,4 @@
+// ERROR: the `..` tail must be a list of the same element type
+pub fn main() {
+    let xs = [1, 2, .."three"]
+}

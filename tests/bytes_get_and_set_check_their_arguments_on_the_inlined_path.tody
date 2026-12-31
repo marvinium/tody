@@ -1,0 +1,48 @@
+// OUTPUT: panic: bytes.get: offset 4 out of range for 1 byte(s) in a buffer of length 4
+// OUTPUT: FAIL an index past the end panics with the buffer length: bytes.get: offset 4 out of range for 1 byte(s) in a buffer of length 4
+// OUTPUT: panic: bytes.set: offset -1 out of range for 1 byte(s) in a buffer of length 4
+// OUTPUT: FAIL a negative index panics with the buffer length: bytes.set: offset -1 out of range for 1 byte(s) in a buffer of length 4
+// OUTPUT: panic: bytes.set: value 256 out of range [0, 255]
+// OUTPUT: FAIL a byte above 255 panics: bytes.set: value 256 out of range [0, 255]
+// OUTPUT: panic: bytes.set: value -1 out of range [0, 255]
+// OUTPUT: FAIL a byte below 0 panics: bytes.set: value -1 out of range [0, 255]
+// OUTPUT: ok a rejected byte leaves the buffer unchanged
+// OUTPUT: panic: bytes.get: offset 100000000000000000000 out of range for 1 byte(s) in a buffer of length 1
+// OUTPUT: FAIL a huge index is out of range, not a crash: bytes.get: offset 100000000000000000000 out of range for 1 byte(s) in a buffer of length 1
+// OUTPUT: ok the last byte is reachable
+// OUTPUT: 2 passed, 5 failed
+// EXIT: 1
+import std/assert
+import std/bytes
+
+const UNTOUCHED: Bytes = bytes.new(2)
+
+test "an index past the end panics with the buffer length" {
+    let _ = bytes.new(4).get(4)
+}
+
+test "a negative index panics with the buffer length" {
+    bytes.new(4).set(-1, 0)
+}
+
+test "a byte above 255 panics" {
+    UNTOUCHED.set(0, 256)
+}
+
+test "a byte below 0 panics" {
+    UNTOUCHED.set(1, -1)
+}
+
+test "a rejected byte leaves the buffer unchanged" {
+    assert.eq(UNTOUCHED.to_list(), [0, 0])
+}
+
+test "a huge index is out of range, not a crash" {
+    let _ = bytes.new(1).get(100000000000000000000)
+}
+
+test "the last byte is reachable" {
+    let b = bytes.new(3)
+    b.set(2, 255)
+    assert.eq(b.get(2), 255)
+}

@@ -1,0 +1,10 @@
+// OUTPUT: Auto Alias
+// OUTPUT: 99
+
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("Auto ".trim() + " Alias")
+    io.println(99)
+}

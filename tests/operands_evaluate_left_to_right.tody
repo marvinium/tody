@@ -1,0 +1,47 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: a
+// OUTPUT: b
+// OUTPUT: x
+// OUTPUT: y
+// OUTPUT: p
+// OUTPUT: q
+// OUTPUT: r
+// OUTPUT: t1
+// OUTPUT: t2
+// OUTPUT: k1
+// OUTPUT: k2
+// OUTPUT: recv
+// OUTPUT: arg
+// OUTPUT: callee
+// OUTPUT: operand
+// OUTPUT: done
+import std/io
+import std/string
+
+fn note(tag: String) -> String {
+    io.println(tag)
+    tag
+}
+
+fn pair(a: String, b: String) -> String {
+    a + b
+}
+
+fn pick() -> fn(String) -> String {
+    io.println("callee")
+    fn(s) { s }
+}
+
+pub fn main() {
+    let _s = "#{note("1")}#{note("2")}#{note("3")}"
+    let _p = pair(note("a"), note("b"))
+    let _c = note("x") + note("y")
+    let _l = [note("p"), note("q"), ..[note("r")]]
+    let _t = (note("t1"), note("t2"))
+    let _r = { first: note("k1"), second: note("k2") }
+    let _m = note("recv").starts_with(note("arg"))
+    let _f = pick()(note("operand"))
+    io.println("done")
+}

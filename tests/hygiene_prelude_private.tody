@@ -1,0 +1,6 @@
+// ERROR: unknown variable 'concat_all'
+
+pub fn main() {
+    let _ = concat_all(["a"])
+    ()
+}

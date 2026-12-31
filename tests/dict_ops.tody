@@ -1,0 +1,27 @@
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 2
+// OUTPUT: 99
+// OUTPUT: 2
+// OUTPUT: 20
+
+import std/io
+import std/dict
+import std/option
+
+pub fn main() {
+    let d = dict.new().insert("x", 1).insert("y", 2).insert("z", 3)
+
+    io.println(d.has_key("x"))
+    io.println(d.has_key("w"))
+
+    let d2 = d.delete("y")
+    io.println(d2.length())
+
+    let base = dict.new().insert("a", 10).insert("b", 20)
+    let patch = dict.new().insert("a", 99)
+    let merged = base.merge(patch)
+    io.println(merged.get("a").unwrap_or(0))
+    io.println(merged.length())
+    io.println(merged.get("b").unwrap_or(0))
+}

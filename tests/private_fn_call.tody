@@ -1,0 +1,10 @@
+// OUTPUT: 21
+// OUTPUT: 41
+
+import std/io
+import helpers/priv_callee
+
+pub fn main() {
+    io.println(priv_callee.answer(10))
+    io.println(priv_callee.answer(20))
+}

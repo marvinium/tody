@@ -1,0 +1,30 @@
+// OUTPUT: rc 0
+// OUTPUT: owned_report_sample.tody:4:47: set copies in fill: `a` is a parameter, and this copy of the function is for callers that keep their array (in place in fill$own1)
+// OUTPUT: owned_report_sample.tody:9:11: set copies in kept: `a` is used again after this write, or handed to code that may keep it
+// OUTPUT: owned_report_sample.tody:13:11: push copies in shared: `a` is a parameter, and this copy of the function is for callers that keep their array
+// OUTPUT: owned_report_sample.tody:22:29: set in place in renamed
+// OUTPUT: owned_report_sample.tody:23:11: push in place in renamed
+// OUTPUT: owned_report_sample.tody:29:30: push in place in fold_state
+// OUTPUT: owned_report_sample.tody:35:101: push copies in or_pattern: `xs` is a parameter, and this copy of the function is for callers that keep their array (in place in or_pattern$own1)
+// OUTPUT: owned_report_sample.tody:50:23: push copies in grow_or_fail: `xs` is a parameter, and this copy of the function is for callers that keep their array (in place in grow_or_fail$own1)
+// OUTPUT: owned_report_sample.tody:54:46: push in place in grown_after_a_failing_branch
+// OUTPUT: owned_report_sample.tody:58:16: push copies in pair: `xs` is a parameter, and this copy of the function is for callers that keep their array (in place in pair$own1)
+// OUTPUT: owned_report_sample.tody:62:37: push in place in grown_after_a_component
+import std/io
+import std/list
+import std/option
+import std/process
+import std/string
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    let dir = "#{home}/tests/helpers/"
+    case process.run_capture("'#{tody}' owned '#{dir}owned_report_sample.tody' 2>/dev/null") {
+        Ok((rc, out, _)) -> {
+            io.println("rc #{rc}")
+            out.lines().each(fn(line) { io.println(line.replace(dir, "")) })
+        }
+        Err(e) -> io.println("error #{e}")
+    }
+}

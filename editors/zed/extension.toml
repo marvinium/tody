@@ -1,0 +1,17 @@
+id = "tody"
+name = "Tody"
+version = "0.1.0"
+schema_version = 1
+authors = ["Marvin"]
+description = "Tody: highlighting, diagnostics, inferred types as inlay hints, hover and formatting"
+repository = "https://github.com/marvinium/tody"
+
+[language_servers.tody]
+name = "Tody"
+languages = ["Tody"]
+
+# sync-grammar-rev.sh points rev at the latest commit of editors/tree-sitter-tody.
+[grammars.tody]
+repository = "https://github.com/marvinium/tody"
+rev = "c9e697d813fbc8dfd6013f81cebd2d3abae79e2c"
+path = "editors/tree-sitter-tody"

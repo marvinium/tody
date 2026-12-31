@@ -1,0 +1,13 @@
+// OUTPUT: before
+// OUTPUT: panic: cannot load shared library "tody-no-such": not found on this system
+// EXIT: 1
+
+import std/io
+
+extern "tody-no-such" fn nothing_here(x: Int) -> Int
+
+pub fn main() {
+    io.println("before")
+    io.println(nothing_here(1))
+    io.println("not reached")
+}

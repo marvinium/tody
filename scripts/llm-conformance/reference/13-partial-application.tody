@@ -1,0 +1,21 @@
+import std/io
+import std/list
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn between(lo: Int, hi: Int, x: Int) -> Bool {
+    x >= lo and x <= hi
+}
+
+fn scale(factor: Int, x: Int) -> Int {
+    factor * x
+}
+
+pub fn main() {
+    io.println([1, 2, 3].map(fn(x) { add(100, x) }))
+    let kept = [1, 5, 10, 15, 20].filter(fn(x) { between(5, 15, x) })
+    io.println(kept)
+    io.println(kept.map(fn(x) { scale(3, x) }))
+}

@@ -1,0 +1,42 @@
+// OUTPUT: int_eq=true
+// OUTPUT: int_ne=true
+// OUTPUT: int_show=123456789012345678901234567890
+// OUTPUT: bytes_eq=true
+// OUTPUT: bytes_ne=true
+// OUTPUT: dict_self_eq=true
+// OUTPUT: tuple_println=(1, "two", true)
+// OUTPUT: tuple_eq=true
+
+import std/bytes
+import std/dict
+import std/io
+import std/string
+
+pub fn main() {
+    let a = 123456789012345678901234567890
+    let b = 123456789 * 1000000000000000000000 + 12345678901234567890
+    let c = a + 1
+    io.print("int_eq=")
+    io.println(a == b)
+    io.print("int_ne=")
+    io.println(a != c)
+    io.print("int_show=")
+    io.println(string.show(a))
+
+    let x = bytes.from_list([1, 2, 3])
+    let y = bytes.from_list([1, 2, 3])
+    let z = bytes.from_list([1, 2, 4])
+    io.print("bytes_eq=")
+    io.println(x == y)
+    io.print("bytes_ne=")
+    io.println(x != z)
+
+    let d = dict.new().insert("a", 1).insert("b", 2)
+    io.print("dict_self_eq=")
+    io.println(d == d)
+
+    io.print("tuple_println=")
+    io.println((1, "two", true))
+    io.print("tuple_eq=")
+    io.println((1, "two") == (1, "two"))
+}

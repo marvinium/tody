@@ -1,0 +1,64 @@
+// OUTPUT: ok escape quote
+// OUTPUT: ok escape plain
+// OUTPUT: ok escape unicode
+// OUTPUT: ok escape_like
+// OUTPUT: ok eq_str
+// OUTPUT: ok eq_int
+// OUTPUT: ok eq_int bignum
+// OUTPUT: ok like
+// OUTPUT: ok like quote
+// OUTPUT: ok raw
+// OUTPUT: ok where_and empty
+// OUTPUT: ok where_or empty
+// OUTPUT: ok where_and one
+// OUTPUT: ok where_and many
+// OUTPUT: ok where_or
+// OUTPUT: 15/15 sql checks passed
+import std/io
+import std/list
+import std/sql
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " sql checks passed")
+}
+
+pub fn main() {
+    report(
+        [
+            ("escape quote", sql.escape("O'Brien") == "O''Brien"),
+            ("escape plain", sql.escape("plain") == "plain"),
+            ("escape unicode", sql.escape("l'été") == "l''été"),
+            ("escape_like", sql.escape_like("100%_a\\b") == "100\\%\\_a\\\\b"),
+            ("eq_str", sql.text(sql.eq_str("name", "O'Brien")) == "name = 'O''Brien'"),
+            ("eq_int", sql.text(sql.eq_int("age", -42)) == "age = -42"),
+            (
+                "eq_int bignum",
+                sql.text(
+                    sql.eq_int("id", 123456789012345678901234567890)
+                ) == "id = 123456789012345678901234567890"
+            ),
+            ("like", sql.text(sql.like("note", "100%")) == "note LIKE '%100\\%%' ESCAPE '\\'"),
+            ("like quote", sql.text(sql.like("t", "it's")) == "t LIKE '%it''s%' ESCAPE '\\'"),
+            ("raw", sql.text(sql.raw("deleted_at IS NULL")) == "deleted_at IS NULL"),
+            ("where_and empty", sql.where_and([]) == ""),
+            ("where_or empty", sql.where_or([]) == ""),
+            ("where_and one", sql.where_and([sql.eq_int("a", 1)]) == " WHERE a = 1"),
+            (
+                "where_and many",
+                sql.where_and(
+                    [sql.eq_str("s", "x"), sql.eq_int("n", 2), sql.raw("ok")]
+                ) == " WHERE s = 'x' AND n = 2 AND ok"
+            ),
+            (
+                "where_or",
+                sql.where_or([sql.eq_int("a", 1), sql.eq_int("b", 2)]) == " WHERE a = 1 OR b = 2"
+            )
+        ]
+    )
+}

@@ -1,0 +1,16 @@
+import std/assert
+import samples
+
+test "the fence after a marker is found whatever its language" {
+    let doc = "```\nno\n```\nThere are 3:\n\n```\nfn  pub\ncase\n```\n"
+    assert.eq(samples.words(samples.fence_after(doc, "There are")), ["fn", "pub", "case"])
+}
+
+test "a missing marker gives an empty fence" {
+    assert.eq(samples.fence_after("```\nfn\n```", "There are"), [])
+}
+
+test "a function is located by the start of its line, counted from zero" {
+    assert.eq(samples.line_of("import std/io\n\nfn f() {", "fn f("), Some(2))
+    assert.eq(samples.line_of("    fn f(", "fn f("), None)
+}

@@ -1,0 +1,28 @@
+// OUTPUT: hi ann
+// OUTPUT: hi bob
+// OUTPUT: 7
+
+import std/io
+
+type Person = { name: String, age: Int }
+
+fn greet(p) {
+    "hi " + p.name
+}
+
+fn total_age(xs) {
+    list_sum(xs, 0)
+}
+
+fn list_sum(xs, acc) {
+    case xs {
+        [] -> acc
+        [x, ..rest] -> list_sum(rest, acc + x.age)
+    }
+}
+
+pub fn main() {
+    io.println(greet({ name: "ann", age: 3 }))
+    io.println(greet({ name: "bob", age: 4 }))
+    io.println(total_age([{ age: 3 }, { age: 4 }]))
+}

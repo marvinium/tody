@@ -1,0 +1,11 @@
+// ERROR: cannot tell which `length` to call
+import std/list
+import std/string
+
+fn f(x) {
+    x.length()
+}
+
+pub fn main() {
+    let _ = f([1])
+}

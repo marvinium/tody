@@ -1,0 +1,13 @@
+// OUTPUT: positive
+
+import std/io
+
+pub fn main() {
+    let x = 10
+    let msg = case x {
+        0 -> "zero"
+        n if n > 0 -> "positive"
+        _ -> "negative"
+    }
+    io.println(msg)
+}

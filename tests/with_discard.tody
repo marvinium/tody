@@ -1,0 +1,41 @@
+// OUTPUT: 42
+// OUTPUT: hello
+// OUTPUT: fallback
+
+import std/io
+import std/string
+import std/option
+
+fn safe_div(a, b) {
+    if b == 0 { Err("div by zero") } else { Ok(a / b) }
+}
+
+fn test_result_discard() {
+    let _ = safe_div(10, 2)?
+    Ok(42)
+}
+
+fn test_option_discard(items) {
+    let _ = Some(1).map(fn(x) { x })?
+    Some("hello")
+}
+
+fn test_err_propagation() {
+    let _ = safe_div(1, 0)?
+    Ok(999)
+}
+
+pub fn main() {
+    case test_result_discard() {
+        Ok(v) -> io.println(string.show(v))
+        Err(e) -> io.println(e)
+    }
+    case test_option_discard([]) {
+        Some(s) -> io.println(s)
+        None -> io.println("none")
+    }
+    case test_err_propagation() {
+        Ok(v) -> io.println(string.show(v))
+        Err(e) -> io.println("fallback")
+    }
+}

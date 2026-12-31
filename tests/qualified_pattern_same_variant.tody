@@ -1,0 +1,25 @@
+// OUTPUT: 41
+// OUTPUT: hi!
+
+import std/io
+import helpers/same_variant_a as a
+import helpers/same_variant_b as b
+
+fn num(x) {
+    case x {
+        a.Wrap(n) -> n + 1
+        a.Zero -> 0
+    }
+}
+
+fn text(t) {
+    case t {
+        b.Wrap(s) -> s + "!"
+        b.Empty -> ""
+    }
+}
+
+pub fn main() {
+    io.println(num(a.Wrap(40)))
+    io.println(text(b.Wrap("hi")))
+}

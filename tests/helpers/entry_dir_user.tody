@@ -1,0 +1,5 @@
+import import_dir_sibling
+
+pub fn describe() -> String {
+    "via entry dir: #{import_dir_sibling.tag()}"
+}

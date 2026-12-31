@@ -1,0 +1,4 @@
+// ERROR: cannot add `Float` and `String`. Use interpolation `"#{x * 2.0} items"` or `string.show(x * 2.0)`.
+pub fn f(x: Float) -> String {
+    x * 2.0 + " items"
+}

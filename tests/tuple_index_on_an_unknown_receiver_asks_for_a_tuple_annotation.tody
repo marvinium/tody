@@ -1,0 +1,32 @@
+// ERROR: cannot tell which tuple `.1` reads; annotate it, e.g. `p: (_, _)`
+// ERROR: cannot tell which tuple `.2` reads; annotate it, e.g. `t: (_, _, _)`
+// ERROR: cannot tell which tuple `.0` reads; annotate it, e.g. `n: (_, _)`
+// ERROR: cannot tell which tuple `.0` reads; annotate the receiver with a tuple type such as `(_, _)`
+// ERROR: type 'a' is not a tuple, so `.0` cannot read it; write a tuple type such as `(a, b)` instead
+
+fn second(p) {
+    p.1
+}
+
+fn third(t) {
+    t.2
+}
+
+fn nested(n) {
+    (n.0).1
+}
+
+fn call_first(g) {
+    g().0
+}
+
+fn typed(p: a) -> Int {
+    p.0
+}
+
+pub fn main() {
+    let _ = second((1, 2))
+    let _ = third((1, 2, 3))
+    let _ = nested(((1, 2), 3))
+    let _ = call_first(fn() { (1, 2) })
+}

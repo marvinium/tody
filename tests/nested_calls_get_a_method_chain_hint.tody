@@ -1,0 +1,68 @@
+import std/assert
+import std/list
+import std/option
+import std/string
+import driver
+import infer
+
+fn warnings(src) {
+    let cfg = driver.new_cfg(driver.find_home())
+    let m = driver.parse_text(src)
+    let base = driver.build_infer_base_disk(cfg, ".", m)
+    let (view, _) = driver.infer_view_disk(cfg, ".", "", m)
+    infer.warnings_with_env(view, base).map(fn(w) { w.msg })
+}
+
+fn chain_hints(src) {
+    warnings(src).filter(fn(w) { w.contains("method chain") })
+}
+
+fn method_hints(src) {
+    warnings(src).filter(fn(w) { w.contains("write this call as a method") }).length()
+}
+
+const HELPERS: String = "import std/list\nimport std/string\nfn a(x: Int) -> Int { x + 1 }\nfn b(x: Int, y: Int) -> Int { x * y }\nfn c(x: Int) -> Int { x - 1 }\nfn d(x: Int) -> Int { x }\n"
+
+test "three nested calls on the first argument get one chain hint" {
+    let hints = chain_hints(HELPERS + "fn f(n: Int) -> Int { c(b(a(n), 2)) }")
+    assert.eq(hints.length(), 1)
+    assert.ok(
+        hints.first().unwrap_or("").contains("`x.a().b(...).c()` instead of `c(b(a(x), ...))`"),
+        "the hint shows the chain and the nested form"
+    )
+}
+
+test "two nested calls read fine and get no chain hint" {
+    assert.eq(chain_hints(HELPERS + "fn f(n: Int) -> Int { b(a(n), 2) }").length(), 0)
+}
+
+test "a longer chain gets a single hint at its outermost call" {
+    assert.eq(chain_hints(HELPERS + "fn f(n: Int) -> Int { d(c(a(c(a(n))))) }").length(), 1)
+}
+
+test "prefixed calls join the chain and lose their own method hints" {
+    let src = HELPERS + "fn f(s: String) -> Int { list.length(string.split(string.trim(s), \",\")) }"
+    assert.eq(chain_hints(src).length(), 1)
+    assert.eq(method_hints(src), 0)
+}
+
+test "a nested call on a later argument is not a chain" {
+    assert.eq(chain_hints(HELPERS + "fn f(n: Int) -> Int { b(n, c(a(n))) }").length(), 0)
+}
+
+test "a local function value cannot be a method and breaks the chain" {
+    assert.eq(
+        chain_hints(HELPERS + "fn f(n: Int) -> Int { let g = fn(x: Int) { x }\n g(c(a(n))) }")
+            .length(),
+        0
+    )
+}
+
+test "a constructor breaks the chain" {
+    assert.eq(chain_hints(HELPERS + "fn f(n: Int) -> Option(Int) { Some(c(a(n))) }").length(), 0)
+}
+
+test "a function whose method form is ambiguous breaks the chain" {
+    let src = HELPERS + "fn count(xs: [Int], n: Int) -> Int { xs.length() + n }\nfn f(xs: [Int]) -> Int { a(count(list.reverse(xs), 1)) }"
+    assert.eq(chain_hints(src).length(), 0)
+}

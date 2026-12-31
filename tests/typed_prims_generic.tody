@@ -1,0 +1,42 @@
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 2
+
+import std/io
+
+fn same(x: a, y: a) -> Bool {
+    x == y
+}
+
+fn differ(x, y) {
+    x != y
+}
+
+fn count_eq(xs: [a], key: a) -> Int {
+    case xs {
+        [] -> 0
+        [h, ..t] -> if h == key { 1 + count_eq(t, key) } else { count_eq(t, key) }
+    }
+}
+
+pub fn main() {
+    io.println(same(1.5, 1.5))
+    io.println(same(1.5, 2.5))
+    io.println(same("ab", "ab"))
+    io.println(same([1, 2], [1, 2]))
+    io.println(differ(Some(3), Some(3)))
+    io.println("ab" == "ab")
+    io.println("ab" != "ab")
+    io.println("ab" < "b")
+    io.println(true == true)
+    io.println(true != true)
+    io.println(count_eq([1.0, 2.0, 1.0], 1.0))
+}

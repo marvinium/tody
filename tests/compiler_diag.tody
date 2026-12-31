@@ -1,0 +1,54 @@
+import std/assert
+import std/list
+import std/string
+import diag
+
+fn at(line, col, width, text, msg, help) {
+    {
+        severity: "error",
+        path: "app.tody",
+        line: line,
+        col: col,
+        width: width,
+        text: text,
+        msg: msg,
+        help: help
+    }
+}
+
+test "a diagnostic shows the file, the source line and a caret under the span" {
+    assert.eq(
+        diag.render(at(3, 5, 6, "    xs.map(f)", "unused value", "")),
+        "error: unused value\n --> app.tody:3:5\n  |\n3 |     xs.map(f)\n  |     ^^^^^^\n"
+    )
+}
+
+test "a message that starts with an error code is its own heading" {
+    assert.eq(
+        diag.render(at(7, 1, 4, "case c {", "error[non_exhaustive_case]: misses Blue", "")),
+        "error[non_exhaustive_case]: misses Blue\n --> app.tody:7:1\n  |\n7 | case c {\n  | ^^^^\n"
+    )
+}
+
+test "the gutter widens with the line number" {
+    assert.eq(
+        diag.render(at(120, 2, 1, "x", "bad", "")),
+        "error: bad\n   --> app.tody:120:2\n    |\n120 | x\n    |  ^\n"
+    )
+}
+
+test "a caret never runs past the end of the line and is at least one wide" {
+    assert.eq(diag.render(at(1, 3, 40, "f(x", "m", "")).split("\n").get(4), Some("  |   ^"))
+    assert.eq(diag.render(at(1, 2, 0, "f(x", "m", "")).split("\n").get(4), Some("  |  ^"))
+}
+
+test "a help line follows the caret" {
+    assert.eq(
+        diag.render(at(2, 1, 1, "y", "no function", "add `import std/list`")),
+        "error: no function\n --> app.tody:2:1\n  |\n2 | y\n  | ^\n  = help: add `import std/list`\n"
+    )
+}
+
+test "without source text a diagnostic is only its heading and location" {
+    assert.eq(diag.render({ ..at(4, 2, 1, "", "lost", ""), path: "" }), "error: lost\n --> 4:2\n")
+}

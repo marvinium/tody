@@ -1,0 +1,48 @@
+// ERROR: constructor 'Option.Some' has 1 field, but pattern binds 2
+// ERROR: constructor 'Pair.P' has 2 fields, but pattern binds 1
+// ERROR: constructor 'Option.Some' has 1 field, but pattern binds none
+// ERROR: constructor 'Option.None' has 0 fields, but pattern binds 1
+// ERROR: constructor 'Pair.P' has 2 fields, but pattern binds 3
+
+type Pair { P(a: Int, b: Int) }
+
+fn over(o: Option(Int)) -> Int {
+    case o {
+        Some(a, b) -> b
+        None -> 0
+    }
+}
+
+fn under(p: Pair) -> Int {
+    case p { P(a) -> a }
+}
+
+fn zero(o: Option(Int)) -> Int {
+    case o {
+        Some -> 1
+        None -> 0
+    }
+}
+
+fn nofield(o: Option(Int)) -> Int {
+    case o {
+        Some(a) -> a
+        None(x) -> x
+    }
+}
+
+fn nested(o: Option(Pair)) -> Int {
+    case o {
+        Some(P(a, b, c)) -> a
+        None -> 0
+    }
+}
+
+pub fn main() {
+    let _ = over(Some(1))
+    let _ = under(P(1, 2))
+    let _ = zero(None)
+    let _ = nofield(None)
+    let _ = nested(None)
+    ()
+}

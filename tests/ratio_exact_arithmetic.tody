@@ -1,0 +1,75 @@
+import std/assert
+import std/dict
+import std/ratio
+
+fn r(n, d) {
+    ratio.new(n, d)
+}
+
+test "new reduces to lowest terms with a positive denominator" {
+    assert.eq(r(2, 4), r(1, 2))
+    assert.eq(r(3, -6).numer(), -1)
+    assert.eq(r(3, -6).denom(), 2)
+    assert.eq(r(0, 5).denom(), 1)
+}
+
+test "one tenth plus two tenths is exactly three tenths" {
+    assert.eq(r(1, 10).add(r(2, 10)), r(3, 10))
+    assert.eq(r(1, 3).add(r(1, 6)), r(1, 2))
+    assert.eq(r(1, 2).sub(r(3, 4)), r(-1, 4))
+    assert.eq(r(2, 3).mul(r(3, 4)), r(1, 2))
+    assert.eq(r(1, 2).div(r(1, 4)), ratio.from_int(2))
+    assert.eq(r(1, 2).neg(), r(-1, 2))
+    assert.eq(r(-1, 2).abs(), r(1, 2))
+}
+
+test "from_float is the exact binary value while approx finds the simple fraction" {
+    assert.eq(ratio.from_float(0.5), r(1, 2))
+    assert.eq(ratio.from_float(0.1) == r(1, 10), false)
+    assert.eq(ratio.approx(0.1, 0.001), r(1, 10))
+    assert.eq(ratio.approx(0.333, 0.01), r(1, 3))
+}
+
+test "compare and sign order ratios" {
+    assert.eq(r(1, 3).compare(r(1, 2)), -1)
+    assert.eq(r(2, 4).compare(r(1, 2)), 0)
+    assert.eq(r(3, 4).compare(r(1, 2)), 1)
+    assert.eq(r(-1, 7).sign(), -1)
+    assert.eq(r(0, 7).is_zero(), true)
+}
+
+test "rounding to Int rounds halves away from zero" {
+    assert.eq(r(7, 2).floor(), 3)
+    assert.eq(r(-7, 2).floor(), -4)
+    assert.eq(r(7, 2).ceil(), 4)
+    assert.eq(r(-7, 2).truncate(), -3)
+    assert.eq(r(5, 2).round(), 3)
+    assert.eq(r(-5, 2).round(), -3)
+    assert.eq(r(7, 3).round(), 2)
+    assert.eq(r(1, 4).to_float(), 0.25)
+}
+
+test "show and parse round-trip" {
+    assert.eq(r(1, 3).show(), "1/3")
+    assert.eq(r(-4, 2).show(), "-2")
+    assert.eq(ratio.parse(" 2/4 "), Some(r(1, 2)))
+    assert.eq(ratio.parse("-7"), Some(ratio.from_int(-7)))
+    assert.eq(ratio.parse("1/0"), None)
+    assert.eq(ratio.parse("1/-2"), None)
+    assert.eq(ratio.parse("1.5"), None)
+    assert.eq(ratio.parse(r(-22, 7).show()), Some(r(-22, 7)))
+}
+
+test "ratios work as dict keys and display as a constructor call" {
+    let d = dict.new().insert(r(1, 2), "half").insert(r(2, 4), "also half")
+    assert.eq(d.length(), 1)
+    assert.eq(d.get(r(1, 2)), Some("also half"))
+    assert.eq("#{r(1, 3)}", "ratio.new(1, 3)")
+    assert.eq("#{[r(2, 1)]}", "[ratio.new(2, 1)]")
+}
+
+test "big numerators stay exact" {
+    let big = r(1, 3).mul(ratio.from_int(1000000000000000000000))
+    assert.eq(big.numer(), 1000000000000000000000)
+    assert.eq(big.denom(), 3)
+}

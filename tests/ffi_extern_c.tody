@@ -1,0 +1,31 @@
+// OUTPUT: 5
+// OUTPUT: 6
+// OUTPUT: 0
+// OUTPUT: 42
+// OUTPUT: 2.5
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 1.0
+
+import std/io
+
+extern "c" fn strlen(s: String) -> Int
+
+extern "c" fn labs(n: Int) -> Int
+
+extern "c" fn atof(s: String) -> Float
+
+extern "c" fn isdigit(c: CInt) -> Bool
+
+extern "c" fn cos(x: Float) -> Float
+
+pub fn main() {
+    io.println(strlen("hello"))
+    io.println(strlen("héllo"))
+    io.println(strlen(""))
+    io.println(labs(-42))
+    io.println(atof("2.5"))
+    io.println(isdigit(55))
+    io.println(isdigit(65))
+    io.println(cos(0.0))
+}

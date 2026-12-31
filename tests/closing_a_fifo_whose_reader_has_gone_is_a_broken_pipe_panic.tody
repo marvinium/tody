@@ -1,0 +1,41 @@
+// OUTPUT: exit 1
+// OUTPUT: panic: FIFO: Broken pipe
+import std/file
+import std/io
+import std/option
+import std/process
+import std/result
+import std/string
+
+const READER_LEAVES_WHEN_TOLD: String = "exec 3<\"$0/fifo\"; read _ <\"$0/go\"; exec 3<&-; : >\"$0/gone\""
+
+fn write_after_the_reader_has_gone(dir) {
+    file.with_writer("#{dir}/fifo", fn(w) {
+        w.write_string("lost")
+        let _ = process.run("echo >'#{dir}/go'; cat '#{dir}/gone'")
+        ()
+    })
+}
+
+pub fn main() {
+    case process.args() {
+        [dir] -> {
+            let _ = write_after_the_reader_has_gone(dir)
+            io.println("not reached")
+        }
+        _ -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let dir = "/tmp/tody-fifo-#{process.pid()}"
+            let _ = process.run("mkdir '#{dir}' && mkfifo '#{dir}/fifo' '#{dir}/go' '#{dir}/gone'")
+            let script = "sh -c \"$1\" \"$2\" >/dev/null 2>&1 & exec \"$0\" \"$2\""
+            let (code, out, err) = process.exec_capture(
+                ["sh", "-c", script, exe, READER_LEAVES_WHEN_TOLD, dir],
+                ""
+            )
+                .unwrap()
+            io.println("exit #{code}#{out}")
+            io.print(err.replace("#{dir}/fifo", "FIFO"))
+            let _ = process.exec(["rm", "-rf", dir])
+        }
+    }
+}

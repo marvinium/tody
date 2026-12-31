@@ -1,0 +1,8 @@
+// ERROR: expected expression, got ')'
+// ERROR: error: 1 parse error(s)
+
+pub fn main() {
+    let x = 1
+    )
+    x
+}

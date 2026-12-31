@@ -1,0 +1,33 @@
+// OUTPUT: tuple_key=10
+// OUTPUT: float_key=20
+// OUTPUT: list_key=30
+// OUTPUT: neg_zero_key=40
+// OUTPUT: missing=none
+
+import std/dict
+import std/io
+import std/option
+
+pub fn main() {
+    let d1 = dict.new().insert((1, "a"), 10)
+    io.print("tuple_key=")
+    io.println(d1.get((1, "a")).unwrap_or(0))
+
+    let d2 = dict.new().insert(2.5, 20)
+    io.print("float_key=")
+    io.println(d2.get(2.5).unwrap_or(0))
+
+    let d3 = dict.new().insert([1, 2, 3], 30)
+    io.print("list_key=")
+    io.println(d3.get([1, 2, 3]).unwrap_or(0))
+
+    let d4 = dict.new().insert(0.0 - 0.0, 40)
+    io.print("neg_zero_key=")
+    io.println(d4.get(0.0).unwrap_or(0))
+
+    io.print("missing=")
+    io.println(case d1.get((2, "a")) {
+        Some(_) -> "found"
+        None -> "none"
+    })
+}

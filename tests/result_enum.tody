@@ -1,0 +1,31 @@
+// OUTPUT: 1
+// OUTPUT: 42
+// OUTPUT: 5
+// OUTPUT: 0
+
+import std/io
+import std/result
+
+fn divide(a, b) {
+    if b == 0 { Err("Division by zero") } else { Ok(a / b) }
+}
+
+pub fn main() {
+    let ok_val = Ok(42)
+
+    case ok_val {
+        Ok(value) -> io.println(1)
+        Err(error) -> io.println(0)
+    }
+
+    io.println(ok_val.unwrap_or(0))
+
+    let div_ok = divide(10, 2)
+    io.println(div_ok.unwrap_or(0))
+
+    let div_err = divide(10, 0)
+    case div_err {
+        Ok(value) -> io.println(1)
+        Err(error) -> io.println(0)
+    }
+}

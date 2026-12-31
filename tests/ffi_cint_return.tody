@@ -1,0 +1,26 @@
+// OUTPUT: -1
+// OUTPUT: neg
+// OUTPUT: pos
+// OUTPUT: 8589934591
+// OUTPUT: -1
+
+import std/io
+import std/bytes
+
+extern "c" fn close(fd: CInt) -> CInt
+
+extern "c" fn strcmp(a: String, b: String) -> CInt
+
+extern "c" fn strtol(s: String, end: Ptr, base: CInt) -> Int
+
+fn sign(n) {
+    if n < 0 { "neg" } else if n > 0 { "pos" } else { "zero" }
+}
+
+pub fn main() {
+    io.println(close(-1))
+    io.println(sign(strcmp("a", "b")))
+    io.println(sign(strcmp("b", "a")))
+    io.println(strtol("8589934591", bytes.null(), 10))
+    io.println(strtol("-1", bytes.null(), 10))
+}

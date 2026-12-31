@@ -1,0 +1,12 @@
+// OUTPUT: 3
+// OUTPUT: 103
+// OUTPUT: 7
+import std/io
+import helpers/mymath
+import helpers/mathext
+
+pub fn main() {
+    io.println(mymath.add(1, 2))
+    io.println(mathext.add(1, 2))
+    io.println(mathext.subtract(10, 3))
+}

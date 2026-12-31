@@ -1,0 +1,59 @@
+// OUTPUT: before run
+// OUTPUT: from child
+// OUTPUT: ok args is a list
+// OUTPUT: ok args excludes program name
+// OUTPUT: ok env HOME
+// OUTPUT: ok env PATH non-empty
+// OUTPUT: ok env unset
+// OUTPUT: ok run echo
+// OUTPUT: ok run exit code
+// OUTPUT: ok run missing command
+// OUTPUT: ok run killed by signal
+// OUTPUT: ok pid positive
+// OUTPUT: ok pid matches shell parent
+// OUTPUT: 11/11 process checks passed
+// OUTPUT: exiting
+// EXIT: 3
+import std/io
+import std/list
+import std/string
+import std/process
+import std/option
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " process checks passed")
+}
+
+pub fn main() {
+    io.println("before run")
+    let echoed = process.run("echo from child")
+    report(
+        [
+            ("args is a list", process.args().length() >= 0),
+            (
+                "args excludes program name",
+                !process.args().any(fn(a) { a.contains("process_test") })
+            ),
+            ("env HOME", process.env("HOME").is_some()),
+            ("env PATH non-empty", process.env("PATH").map(string.length) != Some(0)),
+            ("env unset", process.env("TODY_SURELY_UNSET_VAR_84120") == None),
+            ("run echo", echoed == Ok(0)),
+            ("run exit code", process.run("exit 7") == Ok(7)),
+            ("run missing command", process.run("nonexistent-cmd-zz 2>/dev/null") == Ok(127)),
+            ("run killed by signal", process.run("kill -9 $$") == Ok(-9)),
+            ("pid positive", process.pid() > 0),
+            (
+                "pid matches shell parent",
+                process.run("test $PPID -eq " + string.show(process.pid())) == Ok(0)
+            )
+        ]
+    )
+    io.print("exiting")
+    let n = process.exit(3)
+    io.println("unreachable " + string.show(n))
+}

@@ -1,0 +1,36 @@
+// OUTPUT: 10
+// OUTPUT: 0
+// OUTPUT: 11
+// OUTPUT: 0
+// OUTPUT: 8
+// OUTPUT: 0
+// OUTPUT: true
+// OUTPUT: 42
+
+import std/io
+import std/option
+
+pub fn main() {
+    let mapped_some = Some(5).map(fn(x) { x * 2 })
+    let _ = io.println(mapped_some.unwrap_or(0))
+
+    let mapped_none = None.map(fn(x) { x * 2 })
+    let _ = io.println(mapped_none.unwrap_or(0))
+
+    let chained_some = Some(10).flat_map(fn(x) { Some(x + 1) })
+    let _ = io.println(chained_some.unwrap_or(0))
+
+    let chained_none = None.flat_map(fn(x) { Some(x + 1) })
+    let _ = io.println(chained_none.unwrap_or(0))
+
+    let filtered_pass = Some(8).filter(fn(x) { x > 5 })
+    let _ = io.println(filtered_pass.unwrap_or(0))
+
+    let filtered_fail = Some(3).filter(fn(x) { x > 5 })
+    let _ = io.println(filtered_fail.unwrap_or(0))
+
+    let filtered_none = None.filter(fn(x) { x > 5 })
+    let _ = io.println(filtered_none.is_none())
+
+    io.println(Some(42).expect("expected a value"))
+}

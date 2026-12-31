@@ -1,0 +1,121 @@
+import std/html
+import std/list
+import std/option
+import std/string
+import highlight
+
+pub type Piece { Typed(text: String), Inferred(text: String) }
+
+pub fn annotate(code: String, signatures: String) -> [Piece] {
+    let sigs = signatures.lines()
+    code.lines()
+        .enumerate()
+        .flat_map(fn(p) {
+            let (i, line) = p
+            let pieces = annotate_line(line, sigs)
+            if i == 0 { pieces } else { [Typed("\n"), ..pieces] }
+        })
+}
+
+pub fn markup(pieces: [Piece]) -> String {
+    source_lines(pieces, [], []).map(line_markup).join("")
+}
+
+fn source_lines(pieces: [Piece], line: [Piece], acc: [[Piece]]) -> [[Piece]] {
+    case pieces {
+        [] -> [line.reverse(), ..acc].reverse()
+        [Typed("\n"), ..rest] -> source_lines(rest, [], [[Typed("\n"), ..line].reverse(), ..acc])
+        [p, ..rest] -> source_lines(rest, [p, ..line], acc)
+    }
+}
+
+fn line_markup(line: [Piece]) -> String {
+    let indent = case line {
+        [Typed(text), .._] -> text.length() - text.trim_start().length()
+        _ -> 0
+    }
+    let body = line.map(fn(p) {
+        case p {
+            Typed(text) -> highlight.tody(text)
+            Inferred(text) -> hint(text)
+        }
+    })
+        .join("")
+    "<span class=\"line\" style=\"--indent:#{indent}\">#{body}</span>"
+}
+
+fn hint(text: String) -> String {
+    let class = if text.starts_with(" ") { "hint after" } else { "hint" }
+    let shown = html.escape(text.trim()).replace("-&gt;", "<span class=\"nb\">-&gt;</span>")
+    "<span class=\"#{class}\" style=\"--n:#{text.trim().length()}\">#{shown}</span>"
+}
+
+pub fn inferred(pieces: [Piece]) -> [String] {
+    pieces.flat_map(fn(p) {
+        case p {
+            Typed(_) -> []
+            Inferred(text) -> [text]
+        }
+    })
+}
+
+fn annotate_line(line: String, sigs: [String]) -> [Piece] {
+    let head = line.substring(0, line.index_of("(").unwrap_or(0) + 1)
+    let is_function = head.starts_with("fn ") or head.starts_with("pub fn ")
+    case sigs.find(fn(s) { is_function and s.starts_with(head) }) {
+        Some(sig) -> merge(head, after(line, head), after(sig, head))
+        None -> [Typed(line)]
+    }
+}
+
+fn after(text: String, head: String) -> String {
+    text.substring(head.length(), text.length())
+}
+
+fn merge(head: String, written: String, known: String) -> [Piece] {
+    let (written_params, written_rest) = parameters(written)
+    let (known_params, known_rest) = parameters(known)
+    let params = written_params.zip_with(known_params, parameter)
+        .enumerate()
+        .flat_map(fn(p) { if p.0 == 0 { p.1 } else { [Typed(", "), ..p.1] } })
+    let result = if written_rest.trim_start().starts_with("->") {
+        [Typed(written_rest)]
+    } else {
+        [Inferred(known_rest), Typed(written_rest)]
+    }
+    [Typed(head)].append(params).append([Typed(")")]).append(result)
+}
+
+fn parameter(written: String, known: String) -> [Piece] {
+    if written.contains(":") {
+        [Typed(written)]
+    } else {
+        [Typed(written), Inferred(after(known, written))]
+    }
+}
+
+fn parameters(text: String) -> ([String], String) {
+    split_parameters(text.chars(), 0, [], [])
+}
+
+fn split_parameters(
+    cs: [String],
+    depth: Int,
+    param: [String],
+    acc: [String]
+) -> ([String], String) {
+    let done = fn() {
+        let text = param.reverse().join("").trim()
+        if text == "" { acc } else { [text, ..acc] }
+    }
+    case cs {
+        [] -> (done().reverse(), "")
+        [")", ..rest] if depth == 0 -> (done().reverse(), rest.join(""))
+        [",", ..rest] if depth == 0 -> split_parameters(rest, 0, [], done())
+        [c, ..rest] -> split_parameters(rest, depth + nesting(c), [c, ..param], acc)
+    }
+}
+
+fn nesting(c: String) -> Int {
+    if "([{".contains(c) { 1 } else if ")]}".contains(c) { -1 } else { 0 }
+}

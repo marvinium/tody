@@ -1,0 +1,9 @@
+// ERROR: type mismatch
+import std/io
+import helpers/diamond_left
+import helpers/diamond_base
+
+pub fn main() {
+    io.println(diamond_left.left(1))
+    io.println(diamond_base.twice("x"))
+}

@@ -1,0 +1,62 @@
+import std/assert
+import std/bytes
+import std/compress/gzip
+import std/file
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+fn str(s) {
+    bytes.from_string(s)
+}
+
+test "compress then decompress round trips text binary and empty input" {
+    let text = str("hello gzip ".repeat(1000))
+    let packed = gzip.compress(text)
+    assert.ok(packed.length() < text.length() / 10, "compresses")
+    assert.eq(gzip.decompress(packed), Ok(text))
+    let binary = bytes.from_list(list.range(0, 256))
+    assert.eq(gzip.decompress(gzip.compress(binary)), Ok(binary))
+    assert.eq(gzip.decompress(gzip.compress(bytes.new(0))), Ok(bytes.new(0)))
+}
+
+test "output starts with the gzip magic bytes" {
+    let packed = gzip.compress(str("x"))
+    assert.eq((packed.get(0), packed.get(1)), (31, 139))
+}
+
+test "decompress grows its buffer for highly compressible input" {
+    let zeros = bytes.new(5000000)
+    assert.eq(gzip.decompress(gzip.compress(zeros)).map(bytes.length), Ok(5000000))
+}
+
+test "concatenated members decompress to the joined data" {
+    let joined = bytes.concat(gzip.compress(str("ab")), gzip.compress(str("cd")))
+    assert.eq(gzip.decompress(joined), Ok(str("abcd")))
+}
+
+test "invalid or truncated data is Err" {
+    assert.eq(gzip.decompress(str("not gzip")), Err("invalid gzip data"))
+    let packed = gzip.compress(str("hello world"))
+    assert.eq(gzip.decompress(packed.slice(0, packed.length() - 5)), Err("invalid gzip data"))
+}
+
+test "the system gzip tools read and write the same format" {
+    let (code, out, _) = process.exec_capture(["sh", "-c", "printf hi | gzip -c | od -An -tu1"], "")
+        .unwrap()
+    let packed = bytes.from_list(
+        out.split(" ")
+            .filter(fn(t) { t.trim() != "" })
+            .map(fn(t) { t.trim().parse_int().unwrap_or(0) })
+    )
+    assert.eq((code, gzip.decompress(packed)), (0, Ok(str("hi"))))
+}
+
+test "gunzip reads what compress writes" {
+    let path = "/tmp/tody-gzip-#{process.pid()}.gz"
+    let _ = file.write_bytes_all(path, gzip.compress(str("from tody\n")))
+    assert.eq(process.exec_capture(["gunzip", "-c", path], ""), Ok((0, "from tody\n", "")))
+    let _ = file.delete(path)
+}

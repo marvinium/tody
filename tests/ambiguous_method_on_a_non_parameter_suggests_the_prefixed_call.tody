@@ -1,0 +1,19 @@
+// ERROR: cannot tell which `map` to call: `option.map`, `list.map` could all take `ys`; annotate its type or write `option.map(ys, ...)`
+// ERROR: cannot tell which `map` to call: `option.map`, `list.map` could all take `f()`; annotate its type or write `option.map(f(), ...)`
+
+import std/list
+import std/option
+
+fn renamed(xs) {
+    let ys = xs
+    ys.map(fn(x) { x })
+}
+
+fn called(f) {
+    f().map(fn(x) { x })
+}
+
+pub fn main() {
+    let _ = renamed([1])
+    let _ = called(fn() { [1] })
+}

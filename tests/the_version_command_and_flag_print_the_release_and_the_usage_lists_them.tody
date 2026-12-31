@@ -1,0 +1,24 @@
+// OUTPUT: --version: rc 0, prints tody 0.1.0
+// OUTPUT: version: rc 0, prints tody 0.1.0
+// OUTPUT: usage lists --version: true
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+fn run(arg) {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    process.exec_capture([tody, arg], "").unwrap_or((-1, "", ""))
+}
+
+pub fn main() {
+    ["--version", "version"].each(fn(arg) {
+        let (rc, out, _) = run(arg)
+        io.println("#{arg}: rc #{rc}, prints #{out.trim()}")
+    })
+    let (_, usage, _) = run("help")
+    io.println("usage lists --version: #{usage.contains("tody --version")}")
+}

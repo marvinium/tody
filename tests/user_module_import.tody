@@ -1,0 +1,9 @@
+// OUTPUT: 15
+// OUTPUT: 50
+import std/io
+import helpers/mymath
+
+pub fn main() {
+    io.println(mymath.add(10, 5))
+    io.println(mymath.multiply(5, 10))
+}

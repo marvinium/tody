@@ -1,0 +1,24 @@
+// OUTPUT: false
+// OUTPUT: false
+// OUTPUT: false
+// OUTPUT: false
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: true
+import std/io
+import std/list
+
+fn same(a, b) {
+    a == b
+}
+
+pub fn main() {
+    let x = 0.0 / 0.0
+    io.println(x == x)
+    io.println(same(x, x))
+    io.println([x] == [x])
+    io.println(Some(x) == Some(x))
+    io.println([x].contains(x))
+    io.println(same(0.0, -0.0))
+    io.println(x != x)
+}

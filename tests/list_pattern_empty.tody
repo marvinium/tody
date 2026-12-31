@@ -1,0 +1,12 @@
+// OUTPUT: 999
+
+import std/io
+
+pub fn main() {
+    let arr = []
+    let result = case arr {
+        [] -> 999
+        _ -> 0
+    }
+    io.println(result)
+}

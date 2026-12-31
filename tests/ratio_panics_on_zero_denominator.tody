@@ -1,0 +1,11 @@
+// OUTPUT: before
+// OUTPUT: panic: ratio.new: zero denominator
+// EXIT: 1
+
+import std/io
+import std/ratio
+
+pub fn main() {
+    io.println("before")
+    io.println(ratio.new(1, 0).show())
+}

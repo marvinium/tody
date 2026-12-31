@@ -1,0 +1,19 @@
+import std/io
+
+type Pt = { x: Int, y: Int }
+
+fn get_x(p) {
+    p.x
+}
+
+fn get_y(p) {
+    p.y
+}
+
+pub fn main() {
+    io.println(get_x({ x: 3, y: 4 }))
+    io.println(get_y({ x: 3, y: 4 }))
+}
+
+// OUTPUT: 3
+// OUTPUT: 4

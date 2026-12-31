@@ -1,0 +1,43 @@
+// OUTPUT: {age: 3, name: "ann"}
+// OUTPUT: ann
+// OUTPUT: {age: 4, name: "ann"}
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: {x: 0, y: 0}
+// OUTPUT: 25
+// OUTPUT: 2
+// OUTPUT: {id: 1, pos: {x: 1, y: 2}, tags: ["a", "b"]}
+// OUTPUT: second first
+
+import std/io
+
+fn older(p) {
+    { ..p, age: p.age + 1 }
+}
+
+fn origin() -> { x: Int, y: Int } {
+    { x: 0, y: 0 }
+}
+
+fn norm(v: { x: Int, y: Int, .. }) -> Int {
+    v.x * v.x + v.y * v.y
+}
+
+fn trace(log, s) {
+    { ..log, text: log.text + s }
+}
+
+pub fn main() {
+    let r = { name: "ann", age: 3 }
+    io.println(r)
+    io.println(r.name)
+    io.println(older(r))
+    io.println(r == { age: 3, name: "ann" })
+    io.println(r == older(r))
+    io.println(origin())
+    io.println(norm({ x: 3, y: 4, label: "v" }))
+    let nested = { id: 1, tags: ["a", "b"], pos: { x: 1, y: 2 } }
+    io.println(nested.pos.y)
+    io.println("#{nested}")
+    io.println(trace(trace({ text: "" }, "second"), " first").text)
+}

@@ -1,0 +1,44 @@
+// OUTPUT: and_skips_rhs=true
+// OUTPUT: or_skips_rhs=true
+// OUTPUT: and_evals_rhs=[L]
+// OUTPUT: false
+// OUTPUT: or_evals_rhs=[L]
+// OUTPUT: [R]
+// OUTPUT: true
+// OUTPUT: guard_safe=0
+// OUTPUT: truth_table=ffft_fttt
+
+import std/io
+import std/list
+import std/string
+import std/option
+
+fn loud(label, v) {
+    io.println("[#{label}]")
+    v
+}
+
+fn b2s(b) {
+    if b { "t" } else { "f" }
+}
+
+pub fn main() {
+    io.print("and_skips_rhs=")
+    io.println(!(false and loud("R", true)))
+    io.print("or_skips_rhs=")
+    io.println(true or loud("R", false))
+
+    io.print("and_evals_rhs=")
+    io.println(loud("L", true) and false)
+    io.print("or_evals_rhs=")
+    io.println(loud("L", false) or loud("R", true))
+
+    let xs = [1, 2, 3]
+    io.print("guard_safe=")
+    io.println(if 5 >= xs.length() or xs.get(5).unwrap_or(0 - 99) > 0 { 0 } else { 1 })
+
+    let t = [b2s(false and false), b2s(false and true), b2s(true and false), b2s(true and true)]
+    let o = [b2s(false or false), b2s(false or true), b2s(true or false), b2s(true or true)]
+    io.print("truth_table=")
+    io.println(string.join([string.join(t, ""), "_", string.join(o, "")], ""))
+}

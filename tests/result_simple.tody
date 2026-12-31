@@ -1,0 +1,12 @@
+// OUTPUT: 1
+
+import std/io
+
+pub fn main() {
+    let err_val = Err(999)
+
+    case err_val {
+        Ok(value) -> io.println(0)
+        Err(error) -> io.println(1)
+    }
+}

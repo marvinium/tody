@@ -1,0 +1,47 @@
+// OUTPUT: 1970
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 0
+// OUTPUT: Thu Jan  1 00:00:00 1970
+// OUTPUT: HOME set=true
+// OUTPUT: unset=
+// OUTPUT: tody
+
+import std/io
+import std/string
+import std/bytes
+
+extern "c" fn gmtime_r(t: Bytes, out: Bytes) -> Ptr
+
+extern "c" fn asctime_r(tm: Bytes, buf: Bytes) -> String
+
+extern "c" fn getenv(name: String) -> String
+
+extern "c" fn strdup(s: String) -> Ptr
+
+extern "c" fn free(p: Ptr) -> Unit
+
+const TM_HOUR = 8
+
+const TM_MDAY = 12
+
+const TM_MON = 16
+
+const TM_YEAR = 20
+
+pub fn main() {
+    let t = bytes.new(8)
+    bytes.write_i64(t, 0, 0)
+    let tm = bytes.new(64)
+    let _ = gmtime_r(t, tm)
+    io.println(bytes.read_i32(tm, TM_YEAR) + 1900)
+    io.println(bytes.read_i32(tm, TM_MDAY))
+    io.println(bytes.read_i32(tm, TM_HOUR) + 2)
+    io.println(bytes.read_i32(tm, TM_MON))
+    io.println(asctime_r(tm, bytes.new(32)).trim())
+    io.println("HOME set=#{getenv("HOME") != ""}")
+    io.println("unset=#{getenv("TODY_SURELY_UNSET_VARIABLE")}")
+    let p = strdup("tody")
+    io.println(bytes.ptr_string(p))
+    free(p)
+}

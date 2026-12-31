@@ -1,0 +1,13 @@
+import std/io
+
+extern "c" fn strlen(s: String) -> Int
+
+extern "c" fn atoi(s: String) -> CInt
+
+extern "c" fn abs(n: CInt) -> CInt
+
+pub fn main() {
+    io.println(strlen("conformance"))
+    io.println(atoi("-1234"))
+    io.println(abs(atoi("-77")))
+}

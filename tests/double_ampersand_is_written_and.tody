@@ -1,0 +1,5 @@
+// ERROR: `&&` is not part of Tody; write `and`
+// ERROR: `||` is not part of Tody; write `or`
+fn f(a: Bool, b: Bool) -> Bool { a && b || a }
+
+pub fn main() { let _ = f(true, false) }

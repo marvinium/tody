@@ -1,0 +1,16 @@
+// ERROR: unreachable pattern
+
+import std/io
+
+type Color { Red, Green, Blue }
+
+pub fn main() {
+    let c = Red
+    let r = case c {
+        Red -> 1
+        Green -> 2
+        Blue -> 3
+        _ -> 4
+    }
+    io.println(r)
+}

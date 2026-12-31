@@ -1,0 +1,12 @@
+// OUTPUT: panic: array.set: index 5 out of range for an array of length 5
+// EXIT: 1
+import std/array
+import std/io
+import std/option
+
+pub fn main() {
+    let a = array.generate(5, fn(_) { 0 })
+    let b = a.set(5, 1)
+    io.println(a.get(0).unwrap_or(-1))
+    io.println(b.length())
+}

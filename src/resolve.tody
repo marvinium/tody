@@ -1,0 +1,500 @@
+import std/list
+import std/dict
+import std/string
+import std/option
+import ast
+import aliases
+import infer
+
+pub type Imp = { alias: String, key: String, m: ast.Module }
+
+type Scope = {
+    key: String,
+    locals: dict.Dict(String, Bool),
+    public: dict.Dict(String, String),
+    private: dict.Dict(String, Bool),
+    imported_aliases: dict.Dict(String, Bool),
+    exporters: dict.Dict(String, String),
+    modules: dict.Dict(String, Bool),
+    import_keys: dict.Dict(String, String),
+    private_owners: dict.Dict(String, String),
+    aliases: [(String, [String], ast.Type_Ann)],
+    table: dict.Dict(String, ([String], ast.Type_Ann))
+}
+
+const NOWHERE: ast.Span = { start: 0, end: 0, expn: 0 }
+
+pub fn qualify(key, name) {
+    if key == "" { name } else { "#{key}.#{name}" }
+}
+
+pub fn resolve_module(key, m, imps, table) {
+    let sc = scope_of(key, m, imps, table)
+    let errs = module_anns(m).flat_map(fn(a) { ann_errs(sc, a) })
+    let shown = sc.imported_aliases.keys()
+        .flat_map(fn(spelled) {
+            case imported_alias(sc, spelled) {
+                Some(c) -> case sc.table.get(c) {
+                    Some(([], _)) -> [
+                        ast.Type_Alias(
+                            false,
+                            spelled,
+                            [],
+                            expand_canonical(sc.table, ast.Named(c, [], NOWHERE), []),
+                            NOWHERE
+                        )
+                    ]
+                    _ -> []
+                }
+                None -> []
+            }
+        })
+    let resolved = { ..m, decls: m.decls.map(fn(d) { map_decl(d, sc) }).append(shown) }
+    (resolved, errs)
+}
+
+fn scope_of(key, m, imps, table) {
+    let locals = m.decls.fold(dict.new(), fn(acc, d) {
+        case decl_type_name(d) {
+            Some((_, name, _)) -> acc.insert(name, true)
+            None -> acc
+        }
+    })
+    let empty = {
+        key: key,
+        locals: locals,
+        public: dict.new(),
+        private: dict.new(),
+        imported_aliases: dict.new(),
+        exporters: dict.new(),
+        modules: dict.new(),
+        import_keys: dict.new(),
+        private_owners: dict.new(),
+        aliases: aliases.collect_aliases(m.decls),
+        table: table
+    }
+    imps.fold(empty, add_import)
+}
+
+fn decl_type_name(d) {
+    case d {
+        ast.Type(is_pub, _, name, _, _, _, _) -> Some((is_pub, name, false))
+        ast.Type_Alias(is_pub, name, _, _, _) -> Some((is_pub, name, true))
+        _ -> None
+    }
+}
+
+fn add_import(sc, imp) {
+    let modules = sc.modules.insert(imp.alias, true)
+    let keys = sc.import_keys.insert(imp.alias, imp.key)
+    imp.m.decls.fold(
+        { ..sc, modules: modules, import_keys: keys },
+        fn(s, d) {
+            case decl_type_name(d) {
+                None -> s
+                Some((is_pub, name, is_alias)) -> {
+                    let spelled = "#{imp.alias}.#{name}"
+                    if !is_pub {
+                        let owners = if s.private_owners.has_key(name) {
+                            s.private_owners
+                        } else {
+                            s.private_owners.insert(name, imp.alias)
+                        }
+                        { ..s, private: s.private.insert(spelled, true), private_owners: owners }
+                    } else if is_alias {
+                        { ..s, imported_aliases: s.imported_aliases.insert(spelled, true) }
+                    } else {
+                        let exporters = if s.exporters.has_key(name) {
+                            s.exporters
+                        } else {
+                            s.exporters.insert(name, imp.alias)
+                        }
+                        {
+                            ..s,
+                            public: s.public.insert(spelled, qualify(imp.key, name)),
+                            exporters: exporters
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+pub fn alias_table(mods) {
+    mods.fold(dict.new(), fn(acc, km: (String, ast.Module)) {
+        let (key, m) = km
+        let own = aliases.collect_aliases(m.decls)
+        let locals = m.decls.fold(dict.new(), fn(d, decl) {
+            case decl_type_name(decl) {
+                Some((_, n, _)) -> d.insert(n, true)
+                None -> d
+            }
+        })
+        let keys = m.decls.fold(dict.new(), fn(d, decl) {
+            case decl {
+                ast.Import(path, alias, _) -> {
+                    let k = option_or(path.split("/").last(), path)
+                    d.insert(if alias == "" { k } else { alias }, k)
+                }
+                _ -> d
+            }
+        })
+        own.fold(acc, fn(t, a: (String, [String], ast.Type_Ann)) {
+            t.insert(qualify(key, a.0), (a.1, canonical_ann(a.2, key, locals, keys)))
+        })
+    })
+}
+
+fn imported_alias(sc, n) {
+    case n.index_of(".") {
+        Some(dot) -> case sc.import_keys.get(n.substring(0, dot)) {
+            Some(k) -> {
+                let c = qualify(k, n.substring(dot + 1, n.length()))
+                if sc.table.has_key(c) { Some(c) } else { None }
+            }
+            None -> None
+        }
+        None -> None
+    }
+}
+
+fn expand_canonical(table, ta, seen) {
+    let sub = fn(a) { expand_canonical(table, a, seen) }
+    case ta {
+        ast.Named(n, args, sp) -> case table.get(n) {
+            Some((gens, target)) if !seen.contains(n) -> expand_canonical(
+                table,
+                aliases.instantiate(target, gens, args.map(sub)),
+                [n, ..seen]
+            )
+            _ -> ast.Named(n, args.map(sub), sp)
+        }
+        ast.Unit(sp) -> ast.Unit(sp)
+        ast.FnType(ps, ret, sp) -> ast.FnType(ps.map(sub), sub(ret), sp)
+        ast.ListType(e, sp) -> ast.ListType(sub(e), sp)
+        ast.TupleType(es, sp) -> ast.TupleType(es.map(sub), sp)
+        ast.RecordType(fs, r, sp) -> ast.RecordType(ast.map_field_anns(fs, sub), r, sp)
+    }
+}
+
+fn canonical_ann(ta, key, locals, keys) {
+    let sub = fn(a) { canonical_ann(a, key, locals, keys) }
+    case ta {
+        ast.Named(n, args, sp) -> {
+            let name = case n.index_of(".") {
+                Some(dot) -> qualify(
+                    option_or(keys.get(n.substring(0, dot)), n.substring(0, dot)),
+                    n.substring(dot + 1, n.length())
+                )
+                None -> if locals.has_key(n) { qualify(key, n) } else { n }
+            }
+            ast.Named(name, args.map(sub), sp)
+        }
+        ast.Unit(sp) -> ast.Unit(sp)
+        ast.FnType(ps, ret, sp) -> ast.FnType(ps.map(sub), sub(ret), sp)
+        ast.ListType(e, sp) -> ast.ListType(sub(e), sp)
+        ast.TupleType(es, sp) -> ast.TupleType(es.map(sub), sp)
+        ast.RecordType(fs, r, sp) -> ast.RecordType(ast.map_field_anns(fs, sub), r, sp)
+    }
+}
+
+fn is_builtin(n) {
+    n == "Int" or
+        n == "CInt" or
+        n == "Float" or
+        n == "String" or
+        n == "Bool" or
+        n == "Unit" or
+        n == "Bytes" or
+        n == "Ptr" or
+        n == "Foreign" or
+        n == "Option" or
+        n == "Result"
+}
+
+fn is_type_var(n) {
+    case n.char_at(0) {
+        None -> false
+        Some(c) -> c == "_" or (c >= "a" and c <= "z")
+    }
+}
+
+fn is_passthrough(n) {
+    n == "_" or n.starts_with("@arity:")
+}
+
+fn resolve_name(sc, n) {
+    if is_passthrough(n) {
+        n
+    } else {
+        case sc.public.get(n) {
+            Some(canonical) -> canonical
+            None -> if n.contains(".") {
+                if sc.private.has_key(n) { private_canonical(sc, n) } else { "_" }
+            } else if is_type_var(n) or is_builtin(n) {
+                n
+            } else if sc.locals.has_key(n) {
+                qualify(sc.key, n)
+            } else {
+                case sc.exporters.get(n) {
+                    Some(alias) -> option_or(sc.public.get("#{alias}.#{n}"), n)
+                    None -> case sc.private_owners.get(n) {
+                        Some(alias) -> private_canonical(sc, "#{alias}.#{n}")
+                        None -> n
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn private_canonical(sc, n) {
+    let dot = option_or_int(n.index_of("."), 0)
+    let alias = n.substring(0, dot)
+    let name = n.substring(dot + 1, n.length())
+    qualify(option_or(sc.import_keys.get(alias), alias), name)
+}
+
+fn option_or(o, default) {
+    case o {
+        Some(v) -> v
+        None -> default
+    }
+}
+
+fn name_errs(sc, n, sp) {
+    if is_passthrough(n) or sc.public.has_key(n) {
+        []
+    } else if n.contains(".") {
+        let dot = option_or_int(n.index_of("."), 0)
+        let q = n.substring(0, dot)
+        let t = n.substring(dot + 1, n.length())
+        if sc.private.has_key(n) {
+            [{ span: sp, msg: "type '#{t}' is private to module '#{q}'" }]
+        } else if sc.imported_aliases.has_key(n) {
+            []
+        } else if sc.modules.has_key(q) {
+            [{ span: sp, msg: "module '#{q}' has no type '#{t}'" }]
+        } else {
+            [{ span: sp, msg: "unknown module '#{q}' in type '#{n}'; import it first" }]
+        }
+    } else if is_type_var(n) or is_builtin(n) or sc.locals.has_key(n) {
+        []
+    } else {
+        case sc.exporters.get(n) {
+            Some(alias) -> [
+                { span: sp, msg: "type '#{n}' is defined in module '#{alias}'; write '#{alias}.#{n}'" }
+            ]
+            None -> case sc.private_owners.get(n) {
+                Some(alias) -> [{ span: sp, msg: "type '#{n}' is private to module '#{alias}'" }]
+                None -> []
+            }
+        }
+    }
+}
+
+fn option_or_int(o, default) {
+    case o {
+        Some(v) -> v
+        None -> default
+    }
+}
+
+fn ann_errs(sc, ta) {
+    case ta {
+        ast.Named(n, args, sp) -> name_errs(sc, n, sp)
+            .append(args.flat_map(fn(a) { ann_errs(sc, a) }))
+        ast.Unit(_) -> []
+        ast.FnType(ps, ret, _) -> ps.flat_map(fn(a) { ann_errs(sc, a) }).append(ann_errs(sc, ret))
+        ast.ListType(e, _) -> ann_errs(sc, e)
+        ast.TupleType(es, _) -> es.flat_map(fn(a) { ann_errs(sc, a) })
+        ast.RecordType(fs, _, sp) -> {
+            let names = fs.map(fn(f: ast.Param) { f.name })
+            let dups = list.range(0, names.length())
+                .filter(fn(i) { names.take(i).contains(option_or(names.get(i), "")) })
+            dups.map(fn(i) {
+                {
+                    span: sp,
+                    msg: "field '#{option_or(names.get(i), "")}' appears twice in a record type"
+                }
+            })
+                .append(ast.field_anns(fs).flat_map(fn(a) { ann_errs(sc, a) }))
+        }
+    }
+}
+
+fn map_ann(ta, sc) {
+    case ta {
+        ast.Named(n, args, sp) -> {
+            let mapped = args.map(fn(a) { map_ann(a, sc) })
+            case imported_alias(sc, n) {
+                Some(c) -> expand_canonical(sc.table, ast.Named(c, mapped, sp), [])
+                None -> ast.Named(resolve_name(sc, n), mapped, sp)
+            }
+        }
+        ast.Unit(sp) -> ast.Unit(sp)
+        ast.FnType(ps, ret, sp) -> ast.FnType(
+            ps.map(fn(a) { map_ann(a, sc) }),
+            map_ann(ret, sc),
+            sp
+        )
+        ast.ListType(e, sp) -> ast.ListType(map_ann(e, sc), sp)
+        ast.TupleType(es, sp) -> ast.TupleType(es.map(fn(a) { map_ann(a, sc) }), sp)
+        ast.RecordType(fs, r, sp) -> ast.RecordType(
+            ast.map_field_anns(fs, fn(a) { map_ann(a, sc) }),
+            r,
+            sp
+        )
+    }
+}
+
+fn body_ann(ta, sc) {
+    if sc.aliases.is_empty() {
+        map_ann(ta, sc)
+    } else {
+        map_ann(aliases.expand_ann(ta, sc.aliases, []), sc)
+    }
+}
+
+fn map_params(ps, sc) {
+    list.map(ps, fn(p) { { name: p.name, ann: map_ann(p.ann, sc) } })
+}
+
+fn map_decl(d, sc) {
+    case d {
+        ast.Fn(p, n, params, ret, ws, body, s) -> ast.Fn(
+            p,
+            n,
+            map_params(params, sc),
+            map_ann(ret, sc),
+            ws,
+            map_exprs(body, sc),
+            s
+        )
+        ast.Type(p, o, n, gens, vnames, vfields, s) -> ast.Type(
+            p,
+            o,
+            qualify(sc.key, n),
+            gens,
+            vnames,
+            vfields.map(fn(fs) { map_params(fs, sc) }),
+            s
+        )
+        ast.Extern_Fn(p, n, params, ret, bind, lib, va, s) -> ast.Extern_Fn(
+            p,
+            n,
+            map_params(params, sc),
+            map_ann(ret, sc),
+            bind,
+            lib,
+            va,
+            s
+        )
+        ast.Const(p, n, ann, v, s) -> ast.Const(p, n, map_ann(ann, sc), map_expr(v, sc), s)
+        ast.Type_Alias(p, n, gens, target, s) -> ast.Type_Alias(
+            p,
+            qualify(sc.key, n),
+            gens,
+            body_ann(target, sc),
+            s
+        )
+        ast.Import(_, _, _) -> d
+        ast.ErrorDecl(_) -> d
+    }
+}
+
+fn map_exprs(es, sc) {
+    es.map(fn(e) { map_expr(e, sc) })
+}
+
+fn map_expr(e, sc) {
+    case e {
+        ast.Let(n, ann, v, s) -> ast.Let(n, body_ann(ann, sc), map_expr(v, sc), s)
+        ast.Lambda(ps, ret, body, s) -> ast.Lambda(
+            ps.map(fn(p) { { name: p.name, ann: body_ann(p.ann, sc) } }),
+            body_ann(ret, sc),
+            map_exprs(body, sc),
+            s
+        )
+        ast.Field(o, n, s) -> ast.Field(map_expr(o, sc), n, s)
+        ast.Call(c, args, s) -> ast.Call(map_expr(c, sc), map_exprs(args, sc), s)
+        ast.Bin(op, l, r, s) -> ast.Bin(op, map_expr(l, sc), map_expr(r, sc), s)
+        ast.Unary(op, x, s) -> ast.Unary(op, map_expr(x, sc), s)
+        ast.List(es, s) -> ast.List(map_exprs(es, sc), s)
+        ast.ListCons(hs, t, s) -> ast.ListCons(map_exprs(hs, sc), map_expr(t, sc), s)
+        ast.Tuple(es, s) -> ast.Tuple(map_exprs(es, sc), s)
+        ast.Case(subj, pats, guards, bodies, s) -> ast.Case(
+            map_expr(subj, sc),
+            pats,
+            map_exprs(guards, sc),
+            map_exprs(bodies, sc),
+            s
+        )
+        ast.Block(body, s) -> ast.Block(map_exprs(body, sc), s)
+        ast.Panic(msg, s) -> ast.Panic(map_exprs(msg, sc), s)
+        ast.Record_Update(c, src, names, vals, s) -> ast.Record_Update(
+            c,
+            map_expr(src, sc),
+            names,
+            map_exprs(vals, sc),
+            s
+        )
+        ast.Record_Construct(c, names, vals, s) -> ast.Record_Construct(
+            c,
+            names,
+            map_exprs(vals, sc),
+            s
+        )
+        ast.Try(x, s) -> ast.Try(map_expr(x, sc), s)
+        _ -> e
+    }
+}
+
+fn module_anns(m) {
+    m.decls.flat_map(decl_anns)
+}
+
+fn params_anns(ps) {
+    list.map(ps, fn(p) { p.ann })
+}
+
+fn decl_anns(d) {
+    case d {
+        ast.Fn(_, _, params, ret, _, body, _) -> params_anns(params)
+            .append([ret])
+            .append(exprs_anns(body))
+        ast.Type(_, _, _, _, _, vfields, _) -> vfields.flat_map(params_anns)
+        ast.Extern_Fn(_, _, params, ret, _, _, _, _) -> params_anns(params).append([ret])
+        ast.Const(_, _, ann, v, _) -> [ann, ..expr_anns(v)]
+        ast.Type_Alias(_, _, _, target, _) -> [target]
+        ast.Import(_, _, _) -> []
+        ast.ErrorDecl(_) -> []
+    }
+}
+
+fn exprs_anns(es) {
+    es.flat_map(expr_anns)
+}
+
+fn expr_anns(e) {
+    case e {
+        ast.Let(_, ann, v, _) -> [ann, ..expr_anns(v)]
+        ast.Lambda(ps, ret, body, _) -> params_anns(ps).append([ret]).append(exprs_anns(body))
+        ast.Field(o, _, _) -> expr_anns(o)
+        ast.Call(c, args, _) -> expr_anns(c).append(exprs_anns(args))
+        ast.Bin(_, l, r, _) -> expr_anns(l).append(expr_anns(r))
+        ast.Unary(_, x, _) -> expr_anns(x)
+        ast.List(es, _) -> exprs_anns(es)
+        ast.ListCons(hs, t, _) -> exprs_anns(hs).append(expr_anns(t))
+        ast.Tuple(es, _) -> exprs_anns(es)
+        ast.Case(subj, _, guards, bodies, _) -> expr_anns(subj)
+            .append(exprs_anns(guards).append(exprs_anns(bodies)))
+        ast.Block(body, _) -> exprs_anns(body)
+        ast.Panic(msg, _) -> exprs_anns(msg)
+        ast.Record_Update(_, src, _, vals, _) -> expr_anns(src).append(exprs_anns(vals))
+        ast.Record_Construct(_, _, vals, _) -> exprs_anns(vals)
+        ast.Try(x, _) -> expr_anns(x)
+        _ -> []
+    }
+}

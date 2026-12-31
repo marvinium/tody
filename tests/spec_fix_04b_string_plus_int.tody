@@ -1,0 +1,5 @@
+// ERROR: cannot add `String` and `Int`. Use interpolation `"count: #{n}"` or `string.show(n)`.
+pub fn f(n: Int) -> String {
+    let s = "count: " + n
+    s
+}

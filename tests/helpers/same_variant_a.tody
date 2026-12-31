@@ -1,0 +1,1 @@
+pub type Num { Wrap(n: Int), Zero }

@@ -1,0 +1,31 @@
+import std/list
+
+pub opaque type Buf(a) { Buf(rev: [a]) }
+
+fn rev(b) {
+    case b { Buf(r) -> r }
+}
+
+pub fn new() {
+    Buf([])
+}
+
+pub fn push(b, x) {
+    Buf([x, ..rev(b)])
+}
+
+pub fn push_all(b, xs) {
+    Buf(xs.fold(rev(b), fn(acc, x) { [x, ..acc] }))
+}
+
+pub fn from_list(xs) {
+    Buf(xs.reverse())
+}
+
+pub fn is_empty(b) {
+    rev(b).is_empty()
+}
+
+pub fn to_list(b) {
+    rev(b).reverse()
+}

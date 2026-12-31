@@ -1,0 +1,9 @@
+// ERROR: error[non_exhaustive_case]: `case` on `Color` does not cover `Blue`. Add an arm for it.
+type Color { Red, Green, Blue }
+
+pub fn f(color: Color) -> Int {
+    case color {
+        Red -> 0
+        Green -> 1
+    }
+}

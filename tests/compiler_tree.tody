@@ -1,0 +1,84 @@
+import std/list
+import std/string
+import std/assert
+import lexer
+import tree
+
+fn shape(src) {
+    show_items(tree.read(lexer.lex(src), src))
+}
+
+fn show_items(ts) {
+    string.join(ts.map(show_tree), " ")
+}
+
+fn show_tree(t) {
+    case t {
+        tree.Leaf(tok) -> if tok.kind == lexer.TK_Newline { ";" } else { tok.text }
+        tree.Delim(open, items, close, closed) -> {
+            let o = open.text
+            let c = if !closed {
+                "!"
+            } else if close.kind == lexer.TK_Interp_End {
+                "\""
+            } else if close.kind == lexer.TK_Interp_Hole_End {
+                "}"
+            } else {
+                close.text
+            }
+            "#{o}#{show_items(items)}#{c}"
+        }
+        tree.Parsed(_, _) -> "<parsed>"
+    }
+}
+
+test "a line break ends a group" {
+    assert.eq(shape("let x = 1\nlet y = 2"), "let x = 1 ; let y = 2")
+}
+
+test "a line ending in an operator continues" {
+    assert.eq(shape("let x = a +\n    b"), "let x = a + b")
+    assert.eq(shape("let x =\n    1"), "let x = 1")
+    assert.eq(shape("case x { A ->\n    1 }"), "case x {A -> 1}")
+}
+
+test "a line starting with an operator continues, except `-` and `!`" {
+    assert.eq(shape("xs\n    and f\n    + g"), "xs and f + g")
+    assert.eq(shape("a\n-1"), "a ; - 1")
+    assert.eq(shape("a\n!b"), "a ; ! b")
+}
+
+test "`.` on the next line continues; `else` on the next line does not" {
+    assert.eq(shape("if c { 1 }\nelse { 2 }"), "if c {1} ; else {2}")
+    assert.eq(shape("p\n    .x"), "p . x")
+}
+
+test "a parenthesis on the next line starts a new group" {
+    assert.eq(shape("f\n(x)"), "f ; (x)")
+}
+
+test "line breaks inside ( ) and [ ] do not end groups" {
+    assert.eq(shape("f(a,\n  b)\n[1,\n 2]"), "f (a , b) ; [1 , 2]")
+}
+
+test "braces hold groups" {
+    assert.eq(shape("fn f() {\n    let a = 1\n    a\n}"), "fn f () {let a = 1 ; a}")
+}
+
+test "interpolated strings and their holes are delimited items" {
+    assert.eq(shape("\"a\#{x + 1}b\""), "\"a \#{x + 1} b\"")
+}
+
+test "a closer matching an outer delimiter ends the inner one unclosed" {
+    assert.eq(shape("{ f( }"), "{f (!}")
+}
+
+test "a closer matching nothing stays a leaf" {
+    assert.eq(shape("{ f(1)) }"), "{f (1) )}")
+}
+
+test "`and` and `or` continue a line from either end like other binary operators" {
+    assert.eq(shape("a\n    and b"), "a and b")
+    assert.eq(shape("a or\n    b"), "a or b")
+    assert.eq(shape("a\nnot_an_op b"), "a ; not_an_op b")
+}

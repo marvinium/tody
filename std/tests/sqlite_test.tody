@@ -1,0 +1,147 @@
+import std/assert
+import std/bytes
+import std/list
+import std/option
+import std/process
+import std/result
+import std/sql
+import std/sqlite
+import std/string
+
+type User = { id: Int, name: String, score: Float, nick: Option(String) }
+
+fn decode_user(r: sql.Row) -> Result(User, String) {
+    let id = r.decode_int("id")?
+    let name = r.decode_string("name")?
+    let score = r.decode_float("score")?
+    let nick = r.decode_option("nick", sql.decode_string)?
+    Ok({ id: id, name: name, score: score, nick: nick })
+}
+
+fn setup(db) {
+    let _ = db.exec(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL, nick TEXT)",
+        []
+    )
+        .unwrap()
+    ()
+}
+
+test "exec binds parameters and query decodes rows by column name" {
+    let users = sqlite.with_db(":memory:", fn(db) {
+        setup(db)
+        let n = db.exec(
+            "INSERT INTO users (name, score, nick) VALUES (?, ?, ?), (?, ?, ?)",
+            [sql.Text("ann"), sql.Float(9.5), sql.Null, sql.Text("bob"), sql.Int(7), sql.Text("b")]
+        )
+            .unwrap()
+        assert.eq(n, 2)
+        let id = db.query("INSERT INTO users (name) VALUES (?) RETURNING id", [sql.Text("cy")])
+            .unwrap()
+        assert.eq(id.map(fn(r) { r.decode_int("id").unwrap() }), [3])
+        let _ = db.exec("DELETE FROM users WHERE id = 3", []).unwrap()
+        db.query("SELECT * FROM users ORDER BY id", [])
+            .unwrap()
+            .map(fn(r) { decode_user(r).unwrap() })
+    })
+    assert.eq(
+        users,
+        Ok(
+            [
+                { id: 1, name: "ann", score: 9.5, nick: None },
+                { id: 2, name: "bob", score: 7.0, nick: Some("b") }
+            ]
+        )
+    )
+}
+
+test "text with NUL and unicode and every byte of a blob round trip" {
+    let data = bytes.from_list(list.range(0, 256))
+    let back = sqlite.with_db(":memory:", fn(db) {
+        let _ = db.exec("CREATE TABLE t (s TEXT, b BLOB, e BLOB)", []).unwrap()
+        let _ = db.exec(
+            "INSERT INTO t VALUES (?, ?, ?)",
+            [sql.Text("a\u{0}b é ✓"), sql.Blob(data), sql.Blob(bytes.new(0))]
+        )
+            .unwrap()
+        let r = db.query("SELECT s, b, e, length(e) AS n FROM t", []).unwrap().first().unwrap()
+        (r.decode_string("s"), r.decode_bytes("b"), r.decode_bytes("e"), r.decode_int("n"))
+    })
+    assert.eq(back, Ok((Ok("a\u{0}b é ✓"), Ok(data), Ok(bytes.new(0)), Ok(0))))
+}
+
+test "decode errors name the column and the types" {
+    let row = sql.row(["id", "name", "flag"], [sql.Int(1), sql.Null, sql.Int(1)])
+    assert.eq(row.decode_string("id"), Err("id: expected Text, got Int"))
+    assert.eq(row.decode_int("missing"), Err("no column missing"))
+    assert.eq(row.decode_string("name"), Err("name: expected Text, got NULL"))
+    assert.eq(row.decode_option("name", sql.decode_string), Ok(None))
+    assert.eq(row.decode_bool("flag"), Ok(true))
+    assert.eq(row.columns(), ["id", "name", "flag"])
+}
+
+test "sql errors and out of range integers are Err" {
+    let r = sqlite.with_db(":memory:", fn(db) {
+        (
+            db.exec("SELEC 1", []),
+            db.query("SELECT ?", [sql.Int(100000000000000000000)]).map(fn(rows) { rows.length() })
+        )
+    })
+    case r {
+        Ok((Err(syntax), Err(range))) -> {
+            assert.ok(syntax.contains("syntax error"), syntax)
+            assert.eq(range, "parameter 1: integer outside 64 bits")
+        }
+        _ -> assert.fail("unexpected #{r}")
+    }
+}
+
+test "transaction commits on Ok and rolls back on Err" {
+    let counts = sqlite.with_db(":memory:", fn(db) {
+        setup(db)
+        let ok = db.transaction(fn(tx) { tx.exec("INSERT INTO users (name) VALUES ('kept')", []) })
+        let failed = db.transaction(fn(tx) {
+            let _ = tx.exec("INSERT INTO users (name) VALUES ('dropped')", [])?
+            Err("changed my mind")
+        })
+        let nested = db.transaction(fn(tx) { tx.transaction(fn(_) { Ok(1) }) })
+        let names = db.query("SELECT name FROM users", [])
+            .unwrap()
+            .map(fn(r) { r.decode_string("name").unwrap() })
+        (ok, failed, nested, names)
+    })
+    assert.eq(counts, Ok((Ok(1), Err("changed my mind"), Err("nested transaction"), ["kept"])))
+}
+
+test "a file database persists across connections and bad paths are Err" {
+    let path = "/tmp/tody-sqlite-#{process.pid()}.db"
+    let _ = sqlite.with_db(path, fn(db) {
+        setup(db)
+        db.exec("INSERT INTO users (name) VALUES ('disk')", [])
+    })
+    let names = sqlite.with_db(path, fn(db) {
+        db.query("SELECT name FROM users", []).map(fn(rows) { rows.length() })
+    })
+    assert.eq(names, Ok(Ok(1)))
+    let _ = process.exec(["rm", "-f", path])
+    assert.ok(sqlite.with_db("/nonexistent-dir/x.db", fn(_) { () }).is_err(), "bad path")
+}
+
+test "exec_script runs every statement and stops at the first failure" {
+    let r = sqlite.with_db(":memory:", fn(db) {
+        assert.eq(
+            db.exec_script(
+                "CREATE TABLE a (n INTEGER); INSERT INTO a VALUES (1); INSERT INTO a VALUES (2);"
+            ),
+            Ok(())
+        )
+        let failed = db.exec_script(
+            "INSERT INTO a VALUES (3); INSERT INTO nowhere VALUES (4); INSERT INTO a VALUES (5)"
+        )
+        assert.ok(failed.is_err(), "error")
+        db.query("SELECT n FROM a ORDER BY n", [])
+            .unwrap()
+            .map(fn(row) { row.decode_int("n").unwrap() })
+    })
+    assert.eq(r, Ok([1, 2, 3]))
+}

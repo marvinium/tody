@@ -1,0 +1,10 @@
+// WARN: 'x' shadows an outer binding with the same name
+// OUTPUT: 2
+
+import std/io
+
+pub fn main() {
+    let x = 1
+    let x = x + 1
+    io.println(x)
+}

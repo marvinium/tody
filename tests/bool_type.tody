@@ -1,0 +1,46 @@
+// OUTPUT: 0
+// OUTPUT: 1
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 0
+// OUTPUT: 1
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 999
+// OUTPUT: 1
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 1
+
+import std/io
+
+fn to_int(b: Bool) -> Int {
+    if b { 1 } else { 0 }
+}
+
+fn from_int(n: Int) -> Bool {
+    n != 0
+}
+
+pub fn main() {
+    let t = true
+    let f = false
+
+    io.println(to_int(!t))  // OUTPUT: 0
+    io.println(to_int(!f))  // OUTPUT: 1
+
+    io.println(to_int(t and t))  // OUTPUT: 1
+    io.println(to_int(t and f))  // OUTPUT: 0
+    io.println(to_int(f and f))  // OUTPUT: 0
+
+    io.println(to_int(t or t))  // OUTPUT: 1
+    io.println(to_int(t or f))  // OUTPUT: 1
+    io.println(to_int(f or f))  // OUTPUT: 0
+
+    io.println(999)  // OUTPUT: 999
+    io.println(to_int(from_int(1)))  // OUTPUT: 1
+
+    io.println(to_int(t == t))  // OUTPUT: 1
+    io.println(to_int(t == f))  // OUTPUT: 0
+    io.println(to_int(f == f))  // OUTPUT: 1
+}

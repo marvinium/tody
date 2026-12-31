@@ -1,0 +1,56 @@
+import std/assert
+import std/json
+
+test "scalars decode to their types and name the mismatch" {
+    assert.eq(json.Int(3).decode_int(), Ok(3))
+    assert.eq(json.String("3").decode_int(), Err("expected Int, got String"))
+    assert.eq(json.Float(1.5).decode_float(), Ok(1.5))
+    assert.eq(json.Int(2).decode_float(), Ok(2.0))
+    assert.eq(json.String("a").decode_string(), Ok("a"))
+    assert.eq(json.Null.decode_bool(), Err("expected Bool, got null"))
+}
+
+test "lists decode item by item and point at a bad one" {
+    let xs = json.Array([json.Int(1), json.Int(2)])
+    assert.eq(xs.decode_list(json.decode_int), Ok([1, 2]))
+    let bad = json.Array([json.Int(1), json.Bool(true)])
+    assert.eq(bad.decode_list(json.decode_int), Err("[1]: expected Int, got Bool"))
+}
+
+test "null and a missing member are None for an option" {
+    let obj = json.Object([("a", json.Int(1)), ("b", json.Null)])
+    assert.eq(obj.decode_field("a", fn(v) { v.decode_option(json.decode_int) }), Ok(Some(1)))
+    assert.eq(obj.decode_field("b", fn(v) { v.decode_option(json.decode_int) }), Ok(None))
+    assert.eq(obj.decode_field("c", fn(v) { v.decode_option(json.decode_int) }), Ok(None))
+}
+
+test "a field error names the field" {
+    let obj = json.Object([("x", json.String("1"))])
+    assert.eq(obj.decode_field("x", json.decode_int), Err("x: expected Int, got String"))
+    assert.eq(obj.decode_field("y", json.decode_int), Err("y: missing"))
+    assert.eq(json.Int(1).decode_field("x", json.decode_int), Err("expected an object, got Int"))
+}
+
+test "a variant is its name, or an object with one member" {
+    assert.eq(json.String("Red").decode_variant(), Ok(("Red", json.Null)))
+    let circle = json.Object([("Circle", json.Object([("r", json.Float(1.0))]))])
+    assert.eq(circle.decode_variant(), Ok(("Circle", json.Object([("r", json.Float(1.0))]))))
+    assert.ok(json.Int(1).decode_variant() != Ok(("", json.Null)), "not a variant")
+}
+
+test "an object leaves out the members that are absent" {
+    let o = json.object(
+        [
+            json.member("a", json.Int(1)),
+            json.optional("b", None, json.Int),
+            json.optional("c", Some(2), json.Int)
+        ]
+    )
+    assert.eq(o.encode(), "{\"a\":1,\"c\":2}")
+}
+
+test "lists and options encode" {
+    assert.eq(json.encode_list([1, 2], json.Int).encode(), "[1,2]")
+    assert.eq(json.encode_option(Some("a"), json.String).encode(), "\"a\"")
+    assert.eq(json.encode_option(None, json.String).encode(), "null")
+}

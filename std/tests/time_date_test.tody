@@ -1,0 +1,53 @@
+import std/assert
+import std/time
+
+test "cpu_ms is non-negative and never decreases" {
+    let a = time.cpu_ms()
+    let b = time.cpu_ms()
+    assert.ok(a >= 0 and b >= a, "monotone")
+}
+
+test "to_date breaks the epoch down with the given offset" {
+    let d = time.to_date(0, 0)
+    assert.eq(
+        d,
+        { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, weekday: 4, yearday: 0 }
+    )
+    let e = time.to_date(86400, 3600)
+    assert.eq(
+        (e.year, e.month, e.day, e.hour, e.minute, e.second, e.weekday, e.yearday),
+        (1970, 1, 2, 1, 0, 0, 5, 1)
+    )
+    let leap = time.to_date(951782400, 0)
+    assert.eq((leap.year, leap.month, leap.day, leap.yearday), (2000, 2, 29, 59))
+    let before = time.to_date(-1, 0)
+    assert.eq(
+        (before.year, before.month, before.day, before.hour, before.minute, before.second),
+        (1969, 12, 31, 23, 59, 59)
+    )
+}
+
+test "from_date inverts to_date in any zone" {
+    assert.eq(time.from_date(time.to_date(0, 0), 0), 0)
+    assert.eq(time.from_date(time.to_date(1700000000, 28800), 28800), 1700000000)
+    assert.eq(time.from_date(time.to_date(1700000000, -18000), -18000), 1700000000)
+    let d = {
+        year: 2024,
+        month: 2,
+        day: 29,
+        hour: 12,
+        minute: 30,
+        second: 15,
+        weekday: 0,
+        yearday: 0
+    }
+    assert.eq(time.from_date(d, 0), 1709209815)
+    assert.eq(time.from_date({ ..d, hour: 13 }, 3600), 1709209815)
+}
+
+test "local_offset is a whole number of seconds within a day and matches to_date of now" {
+    let off = time.local_offset()
+    assert.ok(off > -86400 and off < 86400, "within a day")
+    let now = time.now_s()
+    assert.eq(time.from_date(time.to_date(now, off), off), now)
+}

@@ -1,0 +1,17 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: [2, 4, 6]
+// OUTPUT: 1000000
+
+import std/io
+import std/list
+
+pub fn main() {
+    let ys = [1, 2, 3].map(fn(x) {
+        io.println(x)
+        x * 2
+    })
+    io.println(ys)
+    io.println(list.range(0, 1000000).map(fn(x) { x + 1 }).length())
+}

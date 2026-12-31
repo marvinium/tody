@@ -1,0 +1,97 @@
+// OUTPUT: initialize: ok
+// OUTPUT: hover: fn twice(n: Int) -> Int
+// OUTPUT: unknown request: -32601
+// OUTPUT: shutdown: ok
+// OUTPUT: exit code Ok(0)
+
+import std/file
+import std/io
+import std/json
+import std/list
+import std/option
+import std/process
+import std/string
+import driver
+import lsp
+
+fn frame(body) {
+    let cr = string.from_codepoint(13)
+    "Content-Length: #{string.length(body)}#{cr}\n#{cr}\n#{body}"
+}
+
+fn request(id, method, params) {
+    frame("{\"jsonrpc\":\"2.0\",\"id\":#{id},\"method\":\"#{method}\",\"params\":#{params}}")
+}
+
+fn bodies(out) {
+    out.split("Content-Length: ")
+        .flat_map(fn(chunk) {
+            case chunk.index_of("{") {
+                Some(i) -> case json.decode(chunk.substring(i, chunk.length())) {
+                    Ok(j) -> [j]
+                    Err(_) -> []
+                }
+                None -> []
+            }
+        })
+}
+
+fn by_id(msgs, id) {
+    msgs.find(fn(m) { m.get_int("id") == Some(id) })
+}
+
+pub fn main() {
+    if process.args() == ["child"] {
+        process.exit(lsp.run(driver.new_cfg(driver.find_home())))
+    } else {
+        let uri = "file:///tmp/lsp_session_probe.tody"
+        let text = "fn twice(n) { n * 2 }"
+        let open = "{\"textDocument\":{\"uri\":\"#{uri}\",\"text\":\"#{text}\"}}"
+        let session = string.join(
+            [
+                request(1, "initialize", "{}"),
+                frame(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":#{open}}"
+                ),
+                request(
+                    2,
+                    "textDocument/hover",
+                    "{\"textDocument\":{\"uri\":\"#{uri}\"},\"position\":{\"line\":0,\"character\":4}}"
+                ),
+                request(3, "workspace/symbol", "{}"),
+                request(4, "shutdown", "null"),
+                frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+            ],
+            ""
+        )
+        let dir = "/tmp/tody_lsp_session_#{process.pid()}"
+        let _ = process.run("mkdir -p #{dir}")
+        let _ = file.write("#{dir}/in", session)
+        let code = process.run("\"$TODY_ARGV0\" child < #{dir}/in > #{dir}/out")
+        let msgs = bodies(result_text(file.read("#{dir}/out")))
+        let _ = process.run("rm -rf #{dir}")
+        let ok = fn(id) {
+            if by_id(msgs, id).flat_map(fn(m) { m.get("result") }).is_some() {
+                "ok"
+            } else {
+                "missing"
+            }
+        }
+        io.println("initialize: #{ok(1)}")
+        io.println(
+            "hover: #{by_id(msgs, 2).flat_map(fn(m) { m.path_str("result.contents.value") }).unwrap_or("none").replace("```tody\n", "").replace("\n```", "")}"
+        )
+        io.println(
+            "unknown request: #{by_id(msgs, 3).flat_map(fn(m) { m.path_int("error.code") }).unwrap_or(0)}"
+        )
+        io.println("shutdown: #{if by_id(msgs, 4).is_some() { "ok" } else { "missing" }}")
+        io.println("exit code #{code}")
+    }
+}
+
+fn result_text(r) {
+    case r {
+        Ok(t) -> t
+        Err(e) -> e
+    }
+}

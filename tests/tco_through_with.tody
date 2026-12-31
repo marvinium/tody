@@ -1,0 +1,25 @@
+// OUTPUT: 500500
+// OUTPUT: ok
+
+import std/io
+
+fn safe_inc(n) {
+    Ok(n)
+}
+
+fn rec_through_with(n, acc) {
+    if n == 0 {
+        Ok(acc)
+    } else {
+        let x = safe_inc(n)?
+        rec_through_with(n - 1, acc + x)
+    }
+}
+
+pub fn main() {
+    case rec_through_with(1000, 0) {
+        Ok(v) -> io.println(v)
+        Err(_) -> io.println(0 - 1)
+    }
+    io.println("ok")
+}

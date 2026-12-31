@@ -1,0 +1,10 @@
+// OUTPUT: 42
+import std/io
+
+fn get_value() {
+    42
+}
+
+pub fn main() {
+    io.println(get_value())
+}

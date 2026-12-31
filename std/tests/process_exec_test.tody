@@ -1,0 +1,41 @@
+import std/assert
+import std/list
+import std/option
+import std/result
+import std/process
+import std/string
+
+test "exec passes arguments verbatim without shell interpretation" {
+    let (code, out, _) = process.exec_capture(
+        ["printf", "%s|", "a b", "$HOME", "it's", "*", "`x`"],
+        ""
+    )
+        .unwrap()
+    assert.eq((code, out), (0, "a b|$HOME|it's|*|`x`|"))
+}
+
+test "exec returns the exit code and 127 for a missing program" {
+    assert.eq(process.exec(["sh", "-c", "exit 3"]), Ok(3))
+    assert.eq(process.exec_capture(["tody-no-such-program-xyz"], "").map(fn(r) { r.0 }), Ok(127))
+    assert.eq(process.exec([]), Err("empty argv"))
+}
+
+test "exec_capture feeds stdin and separates stdout from stderr" {
+    let (code, out, err) = process.exec_capture(
+        ["sh", "-c", "tr a-z A-Z; echo oops >&2"],
+        "hello\nworld"
+    )
+        .unwrap()
+    assert.eq((code, out, err), (0, "HELLO\nWORLD", "oops\n"))
+    let big = "x".repeat(200000)
+    assert.eq(process.exec_capture(["wc", "-c"], big).map(fn(r) { r.1.trim() }), Ok("200000"))
+}
+
+test "a child that ignores its input does not kill the parent" {
+    assert.eq(process.exec_capture(["true"], "y".repeat(500000)).map(fn(r) { r.0 }), Ok(0))
+}
+
+test "run_capture drains a large stderr while stdout is open" {
+    let r = process.run_capture("head -c 300000 /dev/zero | tr '\\0' e >&2; echo done").unwrap()
+    assert.eq((r.0, r.1, r.2.length()), (0, "done\n", 300000))
+}

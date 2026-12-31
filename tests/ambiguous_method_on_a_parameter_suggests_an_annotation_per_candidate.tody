@@ -1,0 +1,25 @@
+// ERROR: cannot tell which `map` to call: `option.map`, `list.map` could all take `items`; annotate `items: Option(_)` for `option.map` or `items: [_]` for `list.map`, or write `option.map(items, ...)`
+// ERROR: cannot tell which `get` to call: `dict.get`, `list.get` could all take `table`; annotate `table: dict.Dict(_, _)` for `dict.get` or `table: [_]` for `list.get`, or write `dict.get(table, ...)`
+// ERROR: cannot tell which `length` to call: `dict.length`, `list.length` could all take `xs`; annotate `xs: dict.Dict(_, _)` for `dict.length` or `xs: [_]` for `list.length`, or write `dict.length(xs)`
+
+import std/dict
+import std/list
+import std/option
+
+fn doubled(items) {
+    items.map(fn(x) { x * 2 })
+}
+
+fn lookup(table, key) {
+    table.get(key)
+}
+
+fn counter() {
+    fn(xs) { xs.length() }
+}
+
+pub fn main() {
+    let _ = doubled([1])
+    let _ = lookup([1], 0)
+    let _ = counter()
+}

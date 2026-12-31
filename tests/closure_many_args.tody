@@ -1,0 +1,20 @@
+// OUTPUT: 21
+// OUTPUT: 36
+
+import std/io
+
+fn apply6(f, a, b, c, d, e, g) {
+    f(a, b, c, d, e, g)
+}
+
+fn apply8(f, a, b, c, d, e, g, h, i) {
+    f(a, b, c, d, e, g, h, i)
+}
+
+pub fn main() {
+    let sum6 = fn(a, b, c, d, e, f) { a + b + c + d + e + f }
+    io.println(apply6(sum6, 1, 2, 3, 4, 5, 6))
+
+    let sum8 = fn(a, b, c, d, e, f, g, h) { a + b + c + d + e + f + g + h }
+    io.println(apply8(sum8, 1, 2, 3, 4, 5, 6, 7, 8))
+}

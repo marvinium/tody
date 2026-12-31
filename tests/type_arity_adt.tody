@@ -1,0 +1,10 @@
+// ERROR: type 'Box2' expects 1 type argument, got 2
+type Box2(a) { Box2(v: a) }
+
+fn f(x: Box2(Int, Int)) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

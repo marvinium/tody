@@ -1,0 +1,13 @@
+// ERROR: error[non_exhaustive_case]: `case` on `Wrapper` does not cover `Yes(false, false)`. Add an arm for it.
+
+type Wrapper { Yes(a: Bool, b: Bool), No }
+
+pub fn main() {
+    let x = Yes(true, false)
+    let _r = case x {
+        Yes(true, true) -> 1
+        Yes(true, false) -> 2
+        Yes(false, true) -> 3
+        No -> 5
+    }
+}

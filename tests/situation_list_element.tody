@@ -1,0 +1,5 @@
+// ERROR: all elements of a list must have the same type
+
+pub fn main() {
+    let _xs = [1, "two", 3]
+}

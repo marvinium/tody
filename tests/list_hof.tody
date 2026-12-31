@@ -1,0 +1,51 @@
+// OUTPUT: 2
+// OUTPUT: 10
+// OUTPUT: 1
+// OUTPUT: 25
+// OUTPUT: 15
+// OUTPUT: 120
+// OUTPUT: 3
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 4
+// OUTPUT: 3
+// OUTPUT: true
+// OUTPUT: false
+
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    let nums = [1, 2, 3, 4, 5]
+
+    let doubled = nums.map(fn(x) { x * 2 })
+    io.println(doubled.get(0).unwrap_or(0))
+    io.println(doubled.get(4).unwrap_or(0))
+
+    let squared = nums.map(fn(x) { x * x })
+    io.println(squared.get(0).unwrap_or(0))
+    io.println(squared.get(4).unwrap_or(0))
+
+    let total = nums.fold(0, fn(acc, x) { acc + x })
+    io.println(total)
+
+    let product = nums.fold(1, fn(acc, x) { acc * x })
+    io.println(product)
+
+    let big = nums.filter(fn(x) { x > 2 })
+    io.println(big.length())
+
+    io.println(nums.any(fn(x) { x > 3 }))
+    io.println(nums.all(fn(x) { x > 3 }))
+
+    let found = nums.find(fn(x) { x > 3 }).unwrap_or(0)
+    io.println(found)
+
+    let cnt = nums.filter(fn(x) { x % 2 == 1 }).length()
+    io.println(cnt)
+
+    let evens = nums.map(fn(x) { x * 2 }).filter(fn(x) { x > 4 })
+    io.println(evens.length() > 0)
+    io.println(evens.length() == nums.length())
+}

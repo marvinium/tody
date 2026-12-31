@@ -1,0 +1,11 @@
+// OUTPUT: before
+// OUTPUT: panic: ratio.div: division by zero
+// EXIT: 1
+
+import std/io
+import std/ratio
+
+pub fn main() {
+    io.println("before")
+    io.println(ratio.new(1, 2).div(ratio.from_int(0)).show())
+}

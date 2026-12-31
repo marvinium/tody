@@ -1,0 +1,212 @@
+import std/list
+import std/option
+import std/string
+
+pub type Span = { start: Int, end: Int, expn: Int }
+
+pub type Expansion = { macro_name: String, call_site: Span, parent: Int }
+
+pub fn expanded_by(expansions, sp) {
+    if sp.expn == 0 {
+        ""
+    } else {
+        case expansions.get(sp.expn - 1) {
+            Some(x) -> x.macro_name
+            None -> ""
+        }
+    }
+}
+
+pub type Bin_Op {
+    Add
+    Sub
+    Mul
+    Div
+    Mod
+    Eq
+    NotEq
+    Lt
+    Le
+    Gt
+    Ge
+    Concat
+}
+
+pub type Unary_Op {
+    Neg
+    Not
+}
+
+pub type Type_Ann {
+    Named(name: String, args: [Type_Ann], span: Span)
+    Unit(span: Span)
+    FnType(params: [Type_Ann], ret: Type_Ann, span: Span)
+    ListType(elem: Type_Ann, span: Span)
+    TupleType(elems: [Type_Ann], span: Span)
+    RecordType(fields: [Param], rest: String, span: Span)
+}
+
+pub type Param = { name: String, ann: Type_Ann }
+
+pub type Pattern {
+    Wildcard(span: Span)
+    Bind(name: String, span: Span)
+    PInt(text: String, span: Span)
+    PBool(value: Bool, span: Span)
+    PString(text: String, span: Span)
+    Constructor(type_name: String, variant: String, fields: [Pattern], span: Span)
+    PTuple(patterns: [Pattern], span: Span)
+    PRecord(names: [String], fields: [Pattern], open: Bool, span: Span)
+    PList(heads: [Pattern], tail_name: String, span: Span)
+    POr(alternatives: [Pattern], span: Span)
+}
+
+pub type Expr {
+    Int(text: String, span: Span)
+    Float(text: String, span: Span)
+    String(text: String, span: Span)
+    Bool(value: Bool, span: Span)
+    Var(name: String, span: Span)
+    Field(obj: Expr, name: String, span: Span)
+    Call(callee: Expr, args: [Expr], span: Span)
+    Bin(op: Bin_Op, left: Expr, right: Expr, span: Span)
+    Unary(op: Unary_Op, operand: Expr, span: Span)
+    Let(name: String, ann: Type_Ann, value: Expr, span: Span)
+    List(elements: [Expr], span: Span)
+    ListCons(heads: [Expr], tail: Expr, span: Span)
+    Tuple(elements: [Expr], span: Span)
+    Lambda(params: [Param], ret: Type_Ann, body: [Expr], span: Span)
+    Case(subject: Expr, arm_patterns: [Pattern], arm_guards: [Expr], arm_bodies: [Expr], span: Span)
+    Block(body: [Expr], span: Span)
+    Panic(msg: [Expr], span: Span)
+    Record_Update(
+        ctor_name: String,
+        source: Expr,
+        override_names: [String],
+        override_values: [Expr],
+        span: Span
+    )
+    Record_Construct(ctor_name: String, field_names: [String], values: [Expr], span: Span)
+    Try(inner: Expr, span: Span)
+    ErrorExpr(span: Span)
+}
+
+pub type Where { Where_Is(var: String, class: String, span: Span) }
+
+pub type Decl {
+    Fn(
+        is_pub: Bool,
+        name: String,
+        params: [Param],
+        ret: Type_Ann,
+        wheres: [Where],
+        body: [Expr],
+        span: Span
+    )
+    Import(path: String, alias: String, span: Span)
+    Type(
+        is_pub: Bool,
+        opaque: Bool,
+        name: String,
+        generics: [String],
+        variant_names: [String],
+        variant_fields: [[Param]],
+        span: Span
+    )
+    Extern_Fn(
+        is_pub: Bool,
+        name: String,
+        params: [Param],
+        ret: Type_Ann,
+        binding: String,
+        lib: String,
+        varargs_at: Int,
+        span: Span
+    )
+    Const(is_pub: Bool, name: String, ann: Type_Ann, value: Expr, span: Span)
+    Type_Alias(is_pub: Bool, name: String, generics: [String], target: Type_Ann, span: Span)
+    ErrorDecl(span: Span)
+}
+
+pub type Module = { decls: [Decl], expansions: [Expansion] }
+
+pub fn pattern_span(p) {
+    case p {
+        Wildcard(s) -> s
+        Bind(_, s) -> s
+        PInt(_, s) -> s
+        PBool(_, s) -> s
+        PString(_, s) -> s
+        Constructor(_, _, _, s) -> s
+        PTuple(_, s) -> s
+        PRecord(_, _, _, s) -> s
+        PList(_, _, s) -> s
+        POr(_, s) -> s
+    }
+}
+
+pub fn bin_op_show(op) {
+    case op {
+        Add -> "+"
+        Sub -> "-"
+        Mul -> "*"
+        Div -> "/"
+        Mod -> "%"
+        Eq -> "=="
+        NotEq -> "!="
+        Lt -> "<"
+        Le -> "<="
+        Gt -> ">"
+        Ge -> ">="
+        Concat -> "+"
+    }
+}
+
+pub fn unary_op_show(op) {
+    case op {
+        Neg -> "-"
+        Not -> "!"
+    }
+}
+
+pub fn not_keyword_message(word) {
+    case word {
+        "not" -> "unknown name `not`. Logical negation is `!`; conjunction and disjunction are `and` / `or`."
+        "return" -> "`return` is not a keyword; the last expression of a function body is its value."
+        "for" -> "`for` is not a keyword. Iterate with `list.each`, `list.map`, `list.fold`, or a recursive function."
+        "while" -> "`while` is not a keyword. Iterate with `list.each`, `list.map`, `list.fold`, or a recursive function."
+        _ -> ""
+    }
+}
+
+pub fn ctor_callee_expr(ctor_name, span) {
+    case split_ctor_name(ctor_name) {
+        Some(pair) -> {
+            let (head, tail) = pair
+            Field(Var(head, span), tail, span)
+        }
+        None -> Var(ctor_name, span)
+    }
+}
+
+pub fn split_ctor_name(ctor_name) {
+    case ctor_name.index_of(".") {
+        Some(i) -> Some((ctor_name.substring(0, i), ctor_name.substring(i + 1, ctor_name.length())))
+        None -> None
+    }
+}
+
+pub fn tuple_example(index, holes) {
+    let n = index.parse_int().unwrap_or(1) + 1
+    let vars = list.range(0, if n < 2 { 2 } else { n })
+        .map(fn(i) { if holes { "_" } else { string.from_codepoint(97 + i) } })
+    "(" + string.join(vars, ", ") + ")"
+}
+
+pub fn field_anns(fs) {
+    list.map(fs, fn(f: Param) { f.ann })
+}
+
+pub fn map_field_anns(fs, f) {
+    list.map(fs, fn(p: Param) { { name: p.name, ann: f(p.ann) } })
+}

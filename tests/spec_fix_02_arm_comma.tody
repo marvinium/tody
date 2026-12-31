@@ -1,0 +1,2 @@
+// ERROR: unexpected `,` after a case arm. Arms are separated by newlines, not commas.
+pub fn f(n: Int) -> String { case n { 0 -> "zero", _ -> "other" } }

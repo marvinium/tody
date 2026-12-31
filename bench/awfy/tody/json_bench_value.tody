@@ -1,0 +1,132 @@
+import std/array
+import std/math
+import std/option
+import std/string
+
+pub type JsonValue {
+    JsonObject(object: Object)
+    JsonArray(array: Values)
+    JsonNumber(string: String)
+    JsonString(string: String)
+    JsonLiteral(literal: Literal)
+}
+
+pub type Object = {
+    names: array.Array(String),
+    values: array.Array(JsonValue),
+    table: HashIndexTable
+}
+
+pub type Values = { values: array.Array(JsonValue) }
+
+pub type Literal = { value: String, is_null: Bool, is_true: Bool, is_false: Bool }
+
+pub type HashIndexTable = { hash_table: array.Array(Int) }
+
+const HASH_TABLE_SIZE_POWER_OF_TWO: Int = 32
+
+const STRING_HASH_FACTOR: Int = 1402589
+
+const BYTE_MASK: Int = 0xff
+
+fn new_literal(value: String) -> JsonValue {
+    JsonLiteral(
+        {
+            value: value,
+            is_null: "null" == value,
+            is_true: "true" == value,
+            is_false: "false" == value
+        }
+    )
+}
+
+pub const NULL: JsonValue = new_literal("null")
+
+pub const TRUE: JsonValue = new_literal("true")
+
+pub const FALSE: JsonValue = new_literal("false")
+
+fn new_hash_index_table() -> HashIndexTable {
+    { hash_table: array.generate(HASH_TABLE_SIZE_POWER_OF_TWO, fn(_) { 0 }) }
+}
+
+fn string_hash(s: String) -> Int {
+    s.length() * STRING_HASH_FACTOR
+}
+
+fn hash_slot_for(t: HashIndexTable, element: String) -> Int {
+    math.bit_and(string_hash(element), t.hash_table.length() - 1)
+}
+
+fn table_add(t: HashIndexTable, name: String, index: Int) -> HashIndexTable {
+    let slot = hash_slot_for(t, name)
+    let entry = if index < BYTE_MASK { math.bit_and(index + 1, BYTE_MASK) } else { 0 }
+    { hash_table: t.hash_table.set(slot, entry) }
+}
+
+fn table_get(t: HashIndexTable, name: String) -> Int {
+    let slot = hash_slot_for(t, name)
+    math.bit_and(t.hash_table.get(slot).unwrap_or(0), BYTE_MASK) - 1
+}
+
+pub fn new_object() -> Object {
+    { names: array.from_list([]), values: array.from_list([]), table: new_hash_index_table() }
+}
+
+pub fn object_add(o: Object, name: String, value: JsonValue) -> Object {
+    let table = table_add(o.table, name, o.names.length())
+    { names: o.names.push(name), values: o.values.push(value), table: table }
+}
+
+fn index_of(o: Object, name: String) -> Int {
+    let index = table_get(o.table, name)
+    if index != -1 and Some(name) == o.names.get(index) {
+        index
+    } else {
+        panic("NotImplemented: lookup of a name that is not in the hash index table")
+    }
+}
+
+pub fn object_get(o: Object, name: String) -> JsonValue {
+    o.values.get(index_of(o, name)).unwrap_or(NULL)
+}
+
+pub fn new_values() -> Values {
+    { values: array.from_list([]) }
+}
+
+pub fn values_add(a: Values, value: JsonValue) -> Values {
+    { values: a.values.push(value) }
+}
+
+pub fn values_size(a: Values) -> Int {
+    a.values.length()
+}
+
+pub fn is_object(v: JsonValue) -> Bool {
+    case v {
+        JsonObject(_) -> true
+        _ -> false
+    }
+}
+
+pub fn is_array(v: JsonValue) -> Bool {
+    case v {
+        JsonArray(_) -> true
+        _ -> false
+    }
+}
+
+pub fn as_object(v: JsonValue) -> Object {
+    case v {
+        JsonObject(o) -> o
+        _ -> panic("Not an object")
+    }
+}
+
+pub fn as_array(v: JsonValue) -> Values {
+    case v {
+        JsonArray(a) -> a
+        _ -> panic("Not an array")
+    }
+}

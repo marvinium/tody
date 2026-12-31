@@ -1,0 +1,28 @@
+// OUTPUT: 1180591620717411303424
+// OUTPUT: 1393796574908163946345982392040522594123776
+// OUTPUT: true
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: 1180591620717411303423
+// OUTPUT: 1180591620717411303424
+// OUTPUT: 0
+
+import std/io
+
+fn pow2(n: Int, acc: Int) -> Int {
+    if n == 0 { acc } else { pow2(n - 1, acc * 2) }
+}
+
+pub fn main() {
+    let big = pow2(70, 1)
+    io.println(big)
+    io.println(big * big)
+    io.println(big > 9223372036854775807)
+    io.println(big == pow2(70, 1))
+    io.println(big != pow2(70, 1))
+    io.println(big - 1 < big)
+    io.println(big - 1)
+    io.println((big * big) / big)
+    io.println(big % 2)
+}

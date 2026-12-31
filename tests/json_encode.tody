@@ -1,0 +1,40 @@
+// OUTPUT: null
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 42
+// OUTPUT: "hello"
+// OUTPUT: "hello \"world\""
+// OUTPUT: "back\\slash"
+// OUTPUT: []
+// OUTPUT: [1,2,3]
+// OUTPUT: {}
+// OUTPUT: {"name":"tody","version":"0.1.0"}
+// OUTPUT: {"items":[1,2],"nested":{"ok":true}}
+
+import std/io
+import std/json
+
+pub fn main() {
+    io.println(json.Null.encode())
+    io.println(json.Bool(true).encode())
+    io.println(json.Bool(false).encode())
+    io.println(json.Int(42).encode())
+    io.println(json.String("hello").encode())
+    io.println(json.String("hello \"world\"").encode())
+    io.println(json.String("back\\slash").encode())
+    io.println(json.Array([]).encode())
+    io.println(json.Array([json.Int(1), json.Int(2), json.Int(3)]).encode())
+    io.println(json.Object([]).encode())
+    io.println(
+        json.Object([("name", json.String("tody")), ("version", json.String("0.1.0"))]).encode()
+    )
+    io.println(
+        json.Object(
+            [
+                ("items", json.Array([json.Int(1), json.Int(2)])),
+                ("nested", json.Object([("ok", json.Bool(true))]))
+            ]
+        )
+            .encode()
+    )
+}

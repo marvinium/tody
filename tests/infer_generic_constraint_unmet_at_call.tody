@@ -1,0 +1,10 @@
+// ERROR: 'diff' needs Num (Int or Float): got String
+
+fn diff(a, b) {
+    a - b
+}
+
+pub fn main() {
+    let _ = diff("x", "y")
+    ()
+}

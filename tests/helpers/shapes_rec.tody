@@ -1,0 +1,5 @@
+import helpers/points_rec
+
+pub type Shape { Circle(r: Int), Square(side: Int) }
+
+pub type Placed = { at: points_rec.Point, shape: Shape }

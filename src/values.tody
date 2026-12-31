@@ -1,0 +1,330 @@
+import std/dict
+import std/list
+import std/option
+import std/string
+import ast
+import core
+
+pub const VALUES_SUFFIX: String = "$values"
+
+pub const VALUES: String = "%values"
+
+pub const RECEIVE: String = "%receive"
+
+const NEVER_RETURN: [String] = ["%panic", "%unreachable"]
+
+const NO_SPAN: ast.Span = { start: 0, end: 0, expn: 0 }
+
+type Function = { module: String, name: String, params: [ast.Param], body: core.Expr }
+
+type Tail {
+    Literal(arity: Int)
+    Never
+    Callee(key: String)
+    Other
+}
+
+pub fn return_multiple_values(mods: [(String, core.Module)]) -> [core.Module] {
+    let fns = collect(mods).fold(dict.new(), fn(acc, k, f: Function) {
+        acc.insert(k, tails(f.body, dict.new(), []).unique())
+    })
+    let never = settle_never(fns, fns.fold(dict.new(), fn(acc, k, _) { acc.insert(k, true) }))
+    let guessed = guess_arities(fns, never, literal_arities(fns))
+    let arities = settle_arities(fns, never, guessed)
+    mods.map(fn(am) {
+        let (alias, cm) = am
+        { decls: cm.decls.flat_map(fn(d) { rewrite_decl(arities, never, alias, d) }) }
+    })
+}
+
+fn key(m: String, n: String) -> String {
+    "#{m}\t#{n}"
+}
+
+fn collect(mods: [(String, core.Module)]) -> dict.Dict(String, Function) {
+    mods.fold(dict.new(), fn(acc, am) {
+        let (alias, cm) = am
+        cm.decls.fold(acc, fn(a, d) {
+            case d {
+                core.Def(_, name, _, core.Lambda(ps, _, body, _), _) -> a.insert(
+                    key(alias, name),
+                    { module: alias, name: name, params: ps, body: body }
+                )
+                _ -> a
+            }
+        })
+    })
+}
+
+fn is_join(n: String, v, body) -> Bool {
+    n.starts_with("%") and case v {
+        core.Lambda([], _, _, _) -> only_tail_called(n, body, true)
+        _ -> false
+    }
+}
+
+fn only_tail_called(n: String, e, tail: Bool) -> Bool {
+    case e {
+        core.Var(core.Local(m), _) -> m != n
+        core.Call(core.Var(core.Local(m), _), [], _) if m == n -> tail
+        core.Call(c, args, _) -> only_tail_called(n, c, false) and
+            args.all(fn(a) { only_tail_called(n, a, false) })
+        core.Lambda(ps, _, b, _) -> ps.any(fn(p: ast.Param) { p.name == n }) or
+            only_tail_called(n, b, false)
+        core.Let(m, _, v, b, _) -> only_tail_called(n, v, false) and
+            (m == n or only_tail_called(n, b, tail))
+        core.Case(s, arms, _) -> only_tail_called(n, s, false) and
+            arms.all(fn(a) { pattern_names(a.pat).contains(n) or only_tail_called(n, a.body, tail) })
+        core.Field(o, _, _, _) -> only_tail_called(n, o, false)
+        _ -> true
+    }
+}
+
+fn pattern_names(p) -> [String] {
+    case p {
+        core.Bind(n) -> [n]
+        core.PCtor(_, bs) -> bs
+    }
+}
+
+fn tails(e, joins: dict.Dict(String, [Tail]), acc: [Tail]) -> [Tail] {
+    case e {
+        core.Let(n, _, v, b, _) if is_join(n, v, b) -> case v {
+            core.Lambda(_, _, jb, _) -> tails(b, joins.insert(n, tails(jb, joins, []).unique()), acc)
+            _ -> [Other, ..acc]
+        }
+        core.Let(n, _, _, b, _) -> tails(b, joins.delete(n), acc)
+        core.Case(_, arms, _) -> arms.fold(acc, fn(a, arm) {
+            tails(arm.body, pattern_names(arm.pat).fold(joins, fn(j, n) { j.delete(n) }), a)
+        })
+        core.Call(core.Var(core.Local(n), _), [], _) if joins.has_key(n) -> joins.get(n)
+            .unwrap_or([Other])
+            .fold(acc, fn(a, t) { if a.contains(t) { a } else { [t, ..a] } })
+        core.Call(core.Var(core.Ctor("%builtin", _, "tuple", _), _), args, _) -> [
+            Literal(args.length()),
+            ..acc
+        ]
+        core.Call(core.Var(core.Prim(p), _), _, _) if NEVER_RETURN.contains(p) -> [Never, ..acc]
+        core.Call(core.Var(core.Global(m, n), _), _, _) -> [Callee(key(m, n)), ..acc]
+        _ -> [Other, ..acc]
+    }
+}
+
+fn settle_never(
+    fns: dict.Dict(String, [Tail]),
+    never: dict.Dict(String, Bool)
+) -> dict.Dict(String, Bool) {
+    let next = never.filter(fn(k, _) {
+        case fns.get(k) {
+            Some(f) -> f
+                .all(fn(t) {
+                    case t {
+                        Never -> true
+                        Callee(c) -> never.has_key(c)
+                        _ -> false
+                    }
+                })
+            None -> false
+        }
+    })
+    if next.length() == never.length() { never } else { settle_never(fns, next) }
+}
+
+fn literal_arities(fns: dict.Dict(String, [Tail])) -> dict.Dict(String, Int) {
+    fns.fold(dict.new(), fn(acc, k, f) {
+        let found = f
+            .find(fn(t) {
+                case t {
+                    Literal(_) -> true
+                    _ -> false
+                }
+            })
+        case found {
+            Some(Literal(n)) -> acc.insert(k, n)
+            _ -> acc
+        }
+    })
+}
+
+fn guess_arities(
+    fns: dict.Dict(String, [Tail]),
+    never: dict.Dict(String, Bool),
+    guess: dict.Dict(String, Int)
+) -> dict.Dict(String, Int) {
+    let next = fns.fold(guess, fn(acc, k, f) {
+        if acc.has_key(k) or never.has_key(k) {
+            acc
+        } else {
+            let callee_arity = f
+                .flat_map(fn(t) {
+                    case t {
+                        Callee(c) -> guess.get(c).map(fn(n) { [n] }).unwrap_or([])
+                        _ -> []
+                    }
+                })
+                .first()
+            case callee_arity {
+                Some(n) -> acc.insert(k, n)
+                None -> acc
+            }
+        }
+    })
+    if next.length() == guess.length() { guess } else { guess_arities(fns, never, next) }
+}
+
+fn settle_arities(
+    fns: dict.Dict(String, [Tail]),
+    never: dict.Dict(String, Bool),
+    arities: dict.Dict(String, Int)
+) -> dict.Dict(String, Int) {
+    let next = arities.filter(fn(k, n) {
+        case fns.get(k) {
+            Some(f) -> f
+                .all(fn(t) {
+                    case t {
+                        Literal(m) -> m == n
+                        Never -> true
+                        Callee(c) -> never.has_key(c) or arities.get(c) == Some(n)
+                        Other -> false
+                    }
+                })
+            None -> false
+        }
+    })
+    if next.length() == arities.length() { arities } else { settle_arities(fns, never, next) }
+}
+
+fn rewrite_decl(
+    arities: dict.Dict(String, Int),
+    never: dict.Dict(String, Bool),
+    alias: String,
+    d
+) -> [core.Decl] {
+    case d {
+        core.Def(is_pub, name, ann, core.Lambda(ps, ret, body, lsp), sp) -> {
+            let body2 = receive_calls(arities, never, body)
+            case arities.get(key(alias, name)) {
+                Some(n) -> [
+                    core.Def(
+                        false,
+                        name + VALUES_SUFFIX,
+                        ann,
+                        core.Lambda(ps, ret, values_tails(arities, never, body2), lsp),
+                        sp
+                    ),
+                    core.Def(is_pub, name, ann, core.Lambda(ps, ret, wrapper(alias, name, ps), lsp), sp)
+                ]
+                None -> [core.Def(is_pub, name, ann, core.Lambda(ps, ret, body2, lsp), sp)]
+            }
+        }
+        core.Def(is_pub, name, ann, v, sp) -> [
+            core.Def(is_pub, name, ann, receive_calls(arities, never, v), sp)
+        ]
+        _ -> [d]
+    }
+}
+
+fn wrapper(alias: String, name: String, ps: [ast.Param]) -> core.Expr {
+    let args = ps.map(fn(p: ast.Param) { core.Var(core.Local(p.name), NO_SPAN) })
+    receive(
+        core.Call(core.Var(core.Global(alias, name + VALUES_SUFFIX), NO_SPAN), args, NO_SPAN),
+        core.Var(core.Prim("vector"), NO_SPAN)
+    )
+}
+
+fn receive(producer: core.Expr, consumer: core.Expr) -> core.Expr {
+    core.Call(core.Var(core.Prim(RECEIVE), NO_SPAN), [producer, consumer], NO_SPAN)
+}
+
+fn values_tails(
+    arities: dict.Dict(String, Int),
+    never: dict.Dict(String, Bool),
+    e
+) -> core.Expr {
+    let go = fn(x) { values_tails(arities, never, x) }
+    case e {
+        core.Let(n, ann, core.Lambda([], r, jb, lsp), b, sp) if is_join(
+            n,
+            core.Lambda([], r, jb, lsp),
+            b
+        ) -> core.Let(n, ann, core.Lambda([], r, go(jb), lsp), go(b), sp)
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, v, go(b), sp)
+        core.Case(s, arms, sp) -> core.Case(
+            s,
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            sp
+        )
+        core.Call(
+            core.Var(core.Prim(p), psp),
+            [producer, core.Lambda(ps, r, b, lsp)],
+            sp
+        ) if p == RECEIVE -> core.Call(
+            core.Var(core.Prim(p), psp),
+            [producer, core.Lambda(ps, r, go(b), lsp)],
+            sp
+        )
+        core.Call(core.Var(core.Ctor("%builtin", _, "tuple", _), _), args, sp) -> core.Call(
+            core.Var(core.Prim(VALUES), sp),
+            args,
+            sp
+        )
+        core.Call(core.Var(core.Global(m, n), vsp), args, sp) if !never.has_key(key(m, n)) and
+            arities.has_key(key(m, n)) -> core.Call(
+            core.Var(core.Global(m, n + VALUES_SUFFIX), vsp),
+            args,
+            sp
+        )
+        _ -> e
+    }
+}
+
+fn receive_calls(
+    arities: dict.Dict(String, Int),
+    never: dict.Dict(String, Bool),
+    e
+) -> core.Expr {
+    let go = fn(x) { receive_calls(arities, never, x) }
+    case e {
+        core.Case(s, [arm], sp) if gives_values(arities, never, s, arm.pat) -> {
+            let names = pattern_names(arm.pat)
+                .enumerate()
+                .map(fn(ib) { if ib.1 == "_" { "%v#{ib.0}" } else { ib.1 } })
+            let consumer = core.Lambda(
+                names.map(fn(nm) { { name: nm, ann: ast.Unit(NO_SPAN) } }),
+                ast.Unit(NO_SPAN),
+                go(arm.body),
+                sp
+            )
+            receive(values_tails(arities, never, go(s)), consumer)
+        }
+        core.Lambda(ps, r, b, sp) -> core.Lambda(ps, r, go(b), sp)
+        core.Call(c, args, sp) -> core.Call(go(c), args.map(go), sp)
+        core.Let(n, a, v, b, sp) -> core.Let(n, a, go(v), go(b), sp)
+        core.Case(s, arms, sp) -> core.Case(
+            go(s),
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            sp
+        )
+        core.Field(o, f, i, sp) -> core.Field(go(o), f, i, sp)
+        _ -> e
+    }
+}
+
+fn gives_values(arities: dict.Dict(String, Int), never: dict.Dict(String, Bool), s, p) -> Bool {
+    case p {
+        core.PCtor(core.Ctor("%builtin", _, "tuple", _), bs) -> {
+            let n = bs.length()
+            let ts = tails(s, dict.new(), [])
+            ts.any(fn(t) { t != Never }) and
+                ts.all(fn(t) {
+                    case t {
+                        Literal(m) -> m == n
+                        Never -> true
+                        Callee(c) -> never.has_key(c) or arities.get(c) == Some(n)
+                        Other -> false
+                    }
+                })
+        }
+        _ -> false
+    }
+}

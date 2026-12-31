@@ -1,0 +1,56 @@
+// OUTPUT: Empty list
+// OUTPUT: Single: 42
+// OUTPUT: First: 1
+// OUTPUT: Small
+// OUTPUT: ok
+// OUTPUT: ok
+// OUTPUT: error
+
+import std/io
+
+type Result {
+    Ok(value: Int)
+    Err(message: String)
+}
+
+pub fn main() {
+    test_list([])
+    test_list([42])
+    test_list([1, 2, 3])
+
+    test_number(5)
+
+    test_pair((10, 20))
+
+    test_result(Ok(100))
+    test_result(Err("something went wrong"))
+}
+
+fn test_list(lst) {
+    case lst {
+        [] -> io.println("Empty list")
+        [x] -> io.println("Single: #{x}")
+        [first, ..rest] -> io.println("First: #{first}")
+    }
+}
+
+fn test_number(n) {
+    let msg = case n {
+        0 -> "Zero"
+        x if x < 10 -> "Small"
+        x if x < 100 -> "Medium"
+        _ -> "Large"
+    }
+    io.println(msg)
+}
+
+fn test_pair(p) {
+    case p { (x, y) -> io.println("ok") }
+}
+
+fn test_result(r) {
+    case r {
+        Ok(value) -> io.println("ok")
+        Err(message) -> io.println("error")
+    }
+}

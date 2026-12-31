@@ -1,0 +1,25 @@
+// OUTPUT: [0, 1, 2, 3]
+// OUTPUT: [9]
+// OUTPUT: 3
+import std/io
+
+fn prepend_all(xs, ys) {
+    case xs {
+        [] -> ys
+        [h, ..t] -> [h, ..prepend_all(t, ys)]
+    }
+}
+
+fn len(xs) {
+    case xs {
+        [] -> 0
+        [_, ..t] -> 1 + len(t)
+    }
+}
+
+pub fn main() {
+    let tail = [2, 3]
+    io.println([0, 1, ..tail])
+    io.println(prepend_all([9], []))
+    io.println(len([..tail,]) + 1)
+}

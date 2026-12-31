@@ -1,0 +1,43 @@
+import std/array
+import som
+
+type Tree { Tree(slots: array.Array(Option(Tree))) }
+
+type Built = { tree: Tree, random: som.Random, count: Int }
+
+fn build_tree_depth(depth: Int, random: som.Random, count_before: Int) -> Built {
+    let count = count_before + 1
+    if depth == 1 {
+        let (n, next_random) = som.next(random)
+        {
+            tree: Tree(array.generate(n % 10 + 1, fn(_) { None })),
+            random: next_random,
+            count: count
+        }
+    } else {
+        fill_children(array.generate(4, fn(_) { None }), 0, depth, random, count)
+    }
+}
+
+fn fill_children(
+    children: array.Array(Option(Tree)),
+    i: Int,
+    depth: Int,
+    random: som.Random,
+    count: Int
+) -> Built {
+    if i == children.length() {
+        { tree: Tree(children), random: random, count: count }
+    } else {
+        let built = build_tree_depth(depth - 1, random, count)
+        fill_children(children.set(i, Some(built.tree)), i + 1, depth, built.random, built.count)
+    }
+}
+
+fn benchmark() -> Int {
+    build_tree_depth(7, som.random(), 0).count
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { benchmark() == 5461 and inner_benchmark_loop(inner - 1) }
+}

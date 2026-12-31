@@ -1,0 +1,6 @@
+// ERROR: an integer literal cannot start with 0: write 0o777 for octal or 777 for decimal
+import std/io
+
+pub fn main() {
+    io.println(0777)
+}

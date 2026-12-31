@@ -1,0 +1,30 @@
+// OUTPUT: instrumented: 93188716
+// OUTPUT: profile written true
+// OUTPUT: optimized: 93188716
+import std/file
+import std/io
+import std/option
+import std/process
+import std/string
+
+fn shell(cmd) {
+    case process.run_capture(cmd) {
+        Ok((0, out, _)) -> out.trim()
+        Ok((rc, _, err)) -> "rc #{rc}: #{err}"
+        Err(e) -> "error #{e}"
+    }
+}
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    let dir = "/tmp/tody-pgo-#{process.pid()}"
+    let src = "#{home}/tests/helpers/profiled_program.tody"
+    let _ = shell("mkdir -p #{dir}")
+    let _ = shell("'#{tody}' build --profile-gen '#{src}' -o #{dir}/gen")
+    io.println("instrumented: #{shell("#{dir}/gen")}")
+    io.println("profile written #{file.exists("#{dir}/gen.tprof")}")
+    let _ = shell("'#{tody}' build --profile-use #{dir}/gen.tprof '#{src}' -o #{dir}/opt")
+    io.println("optimized: #{shell("#{dir}/opt")}")
+    let _ = shell("rm -rf #{dir}")
+}

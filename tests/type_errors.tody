@@ -1,0 +1,18 @@
+pub fn main() {
+    let x = undefined_var
+
+    let y: Int = "hello"
+
+    let z = add(1)
+
+    println(x)
+}
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+// ERROR: unknown variable 'undefined_var'
+// ERROR: let 'y' is annotated Int but its value is String
+// ERROR: function 'add' expects 2 arguments, got 1
+// ERROR: unknown variable 'println'

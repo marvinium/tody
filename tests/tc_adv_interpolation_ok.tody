@@ -1,0 +1,9 @@
+// OUTPUT: sum is 3 done
+import std/io
+
+type R = { a: Int, b: Int }
+
+pub fn main() {
+    let r = { a: 1, b: 2 }
+    io.println("sum is #{r.a + r.b} done")
+}

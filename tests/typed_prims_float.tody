@@ -1,0 +1,45 @@
+// OUTPUT: 7.5
+// OUTPUT: -1.5
+// OUTPUT: 7.5
+// OUTPUT: 0.75
+// OUTPUT: -3.0
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: 10.0
+// OUTPUT: 55.0
+
+import std/io
+
+fn scale(x: Float, k: Float) -> Float {
+    x * k
+}
+
+fn sum_to(i: Float, acc: Float) -> Float {
+    if i > 10.0 { acc } else { sum_to(i + 1.0, acc + i) }
+}
+
+fn twice(x) {
+    x + x * 1.0
+}
+
+pub fn main() {
+    let a = 3.0
+    let b = 4.5
+    io.println(a + b)
+    io.println(a - b)
+    io.println(scale(a, 2.5))
+    io.println(a / 4.0)
+    io.println(-a)
+    io.println(a < b)
+    io.println(a >= b)
+    io.println(a <= 3.0)
+    io.println(a == 3.0)
+    io.println(a != 3.0)
+    io.println(-a < 0.0)
+    io.println(twice(5.0))
+    io.println(sum_to(1.0, 0.0))
+}

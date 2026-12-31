@@ -1,0 +1,3 @@
+pub fn boom() -> Int {
+    panic("kaboom")
+}

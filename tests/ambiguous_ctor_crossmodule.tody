@@ -1,0 +1,12 @@
+// ERROR: ambiguous constructor 'Lit'
+// ERROR: Expr
+// ERROR: Stmt
+import std/io
+import helpers/ambig_ctor_mod
+
+type Stmt { Lit(s: String) }
+
+pub fn main() {
+    let x = Lit("hi")
+    io.println("unreached")
+}

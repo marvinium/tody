@@ -1,0 +1,8 @@
+// ERROR: import cycle: cycle_a -> cycle_b -> cycle_a
+
+import helpers/cycle_a
+import std/io
+
+pub fn main() {
+    io.println(cycle_a.a())
+}

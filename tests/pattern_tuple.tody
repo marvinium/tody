@@ -1,0 +1,14 @@
+// OUTPUT: 3
+// OUTPUT: 7
+
+import std/io
+
+pub fn main() {
+    let pair = (1, 2)
+    let result1 = case pair { (x, y) -> x + y }
+    io.println(result1)
+
+    let triple = (3, 4, 0)
+    let result2 = case triple { (a, b, c) -> a + b }
+    io.println(result2)
+}

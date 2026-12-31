@@ -1,0 +1,28 @@
+// OUTPUT: type error: rc 1, names the imported file true, counts it true
+// OUTPUT: parse error: rc 1, names the imported file true, reported once true
+import std/io
+import std/list
+import std/option
+import std/process
+import std/string
+
+fn check(tody, file) {
+    process.run_capture("'#{tody}' check '#{file}' 2>&1")
+}
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    case check(tody, "#{home}/tests/helpers/imports_a_module_with_a_type_error.tody") {
+        Ok((rc, out, _)) -> io.println(
+            "type error: rc #{rc}, names the imported file #{out.contains("has_a_type_error.tody:1")}, counts it #{out.contains("(1 tc errors)")}"
+        )
+        Err(e) -> io.println("error #{e}")
+    }
+    case check(tody, "#{home}/tests/helpers/imports_a_module_that_does_not_parse.tody") {
+        Ok((rc, out, _)) -> io.println(
+            "parse error: rc #{rc}, names the imported file #{out.contains("does_not_parse.tody")}, reported once #{out.split("expected ')', got '-'").length() == 2}"
+        )
+        Err(e) -> io.println("error #{e}")
+    }
+}

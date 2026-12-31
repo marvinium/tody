@@ -1,0 +1,29 @@
+// OUTPUT: {hits: 3, misses: 1, name: "c"}
+// OUTPUT: first
+// OUTPUT: second
+// OUTPUT: {a: 1, b: 2, c: 3}
+// OUTPUT: {inner: {x: 9, y: 2}, tag: "t"}
+// OUTPUT: {age: 3, name: "b"}
+
+import std/io
+
+type Counter = { hits: Int, misses: Int, name: String }
+
+fn loud(label: String, v: Int) -> Int {
+    io.println(label)
+    v
+}
+
+fn rename(p, n) {
+    { ..p, name: n }
+}
+
+pub fn main() {
+    let c: Counter = { hits: 0, misses: 1, name: "c" }
+    io.println({ ..c, hits: c.hits + 3 })
+    let r = { a: 0, b: 0, c: 3 }
+    io.println({ ..r, b: loud("first", 2), a: loud("second", 1) })
+    let n = { inner: { x: 1, y: 2 }, tag: "t" }
+    io.println({ ..n, inner: { ..n.inner, x: 9 } })
+    io.println(rename({ name: "a", age: 3 }, "b"))
+}

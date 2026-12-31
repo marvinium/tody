@@ -1,0 +1,24 @@
+// OUTPUT: enc_space=a+b
+// OUTPUT: enc_reserved=a%2Fb
+// OUTPUT: enc_cjk=%E4%B8%AD
+// OUTPUT: dec_cjk=中
+// OUTPUT: roundtrip_ok=true
+// OUTPUT: dec_plus=a b
+
+import std/io
+import std/url
+
+pub fn main() {
+    io.print("enc_space=")
+    io.println(url.encode("a b"))
+    io.print("enc_reserved=")
+    io.println(url.encode("a/b"))
+    io.print("enc_cjk=")
+    io.println(url.encode("中"))
+    io.print("dec_cjk=")
+    io.println(url.decode("%E4%B8%AD"))
+    io.print("roundtrip_ok=")
+    io.println(url.decode(url.encode("héllo 中 world")) == "héllo 中 world")
+    io.print("dec_plus=")
+    io.println(url.decode("a+b"))
+}

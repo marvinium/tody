@@ -1,0 +1,19 @@
+// OUTPUT: panic at tests/an_uncaught_panic_runs_every_cleanup_it_unwinds_innermost_first.tody:16: boom
+// OUTPUT: inner cleanup
+// OUTPUT: outer cleanup
+// EXIT: 1
+import std/file
+
+fn on_cleanup(line, body) {
+    file.with_appender("/dev/stdout", fn(w) {
+        w.write_string(line + "\n")
+        body()
+    })
+}
+
+pub fn main() {
+    let _ = on_cleanup("outer cleanup", fn() {
+        on_cleanup("inner cleanup", fn() { panic("boom") })
+    })
+    ()
+}

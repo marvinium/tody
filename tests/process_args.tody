@@ -1,0 +1,15 @@
+// OUTPUT: true
+// OUTPUT: no first arg
+
+import std/io
+import std/list
+import std/process
+
+pub fn main() {
+    let args = process.args()
+    io.println(args.is_empty())
+    case args.first() {
+        Some(_) -> io.println("has first arg")
+        None -> io.println("no first arg")
+    }
+}

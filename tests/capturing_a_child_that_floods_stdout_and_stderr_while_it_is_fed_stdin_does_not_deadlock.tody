@@ -1,0 +1,29 @@
+import std/assert
+import std/process
+import std/result
+import std/string
+
+test "megabytes on both pipes at once arrive whole" {
+    let script = "i=0; while [ $i -lt 300 ]; do head -c 10000 /dev/zero | tr '\\0' o; head -c 10000 /dev/zero | tr '\\0' e >&2; i=$((i+1)); done; exit 7"
+    let (code, out, err) = process.run_capture(script).unwrap()
+    assert.eq((code, out == "o".repeat(3000000), err == "e".repeat(3000000)), (7, true, true))
+}
+
+test "a child that echoes a large input to both pipes gets all of it" {
+    let input = "0123456789abcdef".repeat(200000)
+    let (code, out, err) = process.exec_capture(["sh", "-c", "tee /dev/stderr"], input).unwrap()
+    assert.eq((code, out == input, err == input), (0, true, true))
+}
+
+test "output written after the child closed its stdin is still read" {
+    let script = "head -c 1 >/dev/null; exec 0<&-; sleep 0.2; echo late; echo later >&2"
+    assert.eq(
+        process.exec_capture(["sh", "-c", script], "x".repeat(1000000)),
+        Ok((0, "late\n", "later\n"))
+    )
+}
+
+test "a character split across two reads is decoded whole" {
+    let script = "printf '\\303'; sleep 0.2; printf '\\251'"
+    assert.eq(process.run_capture(script), Ok((0, "é", "")))
+}

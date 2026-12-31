@@ -1,0 +1,184 @@
+import std/list
+import std/string
+import ast
+
+fn paren(items) {
+    "(#{string.join(items, " ")})"
+}
+
+fn quote_str(s) {
+    "\"#{s}\""
+}
+
+fn bool_show(b) {
+    if b { "true" } else { "false" }
+}
+
+fn print_type_ann(ta) {
+    case ta {
+        ast.Named(n, args, _) -> if args.length() == 0 {
+            quote_str(n)
+        } else {
+            paren(["app", quote_str(n), print_type_ann_list(args)])
+        }
+        ast.Unit(_) -> quote_str("Unit")
+        ast.FnType(ps, ret, _) -> paren(["ty-fn", print_type_ann_list(ps), print_type_ann(ret)])
+        ast.ListType(elem, _) -> paren(["ty-list", print_type_ann(elem)])
+        ast.TupleType(es, _) -> paren(["ty-tup", print_type_ann_list(es)])
+        ast.RecordType(fs, rest, _) -> paren(
+            [
+                "ty-rec",
+                paren(fs.map(fn(f) { paren([quote_str(f.name), print_type_ann(f.ann)]) })),
+                quote_str(rest)
+            ]
+        )
+    }
+}
+
+fn print_type_ann_list(tas) {
+    paren(tas.map(fn(t) { print_type_ann(t) }))
+}
+
+fn print_param(p) {
+    paren(["param", quote_str(p.name), print_type_ann(p.ann)])
+}
+
+fn print_params(ps) {
+    paren(ps.map(fn(p) { print_param(p) }))
+}
+
+pub fn print_pattern(pat) {
+    case pat {
+        ast.Wildcard(_) -> "(wild)"
+        ast.Bind(n, _) -> paren(["bind", quote_str(n)])
+        ast.PInt(t, _) -> paren(["int", quote_str(t)])
+        ast.PBool(v, _) -> paren(["bool", bool_show(v)])
+        ast.PString(t, _) -> paren(["str", quote_str(t)])
+        ast.Constructor(tn, vn, fs, _) -> paren(
+            ["ctor", quote_str(tn), quote_str(vn), print_pattern_list(fs)]
+        )
+        ast.PTuple(ps, _) -> paren(["tup", print_pattern_list(ps)])
+        ast.PRecord(names, ps, open, _) -> paren(
+            ["rec", paren(names.map(quote_str)), print_pattern_list(ps), bool_show(open)]
+        )
+        ast.PList(heads, tail, _) -> paren(["list", print_pattern_list(heads), quote_str(tail)])
+        ast.POr(alts, _) -> paren(["or", print_pattern_list(alts)])
+    }
+}
+
+fn print_pattern_list(pats) {
+    paren(pats.map(fn(p) { print_pattern(p) }))
+}
+
+pub fn print_expr(e) {
+    case e {
+        ast.Int(t, _) -> paren(["int", quote_str(t)])
+        ast.Float(t, _) -> paren(["float", quote_str(t)])
+        ast.String(t, _) -> paren(["str", quote_str(t)])
+        ast.Bool(v, _) -> paren(["bool", bool_show(v)])
+        ast.Var(n, _) -> paren(["var", quote_str(n)])
+        ast.Field(o, n, _) -> paren(["field", print_expr(o), quote_str(n)])
+        ast.Call(c, args, _) -> paren(["call", print_expr(c), print_expr_list(args)])
+        ast.Bin(op, l, r, _) -> paren(
+            ["bin", quote_str(op.bin_op_show()), print_expr(l), print_expr(r)]
+        )
+        ast.Unary(op, x, _) -> paren(["unary", quote_str(op.unary_op_show()), print_expr(x)])
+        ast.Let(n, ann, v, _) -> paren(["let", quote_str(n), print_type_ann(ann), print_expr(v)])
+        ast.List(es, _) -> paren(["list", print_expr_list(es)])
+        ast.ListCons(hs, t, _) -> paren(["list-cons", print_expr_list(hs), print_expr(t)])
+        ast.Tuple(es, _) -> paren(["tup", print_expr_list(es)])
+        ast.Lambda(ps, ret, body, _) -> paren(
+            ["lambda", print_params(ps), print_type_ann(ret), print_expr_list(body)]
+        )
+        ast.Case(subj, pats, _guards, bodies, _) -> paren(
+            ["case", print_expr(subj), print_arms(pats, bodies)]
+        )
+        ast.Block(body, _) -> paren(["block", print_expr_list(body)])
+        ast.Panic(msg, _) -> paren(["panic", print_expr_list(msg)])
+        ast.Record_Update(ctor, src, names, values, _) -> {
+            let name_strs = names.map(fn(s) { quote_str(s) })
+            paren(
+                [
+                    "record-update",
+                    quote_str(ctor),
+                    print_expr(src),
+                    paren(name_strs),
+                    print_expr_list(values)
+                ]
+            )
+        }
+        ast.Record_Construct(ctor, names, values, _) -> {
+            let name_strs = names.map(fn(s) { quote_str(s) })
+            paren(["record-construct", quote_str(ctor), paren(name_strs), print_expr_list(values)])
+        }
+        ast.Try(inner, _) -> paren(["try", print_expr(inner)])
+        ast.ErrorExpr(sp) -> paren(["expr-error", string.show(sp.start), string.show(sp.end)])
+    }
+}
+
+fn print_expr_list(es) {
+    paren(es.map(fn(e) { print_expr(e) }))
+}
+
+fn print_arms(pats, bodies) {
+    paren(pats.zip_with(bodies, fn(p, b) { paren(["arm", print_pattern(p), print_expr(b)]) }))
+}
+
+fn print_where(w) {
+    case w { ast.Where_Is(v, c, _) -> paren(["is", quote_str(v), quote_str(c)]) }
+}
+
+pub fn print_decl(d) {
+    case d {
+        ast.Import(path, _, _) -> paren(["decl-import", quote_str(path)])
+        ast.Fn(is_pub, name, ps, ret, ws, body, _) -> {
+            let head = if is_pub { "decl-fn-pub" } else { "decl-fn" }
+            let wheres = if ws.is_empty() { [] } else { [paren(["where", ..ws.map(print_where)])] }
+            paren(
+                [head, quote_str(name), print_params(ps), print_type_ann(ret)].append(
+                    wheres.append([print_expr_list(body)])
+                )
+            )
+        }
+        ast.Type(is_pub, _, name, gens, vnames, vfields, _) -> {
+            let head = if is_pub { "decl-type-pub" } else { "decl-type" }
+            let gens_strs = gens.map(fn(s) { quote_str(s) })
+            paren([head, quote_str(name), paren(gens_strs), print_variants(vnames, vfields)])
+        }
+        ast.Extern_Fn(is_pub, name, ps, ret, binding, lib, va, _) -> {
+            let head = if is_pub { "decl-extern-pub" } else { "decl-extern" }
+            let base = [
+                head,
+                quote_str(name),
+                print_params(ps),
+                print_type_ann(ret),
+                quote_str(binding)
+            ]
+            let with_lib = if lib == "" { base } else { base.append([quote_str(lib)]) }
+            paren(if va == 0 { with_lib } else { with_lib.append(["#{va}"]) })
+        }
+        ast.Const(is_pub, name, ann, value, _) -> {
+            let head = if is_pub { "decl-const-pub" } else { "decl-const" }
+            paren([head, quote_str(name), print_type_ann(ann), print_expr(value)])
+        }
+        ast.Type_Alias(is_pub, name, gens, target, _) -> {
+            let head = if is_pub { "decl-type-alias-pub" } else { "decl-type-alias" }
+            let gens_strs = gens.map(fn(s) { quote_str(s) })
+            paren([head, quote_str(name), paren(gens_strs), print_type_ann(target)])
+        }
+        ast.ErrorDecl(sp) -> paren(["decl-error", string.show(sp.start), string.show(sp.end)])
+    }
+}
+
+fn print_variants(names, fields) {
+    paren(
+        names.zip_with(fields, fn(name, fs) {
+            paren(["variant", quote_str(name), print_params(fs)])
+        })
+    )
+}
+
+pub fn print_module(m) {
+    let decl_strs = m.decls.map(fn(d) { print_decl(d) })
+    paren(["module"].append([string.join(decl_strs, " ")]))
+}

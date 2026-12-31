@@ -1,0 +1,16 @@
+// OUTPUT: 5
+// OUTPUT: 2.0
+// OUTPUT: 8.0
+// OUTPUT: 2
+// OUTPUT: 3
+
+import std/io
+import std/math
+
+pub fn main() {
+    io.println(math.abs(-5))
+    io.println(math.sqrt(4.0))
+    io.println(math.pow(2.0, 3.0))
+    io.println(math.floor(2.7))
+    io.println(math.ceil(2.1))
+}

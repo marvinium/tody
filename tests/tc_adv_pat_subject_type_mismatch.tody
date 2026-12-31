@@ -1,0 +1,13 @@
+// ERROR: constructor pattern
+import std/process
+
+fn f(n: Int) -> Int {
+    case n {
+        Some(x) -> x
+        None -> 0
+    }
+}
+
+pub fn main() {
+    process.exit(f(3))
+}

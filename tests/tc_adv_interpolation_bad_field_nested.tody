@@ -1,0 +1,9 @@
+// ERROR: has no field 'qqq'
+import std/io
+
+type R = { a: Int, b: Int }
+
+pub fn main() {
+    let r = { a: 1, b: 2 }
+    io.println("sum is #{r.a + r.qqq} done")
+}

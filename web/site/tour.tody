@@ -1,0 +1,135 @@
+import std/list
+import std/option
+import std/string
+import markdown
+
+pub type Lesson = {
+    chapter: String,
+    title: String,
+    spec: String,
+    slug: String,
+    prose: String,
+    code: String,
+    output: String,
+    runnable: Bool
+}
+
+pub type Chapter = { title: String, lessons: [Lesson] }
+
+pub type Tour = { intro: String, chapters: [Chapter], outro_title: String, outro: String }
+
+type Section { Section(title: String, lines: [String]) }
+
+pub fn parse(src: String) -> Tour {
+    let lines = src.lines().drop_while_not(fn(l) { l.starts_with("# ") }).drop(1)
+    let (intro, rest) = split_at(lines, fn(l) { l.starts_with("## ") })
+    let chapters = sections(rest, "## ")
+        .map(fn(s) {
+            case s {
+                Section(title, body) -> {
+                    let (prose, lessons) = split_at(body, fn(l) { l.starts_with("### ") })
+                    (title, prose, sections(lessons, "### ").map(fn(l) { lesson(title, l) }))
+                }
+            }
+        })
+    let with_lessons = chapters.filter(fn(c) { !c.2.is_empty() })
+    let outro = chapters.find(fn(c) { c.2.is_empty() })
+    {
+        intro: intro.join("\n"),
+        chapters: with_lessons.map(fn(c) { { title: c.0, lessons: c.2 } }),
+        outro_title: outro.map(fn(c) { c.0 }).unwrap_or("What next"),
+        outro: outro.map(fn(c) { c.1.join("\n") }).unwrap_or("")
+    }
+}
+
+pub fn wider_than(lessons: [Lesson], columns: Int) -> [String] {
+    lessons.flat_map(fn(l) {
+        if l.code.lines().any(fn(line) { line.length() > columns }) { [l.title] } else { [] }
+    })
+}
+
+pub fn lessons(t: Tour) -> [Lesson] {
+    t.chapters.flat_map(fn(c) { c.lessons })
+}
+
+pub fn split_title(heading: String) -> (String, String) {
+    case heading.last_index_of(" (SPEC ") {
+        Some(i) if heading.ends_with(")") -> (
+            heading.substring(0, i),
+            heading.substring(i + 2, heading.length() - 1)
+        )
+        _ -> (heading, "")
+    }
+}
+
+fn drop_while_not(lines: [String], stop: fn(String) -> Bool) -> [String] {
+    case lines {
+        [] -> []
+        [l, ..rest] -> if stop(l) { lines } else { drop_while_not(rest, stop) }
+    }
+}
+
+fn split_at(lines: [String], stop: fn(String) -> Bool) -> ([String], [String]) {
+    case lines.find_index(stop) {
+        Some(i) -> (lines.take(i), lines.drop(i))
+        None -> (lines, [])
+    }
+}
+
+fn sections(lines: [String], prefix: String) -> [Section] {
+    case lines {
+        [head, ..rest] if head.starts_with(prefix) -> {
+            let (body, after) = split_at(rest, fn(l) { l.starts_with(prefix) })
+            [
+                Section(head.substring(prefix.length(), head.length()).trim(), body),
+                ..sections(after, prefix)
+            ]
+        }
+        _ -> []
+    }
+}
+
+fn lesson(chapter: String, s: Section) -> Lesson {
+    case s {
+        Section(heading, body) -> {
+            let (title, spec) = split_title(heading)
+            let (prose, code, output) = extract(body, [], None, None)
+            {
+                chapter, title, spec, slug: markdown.slug(markdown.plain(title)), prose: prose.join(
+                    "\n"
+                ), code: code.unwrap_or(""), output: output.unwrap_or(
+                    ""
+                ), runnable: !code.unwrap_or("")
+                    .contains("extern \""),
+            }
+        }
+    }
+}
+
+fn fenced(lines: [String], acc: [String]) -> (String, [String]) {
+    case lines {
+        [] -> (acc.reverse().join("\n"), [])
+        [l, ..rest] if l.trim() == "```" -> (acc.reverse().join("\n"), rest)
+        [l, ..rest] -> fenced(rest, [l, ..acc])
+    }
+}
+
+fn extract(
+    lines: [String],
+    prose: [String],
+    code: Option(String),
+    output: Option(String)
+) -> ([String], Option(String), Option(String)) {
+    case lines {
+        [] -> (prose.reverse(), code, output)
+        [l, ..rest] if l.trim() == "```tody" and code.is_none() -> {
+            let (text, after) = fenced(rest, [])
+            extract(after, prose, Some(text), output)
+        }
+        [l, ..rest] if l.trim() == "```output" and output.is_none() and code.is_some() -> {
+            let (text, after) = fenced(rest, [])
+            extract(after, prose, code, Some(text))
+        }
+        [l, ..rest] -> extract(rest, [l, ..prose], code, output)
+    }
+}

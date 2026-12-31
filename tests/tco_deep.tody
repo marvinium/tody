@@ -1,0 +1,11 @@
+// OUTPUT: 500000500000
+
+import std/io
+
+fn sum_to(n, acc) {
+    if n == 0 { acc } else { sum_to(n - 1, acc + n) }
+}
+
+pub fn main() {
+    io.println(sum_to(1000000, 0))
+}

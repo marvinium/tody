@@ -1,0 +1,1801 @@
+import std/bytes
+import std/dict
+import std/file
+import std/hash/crc32
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+import lexer
+import parser
+import print
+import format
+import ast
+import diag
+import lint
+import aliases
+import infer
+import resolve
+import emit_scheme
+import mono
+import owned
+import core
+import core_print
+import core_json
+import macros
+import unparse
+
+pub type Cfg = { home: String, entry_dir: String }
+
+pub fn new_cfg(home) {
+    { home: home, entry_dir: "." }
+}
+
+pub fn with_entry(cfg, entry_path) {
+    { ..cfg, entry_dir: dirname_of(entry_path) }
+}
+
+pub fn join_path(dir, name) {
+    if dir == "." or dir == "" { name } else if dir == "/" { "/#{name}" } else { "#{dir}/#{name}" }
+}
+
+extern fn real_path(path: String) -> String = "tody_sys:realpath"
+
+extern fn machine_type() -> String = "tody_sys:machine_type"
+
+pub fn self_exe() {
+    process.env("TODY_EXE").unwrap_or("")
+}
+
+pub fn host_os() {
+    let mt = machine_type()
+    if mt.ends_with("osx") { "macos" } else if mt.ends_with("le") { "linux" } else { mt }
+}
+
+pub fn current_dir() {
+    process.cwd()
+}
+
+pub fn canonical_path(path) {
+    real_path(path)
+}
+
+pub fn is_home(dir) {
+    file.exists("#{dir}/std/io.tody") and file.exists("#{dir}/runtime/chez/core.ss")
+}
+
+pub fn find_home() {
+    let home = case process.env("TODY_HOME") {
+        Some(h) if h != "" -> h
+        _ -> {
+            let exe_dir = dirname_of(self_exe())
+            if exe_dir != "." and is_home(exe_dir) {
+                exe_dir
+            } else if exe_dir != "." and is_home("#{exe_dir}/..") {
+                "#{exe_dir}/.."
+            } else {
+                ""
+            }
+        }
+    }
+    if home == "." or home == "" or canonical_path(home) == canonical_path(current_dir()) {
+        ""
+    } else {
+        home
+    }
+}
+
+pub fn home_path(cfg, rel) {
+    if cfg.home == "" { rel } else { "#{cfg.home}/#{rel}" }
+}
+
+pub fn dirname_of(path) {
+    let parts = path.split("/")
+    let n = parts.length()
+    if n <= 1 {
+        "."
+    } else {
+        let dir = string.join(parts.take(n - 1), "/")
+        if dir == "" { "/" } else { dir }
+    }
+}
+
+pub fn resolve_import(cfg, from_dir, import_path) {
+    let rel = "#{import_path}.tody"
+    if import_path.starts_with("/") {
+        rel
+    } else {
+        resolve_relative(cfg, from_dir, import_path, rel)
+    }
+}
+
+fn resolve_relative(cfg, from_dir, import_path, rel) {
+    let os_rel = "#{import_path}_#{host_os()}.tody"
+    let both = fn(dir_of) { [dir_of(os_rel), dir_of(rel)] }
+    if import_path.starts_with("std/") {
+        let try_paths = both(fn(r) { home_path(cfg, r) })
+        resolve_first_existing(try_paths, 0, try_paths.length(), home_path(cfg, rel))
+    } else {
+        let first = join_path(from_dir, rel)
+        let try_paths = [
+            fn(r) { join_path(from_dir, r) },
+            fn(r) { join_path(cfg.entry_dir, r) },
+            fn(r) { home_path(cfg, "src/#{r}") }
+        ].flat_map(both)
+        resolve_first_existing(try_paths, 0, try_paths.length(), first)
+    }
+}
+
+pub fn resolve_first_existing(paths, i, n, fallback) {
+    if i >= n {
+        fallback
+    } else {
+        case list.get(paths, i) {
+            None -> fallback
+            Some(p) -> if file.exists(p) {
+                p
+            } else {
+                resolve_first_existing(paths, i + 1, n, fallback)
+            }
+        }
+    }
+}
+
+pub fn parse_text(src) {
+    parse_text_count_errors(src).0
+}
+
+pub fn parse_text_count_errors(src) {
+    let r = parse_file(new_cfg(find_home()), "", src)
+    (r.module, r.errors)
+}
+
+pub fn parse_file(cfg, disk, src) {
+    parse_lexed(cfg, disk, src, lexer.lex(src))
+}
+
+pub fn parse_lexed(_cfg, disk, src, toks) {
+    parser.parse_module(toks, src, disk)
+}
+
+pub fn module_alias(import_path) {
+    let parts = import_path.split("/")
+    parts.last().unwrap_or(import_path)
+}
+
+pub fn module_alias_with(import_path, alias_override) {
+    if alias_override == "" { module_alias(import_path) } else { alias_override }
+}
+
+pub fn report_lex_errors(toks, path, source) {
+    let ix = parser.line_index(source)
+    toks.filter(fn(t) { t.kind == lexer.TK_Error })
+        .each(fn(t) { diag.eprint(parser.span_diag(ix, path, "error", t.span, t.text, "")) })
+}
+
+pub fn with_file(path, on_src) {
+    case file.read(path) {
+        Err(e) -> {
+            io.print("error: cannot read ")
+            io.print(path)
+            io.print(": ")
+            io.println(e)
+            1
+        }
+        Ok(src) -> on_src(src)
+    }
+}
+
+pub fn prelude_env() {
+    infer.prelude_tenv()
+}
+
+pub fn build_infer_base(cfg, entries, dir, m) {
+    import_base(cfg, entries, imports_memo(cfg, entries, dict.new(), dir, m), dir, m)
+}
+
+pub fn infer_bases(cfg, entries) {
+    entries.fold(dict.new(), fn(memo, e) { module_memo(cfg, entries, memo, e) })
+}
+
+fn imports_memo(cfg, entries, memo, dir, m) {
+    m.decls.fold(memo, fn(acc, d) {
+        case d {
+            ast.Import(path, _, _) -> case find_entry(entries, resolve_import(cfg, dir, path)) {
+                Some(e) -> module_memo(cfg, entries, acc, e)
+                None -> acc
+            }
+            _ -> acc
+        }
+    })
+}
+
+fn module_memo(cfg, entries, memo, e: (_, _, _)) {
+    let (alias, disk, m) = e
+    if memo.has_key(disk) {
+        memo
+    } else {
+        let dir = dirname_of(disk)
+        let deps = imports_memo(cfg, entries, memo, dir, m)
+        let (view, rerrs) = infer_view(cfg, entries, dir, alias, m)
+        let base = infer.tenv_with_key(import_base(cfg, entries, deps, dir, m), alias)
+        let (env, refine_errs) = infer.module_self_env(view, base)
+        deps.insert(disk, { view: view, rerrs: rerrs, env: env, refine_errs: refine_errs })
+    }
+}
+
+pub fn import_base(cfg, entries, memo, dir, m) {
+    m.decls.fold(prelude_env(), fn(env, d) {
+        case d {
+            ast.Import(path, alias_override, _) -> {
+                let alias = module_alias_with(path, alias_override)
+                case find_entry(entries, resolve_import(cfg, dir, path)) {
+                    Some(e) -> case memo.get(e.1) {
+                        Some(mm) if infer.module_needs_refine(e.2) -> infer.tenv_add_import_refined(
+                            env,
+                            alias,
+                            module_alias(path),
+                            mm.view,
+                            mm.env
+                        )
+                        Some(mm) -> infer.tenv_add_import(
+                            env,
+                            alias,
+                            module_alias(path),
+                            mm.view,
+                            mm.env
+                        )
+                        None -> env
+                    }
+                    None -> env
+                }
+            }
+            _ -> env
+        }
+    })
+}
+
+pub fn infer_view(cfg, entries, dir, key, m) {
+    let (view, errs) = resolve.resolve_module(
+        key,
+        aliases.expand_module_aliases(m),
+        direct_imports(cfg, entries, dir, m),
+        resolve.alias_table(entries.map(fn(e: (_, _, _)) { (e.0, e.2) }))
+    )
+    (view, errs.append(runtime_binding_errs(cfg, dir, m)))
+}
+
+fn runtime_binding_errs(cfg, dir, m) {
+    if may_bind_runtime(cfg, dir) {
+        []
+    } else {
+        m.decls.flat_map(fn(d) {
+            case d {
+                ast.Extern_Fn(_, name, _, _, _, "", _, sp) if sp.end > 0 -> [
+                    {
+                        span: sp,
+                        msg: "`extern fn #{name}` binds a runtime procedure, which only std may do; call C with `extern \"lib\" fn`"
+                    }
+                ]
+                _ -> []
+            }
+        })
+    }
+}
+
+fn may_bind_runtime(cfg, dir) {
+    let real = canonical_path(dir)
+    ["std", "src"].any(fn(sub) {
+        let root = canonical_path(home_path(cfg, sub))
+        real == root or real.starts_with("#{root}/")
+    })
+}
+
+fn disk_entries(cfg, dir, m) {
+    collect_loop(cfg, [("", "#{dir}/%entry.tody", m)], 0, 0).0
+}
+
+pub fn infer_view_disk(cfg, dir, key, m) {
+    infer_view(cfg, disk_entries(cfg, dir, m), dir, key, m)
+}
+
+fn direct_imports(cfg, entries, dir, m) {
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Import(path, alias_override, _) -> {
+                let disk = resolve_import(cfg, dir, path)
+                case find_entry(entries, disk) {
+                    Some(e) -> [
+                        {
+                            alias: module_alias_with(path, alias_override),
+                            key: module_alias(path),
+                            m: e.2
+                        }
+                    ]
+                    None -> []
+                }
+            }
+            _ -> []
+        }
+    })
+}
+
+pub fn build_infer_base_disk(cfg, dir, m) {
+    build_infer_base(cfg, disk_entries(cfg, dir, m), dir, m)
+}
+
+pub fn import_exports(cfg, entries, dir, m) {
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Import(path, _, _) -> {
+                let disk = resolve_import(cfg, dir, path)
+                case find_entry(entries, disk) {
+                    Some(e) -> {
+                        let (_, _, imp) = e
+                        [(path, lint.bare_exports(imp))]
+                    }
+                    None -> []
+                }
+            }
+            _ -> []
+        }
+    })
+}
+
+pub fn import_exports_disk(cfg, dir, m) {
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Import(path, _, _) -> case file.read(resolve_import(cfg, dir, path)) {
+                Ok(isrc) -> [
+                    (
+                        path,
+                        lint.bare_exports(
+                            parse_file(cfg, resolve_import(cfg, dir, path), isrc).module
+                        )
+                    )
+                ]
+                Err(_) -> []
+            }
+            _ -> []
+        }
+    })
+}
+
+pub fn cmd_check(cfg0, path) {
+    let cfg = with_entry(cfg0, path)
+    with_file(path, fn(src) {
+        let toks = lexer.lex(src)
+        let bad = toks.filter(fn(t) { t.kind == lexer.TK_Error }).length()
+        if bad > 0 {
+            io.print("LEX!  ")
+            io.println(path)
+            let _ = report_lex_errors(toks, path, src)
+            1
+        } else {
+            let parsed = parse_lexed(cfg, path, src, toks)
+            let (mod, parse_errs) = (parsed.module, parsed.errors)
+            if parse_errs > 0 {
+                io.print("PARSE ")
+                io.print(path)
+                io.print("  (")
+                io.print(string.show(parse_errs))
+                io.println(" parse errors)")
+                1
+            } else {
+                let (entries, import_parse_errs) = collect_transitive(cfg, path)
+                if import_parse_errs > 0 {
+                    io.print("FAIL  ")
+                    io.print(path)
+                    io.print("  (")
+                    io.print(string.show(import_parse_errs))
+                    io.println(" errors in imported modules)")
+                    1
+                } else if report_import_cycle(cfg, cfg.entry_dir, mod) > 0 {
+                    io.print("FAIL  ")
+                    io.println(path)
+                    1
+                } else {
+                    check_parsed(cfg, path, src, mod, entries)
+                }
+            }
+        }
+    })
+}
+
+fn check_parsed(cfg, path, src, checked, entries) {
+    let ibase = build_infer_base_disk(cfg, cfg.entry_dir, checked)
+    let _w = lint.print_warnings_with(
+        checked,
+        src,
+        path,
+        import_exports_disk(cfg, cfg.entry_dir, checked)
+    )
+    let (view, rerrs) = infer_view_disk(cfg, cfg.entry_dir, "", checked)
+    let _pw = print_infer_warns(src, path, infer.warnings_with_env(view, ibase))
+    let errs = rerrs.append(infer.check_module_with_env(view, ibase))
+    let import_errs = local_import_errors(cfg, entries)
+    let total = import_errs.fold(errs.length(), fn(n, de: (_, _)) { n + de.1.length() })
+    if total == 0 {
+        io.print("OK    ")
+        io.print(path)
+        io.print("  (")
+        io.print(string.show(checked.decls.length()))
+        io.println(" decls)")
+        0
+    } else {
+        let _pe = print_infer_diags(src, path, "error", errs)
+        let _pi = import_errs.each(fn(de) {
+            let (disk, ierrs) = de
+            print_infer_diags(file.read(disk).unwrap_or(""), disk, "error", ierrs)
+        })
+        io.print("FAIL  ")
+        io.print(path)
+        io.print("  (")
+        io.print(string.show(total))
+        io.println(" tc errors)")
+        1
+    }
+}
+
+fn local_import_errors(cfg, entries) {
+    let local = entries.filter(fn(e: (_, _, _)) {
+        e.0 != "" and !may_bind_runtime(cfg, dirname_of(e.1))
+    })
+    if local.is_empty() {
+        []
+    } else {
+        let memo = infer_bases(cfg, entries)
+        local.map(fn(e: (_, _, _)) { (e.1, memo_errs(memo, e.1)) })
+            .filter(fn(de: (_, _)) { !de.1.is_empty() })
+    }
+}
+
+pub fn cmd_sig(cfg0, path) {
+    let cfg = with_entry(cfg0, path)
+    with_file(path, fn(src) {
+        let parsed = parse_file(cfg, path, src)
+        if parsed.errors > 0 or
+            report_missing_imports(cfg, cfg.entry_dir, parsed.module) > 0 or
+            report_import_cycle(cfg, cfg.entry_dir, parsed.module) > 0 {
+            1
+        } else {
+            let ibase = build_infer_base_disk(cfg, cfg.entry_dir, parsed.module)
+            let (view, rerrs) = infer_view_disk(cfg, cfg.entry_dir, "", parsed.module)
+            let errs = rerrs.append(infer.check_module_with_env(view, ibase))
+            if errs.length() > 0 {
+                let _pe = print_infer_diags(src, path, "error", errs)
+                1
+            } else {
+                infer.signatures(view, ibase).each(io.println)
+                0
+            }
+        }
+    })
+}
+
+pub fn collect_transitive(cfg, entry_path) {
+    case file.read(entry_path) {
+        Err(_) -> ([], 0)
+        Ok(src) -> {
+            let parsed = parse_file(cfg, entry_path, src)
+            collect_loop(cfg, [("", entry_path, parsed.module)], parsed.errors, 0)
+        }
+    }
+}
+
+pub fn collect_loop(cfg, acc, errs, i) {
+    let n = acc.length()
+    if i >= n {
+        (acc, errs)
+    } else {
+        let entry = acc.get(i).unwrap_or(("", "", { decls: [], expansions: [] }))
+        let (_, from_disk, m) = entry
+        let from_dir = dirname_of(from_disk)
+        let (new_acc, new_errs) = m.decls.fold((acc, errs), fn(state, d) {
+            let (a, e) = state
+            case d {
+                ast.Import(path, alias_override, _) -> {
+                    let disk = resolve_import(cfg, from_dir, path)
+                    if has_path(a, disk) {
+                        (a, e)
+                    } else {
+                        case file.read(disk) {
+                            Err(_) -> {
+                                let _ = io.eprintln("error: module '#{path}' not found")
+                                (a, e + 1)
+                            }
+                            Ok(src) -> {
+                                let toks = lexer.lex(src)
+                                let bad = toks.filter(fn(t) { t.kind == lexer.TK_Error }).length()
+                                if bad > 0 {
+                                    (a, e)
+                                } else {
+                                    let parsed = parse_lexed(cfg, disk, src, toks)
+                                    let (imp_mod, perr) = (parsed.module, parsed.errors)
+                                    let alias = module_alias(path)
+                                    (a.append([(alias, disk, imp_mod)]), e + perr)
+                                }
+                            }
+                        }
+                    }
+                }
+                _ -> (a, e)
+            }
+        })
+        collect_loop(cfg, new_acc, new_errs, i + 1)
+    }
+}
+
+pub fn has_path(entries, p) {
+    find_entry(entries, p).is_some()
+}
+
+fn spelled_absolute(path) {
+    path.starts_with("/") and !path.contains("/std/")
+}
+
+fn find_entry(entries, disk) {
+    case entries.find(fn(e: (_, _, _)) { e.1 == disk }) {
+        Some(e) -> Some(e)
+        None -> if spelled_absolute(disk) or entries.any(fn(e) { spelled_absolute(e.1) }) {
+            let real = canonical_path(disk)
+            entries.find(fn(e) {
+                e.1 == real or (!e.1.starts_with("/") and canonical_path(e.1) == real)
+            })
+        } else {
+            None
+        }
+    }
+}
+
+pub fn report_missing_imports(cfg, dir, m) {
+    m.decls.fold(0, fn(acc, d) {
+        case d {
+            ast.Import(path, _, _) -> if file.exists(resolve_import(cfg, dir, path)) {
+                acc
+            } else {
+                let _ = io.eprintln("error: module '#{path}' not found")
+                acc + 1
+            }
+            _ -> acc
+        }
+    })
+}
+
+pub fn import_cycle(cfg, entries) -> Option(String) {
+    case entries.first() {
+        None -> None
+        Some(e) -> {
+            let (_, cycle) = cycle_from(cfg, entries, [], dict.new(), e.1)
+            if cycle.is_empty() {
+                None
+            } else {
+                let names = cycle.map(fn(disk) {
+                    case find_entry(entries, disk) {
+                        Some(e) -> cycle_name(e)
+                        None -> disk
+                    }
+                })
+                Some("import cycle: #{string.join(names, " -> ")}")
+            }
+        }
+    }
+}
+
+fn cycle_name(e: (String, String, _)) -> String {
+    if e.0 == "" {
+        let file = module_alias(e.1)
+        if file.ends_with(".tody") { file.substring(0, file.length() - 5) } else { file }
+    } else {
+        e.0
+    }
+}
+
+fn cycle_from(cfg, entries, path: [String], done, disk: String) {
+    if done.has_key(disk) {
+        (done, [])
+    } else {
+        case path.find_index(fn(p) { p == disk }) {
+            Some(i) -> (done, path.drop(i).append([disk]))
+            None -> case find_entry(entries, disk) {
+                None -> (done.insert(disk, true), [])
+                Some(e) -> {
+                    let below = path.append([disk])
+                    let (seen, cycle) = imported_disks(cfg, entries, e)
+                        .fold((done, []), fn(st, dep) {
+                            let (d, c) = st
+                            if c.is_empty() { cycle_from(cfg, entries, below, d, dep) } else { st }
+                        })
+                    (if cycle.is_empty() { seen.insert(disk, true) } else { seen }, cycle)
+                }
+            }
+        }
+    }
+}
+
+fn imported_disks(cfg, entries, e: (_, String, _)) -> [String] {
+    let dir = dirname_of(e.1)
+    e.2.decls.flat_map(fn(d) {
+        case d {
+            ast.Import(path, _, _) -> case find_entry(entries, resolve_import(cfg, dir, path)) {
+                Some(dep) -> [dep.1]
+                None -> []
+            }
+            _ -> []
+        }
+    })
+}
+
+pub fn report_import_cycle(cfg, dir, m) -> Int {
+    case import_cycle(cfg, disk_entries(cfg, dir, m)) {
+        Some(msg) -> {
+            let _ = io.eprintln("error: #{msg}")
+            1
+        }
+        None -> 0
+    }
+}
+
+pub fn main_returns_int(m) {
+    m.decls.any(fn(d) {
+        case d {
+            ast.Fn(_, name, _, ret, _, _, _) -> name == "main" and is_int_ann(ret)
+            _ -> false
+        }
+    })
+}
+
+pub fn is_int_ann(t) {
+    case t {
+        ast.Named(n, _, _) -> n == "Int"
+        _ -> false
+    }
+}
+
+const TEST_ENTRY: String = "__test_main"
+
+fn test_names(m) {
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Const(_, name, _, _, sp) if name.starts_with(macros.TEST_PREFIX) -> [(name, sp)]
+            _ -> []
+        }
+    })
+}
+
+pub fn count_test_decls(m) {
+    test_names(m).length()
+}
+
+pub fn module_has_main(m) {
+    m.decls.any(fn(d) {
+        case d {
+            ast.Fn(_, name, _, _, _, _, _) -> name == "main"
+            _ -> false
+        }
+    })
+}
+
+fn with_test_entry(m) {
+    let tests = test_names(m)
+    if tests.is_empty() {
+        m
+    } else {
+        let sp0 = { start: 0, end: 0, expn: 0 }
+        let calls = tests.map(fn(t) {
+            let (name, sp) = t
+            let field = fn(i) { ast.Field(ast.Var(name, sp), i, sp) }
+            ast.Call(ast.Var("__rt_run_test", sp), [field("1"), field("0")], sp)
+        })
+        let summary_call = ast.Call(ast.Var("__rt_test_summary", sp0), [], sp0)
+        let main_body = calls.append([summary_call])
+        let ext_run = ast.Extern_Fn(
+            false,
+            "__rt_run_test",
+            [
+                { name: "body", ann: ast.FnType([], ast.Unit(sp0), sp0) },
+                { name: "name", ann: ast.Named("String", [], sp0) }
+            ],
+            ast.Unit(sp0),
+            "tody_run_test",
+            "",
+            0,
+            sp0
+        )
+        let ext_sum = ast.Extern_Fn(
+            false,
+            "__rt_test_summary",
+            [],
+            ast.Named("Int", [], sp0),
+            "tody_test_summary",
+            "",
+            0,
+            sp0
+        )
+        let main_decl = ast.Fn(true, TEST_ENTRY, [], ast.Named("Int", [], sp0), [], main_body, sp0)
+        { ..m, decls: m.decls.append([ext_run, ext_sum, main_decl]) }
+    }
+}
+
+fn with_entry_tests(entries) {
+    list.map(entries, fn(e) {
+        let (alias, disk, m) = e
+        if alias == "" { (alias, disk, with_test_entry(m)) } else { e }
+    })
+}
+
+fn without_tests(entries) {
+    list.map(entries, fn(e) {
+        let (alias, disk, m) = e
+        let decls = list.filter(m.decls, fn(d) {
+            case d {
+                ast.Const(_, name, _, _, _) -> !name.starts_with(macros.TEST_PREFIX)
+                _ -> true
+            }
+        })
+        (alias, disk, { ..m, decls: decls })
+    })
+}
+
+pub fn print_infer_diags(src, path, sev, ds) {
+    let ix = parser.line_index(if ds.is_empty() { "" } else { src })
+    ds.each(fn(w) {
+        diag.eprint(parser.span_diag(ix, path, sev, w.span, w.msg, import_hint(w.msg)))
+    })
+}
+
+const NO_FUNCTION: String = "no function `"
+
+pub fn with_import_hint(msg) {
+    let hint = import_hint(msg)
+    if hint == "" { msg } else { "#{msg}; #{hint}" }
+}
+
+fn import_hint(msg) {
+    if msg.starts_with(NO_FUNCTION) {
+        method_import_hint(quoted_after(msg, NO_FUNCTION, "`"))
+    } else if msg.starts_with(UNKNOWN_VARIABLE) and !msg.contains(DID_YOU_MEAN) {
+        prefix_import_hint(quoted_after(msg, UNKNOWN_VARIABLE, "'"))
+    } else if msg.starts_with(UNKNOWN_NAME) and msg.ends_with(NOT_IMPORTED) {
+        let qualified = msg.substring(UNKNOWN_NAME.length(), msg.index_of(":").unwrap_or(0))
+        let mod = qualified.substring(0, qualified.index_of(".").unwrap_or(0))
+        let name = qualified.substring(mod.length() + 1, qualified.length())
+        if std_modules_with(name).contains(mod) { "add `import std/#{mod}`" } else { "" }
+    } else {
+        ""
+    }
+}
+
+const UNKNOWN_VARIABLE: String = "unknown variable '"
+
+const DID_YOU_MEAN: String = "Did you mean"
+
+const UNKNOWN_NAME: String = "unknown name "
+
+const NOT_IMPORTED: String = "is not imported"
+
+fn quoted_after(msg: String, opening: String, closing: String) -> String {
+    let rest = msg.substring(opening.length(), msg.length())
+    rest.substring(0, rest.index_of(closing).unwrap_or(0))
+}
+
+fn method_import_hint(name) {
+    case std_modules_with(name) {
+        [] -> ""
+        [m] -> "`#{name}` is in std/#{m}: add `import std/#{m}`"
+        mods -> "`#{name}` is in #{std_list(mods)}: import the one for this value"
+    }
+}
+
+fn prefix_import_hint(name) {
+    case std_modules_with(name) {
+        [] -> ""
+        [m] -> "`#{name}` is in std/#{m}: write `#{m}.#{name}` and add `import std/#{m}`"
+        mods -> "`#{name}` is in #{std_list(mods)}: write it with the prefix of the one you mean"
+    }
+}
+
+fn std_list(mods) {
+    mods.map(fn(m) { "std/" + m }).join(", ")
+}
+
+fn std_modules_with(name) {
+    let dir = home_path(new_cfg(find_home()), "std")
+    file.list_dir(dir)
+        .unwrap_or([])
+        .filter(fn(f) { f.ends_with(".tody") })
+        .filter(fn(f) {
+            let text = file.read("#{dir}/#{f}").unwrap_or("")
+            text.contains("\npub fn #{name}(") or text.contains("\npub extern fn #{name}(")
+        })
+        .map(fn(f) { f.substring(0, f.length() - 5).replace("_linux", "").replace("_macos", "") })
+        .sort_by(fn(a, b) { a < b })
+}
+
+pub fn print_infer_warns(src, path, warns) {
+    print_infer_diags(src, path, "warning", warns)
+}
+
+pub fn infer_diags_to(src, sev, code, ds) {
+    let ix = parser.line_index(if list.is_empty(ds) { "" } else { src })
+    ds.map(fn(w) {
+        let (line, col) = parser.index_line_col(ix, w.span.start)
+        {
+            severity: sev,
+            code: code,
+            line: line,
+            col: col,
+            end_line: line,
+            end_col: col,
+            message: with_import_hint(w.msg)
+        }
+    })
+}
+
+pub fn frontend_diagnostics(cfg, entries, memo, mod, entry_src) {
+    let entry_disk = entries.find(fn(e: (_, _, _)) { e.0 == "" }).map(fn(e) { e.1 }).unwrap_or("")
+    let _w = lint.print_warnings_with(
+        mod,
+        entry_src,
+        entry_disk,
+        import_exports(cfg, entries, cfg.entry_dir, mod)
+    )
+    let _pw = case memo.get(entry_disk) {
+        Some(mm) -> print_infer_warns(entry_src, entry_disk, infer.warnings_in(mm.view, mm.env))
+        None -> ()
+    }
+    let entry_errs = memo_errs(memo, entry_disk)
+    let import_errs = entries.filter(fn(e: (_, _, _)) { e.0 != "" })
+        .map(fn(e) { (e.1, memo_errs(memo, e.1)) })
+        .filter(fn(de: (_, _)) { !de.1.is_empty() })
+    let total = import_errs.fold(entry_errs.length(), fn(n, de: (_, _)) { n + de.1.length() })
+    if total > 0 {
+        let _pe = print_infer_diags(entry_src, entry_disk, "error", entry_errs)
+        let _pi = import_errs.each(fn(de) {
+            let (disk, errs) = de
+            print_infer_diags(file.read(disk).unwrap_or(""), disk, "error", errs)
+        })
+        io.print("error: type check failed (")
+        io.print(string.show(total))
+        io.println(" errors)")
+        total
+    } else {
+        0
+    }
+}
+
+fn memo_errs(memo, disk) {
+    case dict.get(memo, disk) {
+        Some(mm) -> mm.rerrs.append(infer.check_module_in(mm.view, (mm.env, mm.refine_errs)))
+        None -> []
+    }
+}
+
+pub fn sh_quote(s) {
+    "'#{s.replace("'", "'\\''")}'"
+}
+
+pub fn lookup_entry_module(entries) {
+    let n = list.length(entries)
+    lookup_entry_at(entries, 0, n)
+}
+
+pub fn lookup_entry_at(entries, i, n) {
+    if i >= n {
+        None
+    } else {
+        case list.get(entries, i) {
+            None -> None
+            Some(e) -> {
+                let (alias, _, m) = e
+                if alias == "" { Some(m) } else { lookup_entry_at(entries, i + 1, n) }
+            }
+        }
+    }
+}
+
+pub fn test_block_count_of(cfg, path) {
+    case file.read(path) {
+        Err(_) -> 0
+        Ok(src) -> count_test_decls(parse_file(with_entry(cfg, path), path, src).module)
+    }
+}
+
+pub fn run_test_files(cfg, files, coverage) {
+    let exe = "/tmp/tody_test_#{process.pid()}"
+    let counts = "#{exe}.cov"
+    let many = files.length() > 1
+    let ins = if coverage { Coverage } else { Plain }
+    let (failed, hits) = files.fold((0, dict.new()), fn(acc, path) {
+        let (fails, seen) = acc
+        let _ = if many { io.println("Running #{path}") }
+        let (rc, seen2) = if test_block_count_of(cfg, path) == 0 {
+            io.eprintln("error: #{path}: no test blocks")
+            (1, seen)
+        } else {
+            case build_mods(cfg, path, exe, true, ins) {
+                Err(_) -> (1, seen)
+                Ok(_) if !coverage -> (process.run(sh_quote(exe)).unwrap_or(1), seen)
+                Ok(mods) -> {
+                    let _ = file.delete(counts)
+                    let code = process.run(
+                        "env TODY_COVERAGE_OUT=#{sh_quote(counts)} #{sh_quote(exe)}"
+                    )
+                        .unwrap_or(1)
+                    let with_lines = mods.fold(seen, fn(d, mi) { add_code_lines(d, mi) })
+                    (code, merge_line_counts(with_lines, file.read(counts).unwrap_or("")))
+                }
+            }
+        }
+        (if rc == 0 { fails } else { fails + 1 }, seen2)
+    })
+    let _ = if process.env("TODY_KEEP_ARTIFACTS") != Some("1") {
+        process.run("rm -f #{sh_quote(exe)} #{sh_quote(counts)}")
+    } else {
+        Ok(0)
+    }
+    let _ = if coverage { print_coverage(cfg, hits) }
+    if failed > 0 {
+        io.eprintln("--- test files: #{failed} FAILED ---")
+        1
+    } else {
+        0
+    }
+}
+
+fn add_code_lines(seen, mi) {
+    if mi.src_id < 0 {
+        seen
+    } else {
+        let path = canonical_path(mi.disk)
+        let lines = emit_scheme.code_lines(mi)
+            .fold(seen.get(path).unwrap_or(dict.new()), fn(d, l) {
+                if d.has_key(l) { d } else { d.insert(l, 0) }
+            })
+        seen.insert(path, lines)
+    }
+}
+
+fn merge_line_counts(seen, text) {
+    text.lines()
+        .fold(seen, fn(acc, line) {
+            case line.split("\t") {
+                [count, raw, ln] -> case count.parse_int(), ln.parse_int() {
+                    Some(c), Some(l) -> {
+                        let path = canonical_path(raw)
+                        let lines = acc.get(path).unwrap_or(dict.new())
+                        let before = lines.get(l).unwrap_or(0)
+                        acc.insert(path, lines.insert(l, if c > before { c } else { before }))
+                    }
+                    _, _ -> acc
+                }
+                _ -> acc
+            }
+        })
+}
+
+fn print_coverage(cfg, hits) {
+    let std_dir = "#{canonical_path(home_path(cfg, "std"))}/"
+    let shown = hits.keys().filter(fn(p) { !p.starts_with(std_dir) }).sort_by(fn(a, b) { a < b })
+    io.println("coverage (lines with code that ran / lines with code):")
+    shown.each(fn(path) {
+        let lines = hits.get(path).unwrap_or(dict.new())
+        let all = lines.keys().sort_by(fn(a, b) { a < b })
+        let missed = all.filter(fn(l) { lines.get(l).unwrap_or(0) == 0 })
+        let ran = all.length() - missed.length()
+        let pct = if all.is_empty() { 100 } else { ran * 1000 / all.length() }
+        let shown_pct = "#{pct / 10}.#{pct % 10}%"
+        let rel = if path.starts_with("#{process.cwd()}/") {
+            path.substring(process.cwd().length() + 1, path.length())
+        } else {
+            path
+        }
+        let tail = if missed.is_empty() { "" } else { "  not run: #{line_ranges(missed)}" }
+        io.println("  #{rel}  #{shown_pct} (#{ran}/#{all.length()})#{tail}")
+    })
+}
+
+fn line_ranges(lines) {
+    let groups = lines.fold([], fn(acc, l) {
+        case acc {
+            [(lo, hi), ..rest] if hi + 1 == l -> [(lo, l), ..rest]
+            _ -> [(l, l), ..acc]
+        }
+    })
+    string.join(
+        groups.reverse()
+            .map(fn(g: (Int, Int)) { if g.0 == g.1 { "#{g.0}" } else { "#{g.0}-#{g.1}" } }),
+        ", "
+    )
+}
+
+pub fn cmd_check_json(cfg0, path) {
+    let cfg = with_entry(cfg0, path)
+    case file.read(path) {
+        Err(e) -> {
+            io.print("{\"file\":\"")
+            io.print(json_escape(path))
+            io.print(
+                "\",\"ok\":false,\"diagnostics\":[{\"severity\":\"error\",\"code\":\"io_error\",\"range\":{\"start\":{\"line\":0,\"col\":0},\"end\":{\"line\":0,\"col\":0}},\"message\":\""
+            )
+            io.print(json_escape("cannot read #{path}: #{e}"))
+            io.println("\"}]}")
+            1
+        }
+        Ok(src) -> {
+            let toks = lexer.lex(src)
+            let bad = toks.filter(fn(t) { t.kind == lexer.TK_Error }).length()
+            if bad > 0 {
+                let diags = lex_error_diags(toks, src, [])
+                emit_diag_json(path, false, diags)
+                1
+            } else {
+                let mod = parse_lexed(cfg, path, src, toks).module
+                let imports = import_diags(cfg, mod, src)
+                if !imports.is_empty() {
+                    emit_diag_json(path, false, imports)
+                    1
+                } else {
+                    check_json_module(cfg, path, src, mod)
+                }
+            }
+        }
+    }
+}
+
+fn check_json_module(cfg, path, src, mod) {
+    let ibase = build_infer_base_disk(cfg, cfg.entry_dir, mod)
+    let warnings = lint.collect_warning_diagnostics_with(
+        mod,
+        src,
+        import_exports_disk(cfg, cfg.entry_dir, mod)
+    )
+    let (view, rerrs) = infer_view_disk(cfg, cfg.entry_dir, "", mod)
+    let pat_warns = infer_diags_to(
+        src,
+        "warning",
+        "non_exhaustive_match",
+        infer.warnings_with_env(view, ibase)
+    )
+    let inf_errs = rerrs.append(infer.check_module_with_env(view, ibase))
+    let errors = infer_diags_to(src, "error", "type_error", inf_errs)
+    let tc_ok = inf_errs.length() == 0
+    let all_diags = warnings.append(pat_warns.append(errors))
+    emit_diag_json(path, tc_ok, all_diags)
+    if tc_ok { 0 } else { 1 }
+}
+
+pub fn source_diagnostics(cfg0, path, src) {
+    let cfg = with_entry(cfg0, path)
+    let toks = lexer.lex(src)
+    if toks.any(fn(t) { t.kind == lexer.TK_Error }) {
+        lex_error_diags(toks, src, [])
+    } else {
+        let parsed = parse_lexed(cfg, path, src, toks)
+        let mod = parsed.module
+        let imports = import_diags(cfg, mod, src)
+        if parsed.errors > 0 {
+            fault_diags(src, parsed).append(imports)
+        } else if !imports.is_empty() {
+            imports
+        } else {
+            let ibase = build_infer_base_disk(cfg, cfg.entry_dir, mod)
+            let warnings = lint.collect_warning_diagnostics_with(
+                mod,
+                src,
+                import_exports_disk(cfg, cfg.entry_dir, mod)
+            )
+            let (view, rerrs) = infer_view_disk(cfg, cfg.entry_dir, "", mod)
+            let pat_warns = infer_diags_to(
+                src,
+                "warning",
+                "non_exhaustive_match",
+                infer.warnings_with_env(view, ibase)
+            )
+            let errors = infer_diags_to(
+                src,
+                "error",
+                "type_error",
+                rerrs.append(infer.check_module_with_env(view, ibase))
+            )
+            warnings.append(pat_warns.append(errors))
+        }
+    }
+}
+
+fn fault_diags(src, parsed) {
+    let ix = parser.line_index(src)
+    let shown = parsed.faults.map(fn(f) {
+        let (sp, msg) = f
+        let (line, col) = parser.index_line_col(ix, sp.start)
+        let (eline, ecol) = parser.index_line_col(ix, sp.end)
+        {
+            severity: "error",
+            code: "parse_error",
+            line: line,
+            col: col,
+            end_line: eline,
+            end_col: ecol,
+            message: msg
+        }
+    })
+    let unshown = parsed.errors - shown.length()
+    if unshown > 0 {
+        [
+            {
+                severity: "error",
+                code: "parse_error",
+                line: 1,
+                col: 1,
+                end_line: 1,
+                end_col: 1,
+                message: "#{unshown} more parse error(s)"
+            },
+            ..shown
+        ]
+    } else {
+        shown
+    }
+}
+
+fn import_diags(cfg, m, src) {
+    let ix = parser.line_index(src)
+    let at = fn(sp, code, message) {
+        let (line, col) = parser.index_line_col(ix, sp.start)
+        {
+            severity: "error",
+            code: code,
+            line: line,
+            col: col,
+            end_line: line,
+            end_col: col,
+            message: message
+        }
+    }
+    let missing = m.decls.flat_map(fn(d) {
+        case d {
+            ast.Import(path, _, sp) if !file.exists(resolve_import(cfg, cfg.entry_dir, path)) -> [
+                at(sp, "missing_module", "module '#{path}' not found")
+            ]
+            _ -> []
+        }
+    })
+    let first_import = m.decls.find(fn(d) {
+        case d {
+            ast.Import(_, _, _) -> true
+            _ -> false
+        }
+    })
+    let cycle = fn() { import_cycle(cfg, disk_entries(cfg, cfg.entry_dir, m)) }
+    case missing.is_empty(), first_import {
+        true, Some(ast.Import(_, _, sp)) -> case cycle() {
+            Some(msg) -> [at(sp, "import_cycle", msg)]
+            None -> []
+        }
+        _, _ -> missing
+    }
+}
+
+pub fn source_view(cfg0, path, src) {
+    let cfg = with_entry(cfg0, path)
+    let toks = lexer.lex(src)
+    if toks.any(fn(t) { t.kind == lexer.TK_Error }) {
+        None
+    } else {
+        let parsed = parse_lexed(cfg, path, src, toks)
+        let mod = parsed.module
+        if parsed.errors > 0 or !import_diags(cfg, mod, src).is_empty() {
+            None
+        } else {
+            let (view, _) = infer_view_disk(cfg, cfg.entry_dir, "", mod)
+            Some((mod, view, build_infer_base_disk(cfg, cfg.entry_dir, mod)))
+        }
+    }
+}
+
+pub fn lex_error_diags(toks, source, acc) {
+    let ix = parser.line_index(source)
+    acc.append(
+        toks.flat_map(fn(t) {
+            if t.kind == lexer.TK_Error {
+                let (line, col) = parser.index_line_col(ix, t.span.start)
+                [
+                    {
+                        severity: "error",
+                        code: "lex_error",
+                        line: line,
+                        col: col,
+                        end_line: line,
+                        end_col: col + string.length(t.text),
+                        message: t.text
+                    }
+                ]
+            } else {
+                []
+            }
+        })
+    )
+}
+
+pub fn emit_diag_json(path, ok, diags) {
+    let _ = io.print("{\"file\":\"")
+    let _ = io.print(json_escape(path))
+    let _ = io.print("\",\"ok\":")
+    let _ = io.print(if ok { "true" } else { "false" })
+    let _ = io.print(",\"diagnostics\":[")
+    let _ = emit_diag_array(diags, 0, diags.length())
+    io.println("]}")
+}
+
+pub fn emit_diag_array(diags, i, n) {
+    if i >= n {
+        io.print("")
+    } else {
+        let d = list.get(diags, i)
+            .unwrap_or(
+                {
+                    severity: "error",
+                    code: "internal",
+                    line: 0,
+                    col: 0,
+                    end_line: 0,
+                    end_col: 0,
+                    message: ""
+                }
+            )
+        let _ = if i > 0 { io.print(",") } else { io.print("") }
+        let _ = emit_one_diag(d)
+        emit_diag_array(diags, i + 1, n)
+    }
+}
+
+pub fn emit_one_diag(d) {
+    let _ = io.print("{\"severity\":\"")
+    let _ = io.print(d.severity)
+    let _ = io.print("\",\"code\":\"")
+    let _ = io.print(d.code)
+    let _ = io.print("\",\"range\":{\"start\":{\"line\":")
+    let _ = io.print(string.show(d.line))
+    let _ = io.print(",\"col\":")
+    let _ = io.print(string.show(d.col))
+    let _ = io.print("},\"end\":{\"line\":")
+    let _ = io.print(string.show(d.end_line))
+    let _ = io.print(",\"col\":")
+    let _ = io.print(string.show(d.end_col))
+    let _ = io.print("}},\"message\":\"")
+    let _ = io.print(json_escape(d.message))
+    io.print("\"}")
+}
+
+pub fn json_escape(s) {
+    json_escape_at(s, 0, s.length(), "")
+}
+
+pub fn json_escape_at(s, i, n, acc) {
+    if i >= n {
+        acc
+    } else {
+        case s.char_at(i) {
+            None -> acc
+            Some(c) -> {
+                let escaped = if c == "\"" {
+                    "\\\""
+                } else if c == "\\" {
+                    "\\\\"
+                } else if c == "\n" {
+                    "\\n"
+                } else if c == "\t" {
+                    "\\t"
+                } else if c == "\r" {
+                    "\\r"
+                } else {
+                    c
+                }
+                json_escape_at(s, i + 1, n, "#{acc}#{escaped}")
+            }
+        }
+    }
+}
+
+pub fn cmd_format(path) {
+    with_file(path, fn(src) {
+        if parse_lexed((), path, src, format.with_canonical_spelling(lexer.lex(src))).errors > 0 {
+            1
+        } else {
+            io.print(format.format_source(src))
+            0
+        }
+    })
+}
+
+pub fn cmd_dump(cfg, path) {
+    with_file(path, fn(src) {
+        let mod = parse_file(with_entry(cfg, path), path, src).module
+        io.println(print.print_module(mod))
+        0
+    })
+}
+
+pub fn chez_runtime_dir(cfg) {
+    home_path(cfg, "runtime/chez")
+}
+
+pub fn chez_boot_dir() {
+    process.env("TODY_CHEZ_BOOTDIR").unwrap_or("auto")
+}
+
+const CHEZ_NAMES: [String] = ["scheme", "chez", "chezscheme"]
+
+const CHEZ_INSTALL_HINT: String = "install it with `brew install chezscheme` (macOS) or `apt install chezscheme` (Debian/Ubuntu)"
+
+fn find_chez() -> Option(String) {
+    case process.env("TODY_CHEZ") {
+        Some(c) if c != "" -> Some(c)
+        _ -> {
+            let dirs = process.env("PATH").unwrap_or("").split(":").filter(fn(d) { d != "" })
+            CHEZ_NAMES.find(fn(name) { dirs.any(fn(d) { file.exists("#{d}/#{name}") }) })
+        }
+    }
+}
+
+fn with_chez(run: fn(String) -> Int) -> Int {
+    case find_chez() {
+        Some(chez) -> run(chez)
+        None -> {
+            io.eprintln(
+                "error: Chez Scheme not found (looked for #{string.join(CHEZ_NAMES, ", ")} on PATH; or set TODY_CHEZ)\n#{CHEZ_INSTALL_HINT}"
+            )
+            1
+        }
+    }
+}
+
+fn boot_asm(boot) {
+    let (section, u) = if host_os() == "macos" { ("__TEXT,__const", "_") } else { (".rodata", "") }
+    "    .section #{section}\n    .globl #{u}tody_boot_start\n    .globl #{u}tody_boot_end\n    .balign 16\n#{u}tody_boot_start:\n    .incbin \"#{boot}\"\n#{u}tody_boot_end:\n    .byte 0\n"
+}
+
+fn kernel_link_args(bootdir) {
+    let bundled = fn(lib, flag) {
+        let a = "#{bootdir}/#{lib}"
+        if file.exists(a) { sh_quote(a) } else { flag }
+    }
+    let compress = "#{bundled("liblz4.a", "-llz4")} #{bundled("libz.a", "-lz")}"
+    if host_os() == "macos" {
+        "#{compress} -liconv -lncurses -lm"
+    } else {
+        "#{compress} -lm -ldl -lpthread -luuid -lncurses -ltinfo"
+    }
+}
+
+fn checked_entries(cfg, entry_path, testing) {
+    let (raw_entries, parse_errs) = collect_transitive(cfg, entry_path)
+    let entries = if testing { with_entry_tests(raw_entries) } else { raw_entries }
+    let cycle = import_cycle(cfg, entries)
+    if parse_errs > 0 {
+        io.print("error: ")
+        io.print(string.show(parse_errs))
+        io.println(" parse error(s); aborting build.")
+        Err(1)
+    } else if cycle.is_some() {
+        let _ = io.eprintln("error: #{cycle.unwrap_or("")}")
+        Err(1)
+    } else if entries.length() == 0 {
+        io.print("error: cannot read entry file ")
+        io.println(entry_path)
+        Err(1)
+    } else {
+        case lookup_entry_module(entries) {
+            None -> {
+                let _ = io.println("error: no entry module")
+                Err(1)
+            }
+            Some(mod) -> {
+                let entry_src = case file.read(entry_path) {
+                    Ok(s) -> s
+                    Err(_) -> ""
+                }
+                let memo = infer_bases(cfg, entries)
+                if frontend_diagnostics(cfg, entries, memo, mod, entry_src) > 0 {
+                    Err(1)
+                } else {
+                    Ok((entries, mod, memo))
+                }
+            }
+        }
+    }
+}
+
+fn elaborate_entry(cfg, entries, memo, entry) {
+    let ctx = elab_context(cfg, entries, memo, entry)
+    infer.elaborate_module_in(ctx.view, ctx.env, ctx.alias)
+}
+
+fn elab_context(cfg, entries, memo, entry) {
+    let (alias, disk, m) = entry
+    let (view, _) = infer_view(cfg, entries, dirname_of(disk), alias, m)
+    let env = case memo.get(disk) {
+        Some(mm) -> mm.env
+        None -> infer.module_env_for(
+            view,
+            import_base(cfg, entries, memo, dirname_of(disk), m),
+            alias
+        )
+    }
+    { alias: alias, view: view, env: env }
+}
+
+fn elaborated_program(cfg0, entry_path, testing) {
+    let cfg = with_entry(cfg0, entry_path)
+    case checked_entries(cfg, entry_path, testing) {
+        Err(rc) -> Err(rc)
+        Ok((_, mod, _)) if !testing and !module_has_main(mod) -> {
+            let hint = if count_test_decls(mod) > 0 {
+                "; run its tests with `tody test`"
+            } else {
+                ""
+            }
+            io.println("error: #{entry_path} has no `main` function#{hint}")
+            Err(1)
+        }
+        Ok((checked, mod, memo)) -> {
+            let entries = if testing { checked } else { without_tests(checked) }
+            let ctxs = entries.map(fn(entry) { elab_context(cfg, entries, memo, entry) })
+            let elaborated = ctxs.map(fn(c) { infer.elaborate_module_reqs(c.view, c.env, c.alias) })
+            let cms = mono.specialize(
+                ctxs,
+                elaborated.map(fn(e) { e.0 }),
+                elaborated.flat_map(fn(e) { e.1 })
+            )
+            let mods = entries.zip_with(cms, fn(entry, cm) {
+                let (alias, disk, _) = entry
+                let src = case file.read(disk) {
+                    Ok(t) -> t
+                    Err(_) -> ""
+                }
+                emit_scheme.mod_info(alias, disk, src, cm)
+            })
+            Ok((mods, mod))
+        }
+    }
+}
+
+pub type Instrument {
+    Plain
+    ProfileGen
+    ProfileUse(data: String)
+    Coverage
+}
+
+fn instrument_args(ins) {
+    case ins {
+        Plain -> "none none"
+        ProfileGen -> "gen none"
+        ProfileUse(data) -> "use #{sh_quote(absolute(data))}"
+        Coverage -> "cov none"
+    }
+}
+
+fn absolute(path) {
+    if path.starts_with("/") { path } else { "#{process.cwd()}/#{path}" }
+}
+
+pub fn chez_frontend(cfg0, entry_path, testing) {
+    chez_frontend_for(cfg0, entry_path, testing, Plain)
+}
+
+fn chez_frontend_for(cfg0, entry_path, testing, ins) {
+    chez_frontend_mods(cfg0, entry_path, testing, ins).map(fn(r) { r.0 })
+}
+
+fn chez_frontend_mods(cfg0, entry_path, testing, ins) {
+    elaborated_program(cfg0, entry_path, testing)
+        .map(fn(program) {
+            let (plain, mod) = program
+            let mods = if ins == Plain { plain } else { emit_scheme.with_source_ids(plain) }
+            let text = if testing {
+                emit_scheme.emit_program(mods, TEST_ENTRY, true)
+            } else {
+                emit_scheme.emit_program(mods, "main", main_returns_int(mod))
+            }
+            (text, mods)
+        })
+}
+
+pub fn cmd_expand_core_json(cfg, path) {
+    case elaborated_program(cfg, path, false) {
+        Err(rc) -> rc
+        Ok((mods, mod)) -> {
+            let modules = mods.map(fn(mi) {
+                core_json.module(mi.alias, mi.disk, mi.lines, mi.src != "", mi.cm)
+            })
+            io.println(core_json.program(modules, "main", main_returns_int(mod)))
+            0
+        }
+    }
+}
+
+pub fn cmd_expand(cfg, path) {
+    with_file(path, fn(src) {
+        let parsed = parse_file(with_entry(cfg, path), path, src)
+        let (mod, errs) = (parsed.module, parsed.errors)
+        if errs > 0 {
+            1
+        } else {
+            io.print(format_expanded(string.join(unparse.decls(mod.decls), "\n\n")))
+            0
+        }
+    })
+}
+
+fn format_expanded(src) {
+    let cs = src.replace("%prelude:", "__tody_prelude__").chars()
+    let word = fn(x) {
+        x == "_" or (x >= "a" and x <= "z") or (x >= "A" and x <= "Z") or (x >= "0" and x <= "9")
+    }
+    let around = ["", ..cs].zip(cs.drop(1).append([""]))
+    let marked = cs.zip_with(around, fn(c, pn) {
+        if c == "%" and (word(pn.0) or word(pn.1)) { "__tody_pct__" } else { c }
+    })
+    let formatted = format.format_source(string.join(marked, ""))
+    formatted.replace("__tody_prelude__", "%prelude:").replace("__tody_pct__", "%")
+}
+
+pub fn cmd_expand_core(cfg0, path) {
+    let cfg = with_entry(cfg0, path)
+    case checked_entries(cfg, path, false) {
+        Err(rc) -> rc
+        Ok((entries, _, memo)) -> case entries.find(fn(e) { e.0 == "" }) {
+            None -> 1
+            Some(entry) -> {
+                io.print(core_print.module(elaborate_entry(cfg, entries, memo, entry)))
+                0
+            }
+        }
+    }
+}
+
+pub fn cmd_owned(cfg0, path) {
+    let cfg = with_entry(cfg0, path)
+    case checked_entries(cfg, path, true) {
+        Err(rc) -> rc
+        Ok((entries, _, memo)) -> {
+            let ctxs = entries.map(fn(entry) { elab_context(cfg, entries, memo, entry) })
+            let elaborated = ctxs.map(fn(c) { infer.elaborate_module_reqs(c.view, c.env, c.alias) })
+            let (_, sites) = mono.specialize_and_report(
+                ctxs,
+                elaborated.map(fn(e) { e.0 }),
+                elaborated.flat_map(fn(e) { e.1 })
+            )
+            let std_dir = home_path(cfg, "std") + "/"
+            entries.filter(fn(entry) {
+                !canonical_path(entry.1).starts_with(canonical_path(std_dir))
+            })
+                .each(fn(entry) {
+                    let (alias, disk, _) = entry
+                    let src = file.read(disk).unwrap_or("")
+                    owned_report(
+                        disk,
+                        parser.line_index(src),
+                        sites.filter(fn(st) { st.module == alias })
+                    )
+                        .each(fn(line) { io.println(line) })
+                })
+            0
+        }
+    }
+}
+
+fn owned_report(disk, ix, sites: [owned.Site]) -> [String] {
+    let starts = sites.map(fn(st: owned.Site) { st.span.start })
+        .unique()
+        .sort_by(fn(a, b) { a < b })
+    starts.flat_map(fn(start) {
+        let here = sites.filter(fn(st: owned.Site) { st.span.start == start })
+        let (line, col) = parser.index_line_col(ix, start)
+        let at = "#{disk}:#{line}:#{col}"
+        let op = here.first().map(fn(st: owned.Site) { st.op }).unwrap_or("set")
+        let in_place = here.filter(fn(st: owned.Site) { st.in_place })
+            .map(fn(st: owned.Site) { st.function })
+            .unique()
+        let copies = here.filter(fn(st: owned.Site) { !st.in_place })
+        if copies.is_empty() {
+            ["#{at}: #{op} in place in #{string.join(in_place, ", ")}"]
+        } else {
+            let also = if in_place.is_empty() {
+                ""
+            } else {
+                " (in place in #{string.join(in_place, ", ")})"
+            }
+            copies.map(fn(st: owned.Site) { st.function + "\t" + st.reason })
+                .unique()
+                .map(fn(fr) {
+                    let parts = fr.split("\t")
+                    "#{at}: #{op} copies in #{parts.first().unwrap_or("")}: #{parts.last().unwrap_or("")}#{also}"
+                })
+        }
+    })
+}
+
+pub fn cmd_emit(cfg, path) {
+    case chez_frontend(cfg, path, false) {
+        Err(rc) -> rc
+        Ok(text) -> {
+            io.print(text)
+            0
+        }
+    }
+}
+
+pub fn cmd_build(cfg, entry_path, out_exe, ins) {
+    build(cfg, entry_path, out_exe, false, ins)
+}
+
+pub fn cmd_run(cfg, entry_path, args) {
+    case chez_frontend(cfg, entry_path, false) {
+        Err(rc) -> rc
+        Ok(text) -> with_chez(fn(chez) {
+            let dir = run_cache_dir(entry_path)
+            let key = "#{runtime_stamp(cfg, chez)}\n#{text}"
+            let cached = file.exists("#{dir}/prog") and file.read("#{dir}/key") == Ok(key)
+            let rc = if cached { 0 } else { build_into_cache(cfg, chez, dir, text, key) }
+            if rc != 0 {
+                rc
+            } else {
+                case process.exec(["#{dir}/prog", ..args]) {
+                    Ok(code) -> if code < 0 { 128 - code } else { code }
+                    Err(e) -> {
+                        io.eprintln("error: cannot run #{dir}/prog: #{e}")
+                        1
+                    }
+                }
+            }
+        })
+    }
+}
+
+pub fn run_cache_dir(entry_path) {
+    let abs = if entry_path.starts_with("/") { entry_path } else { "#{process.cwd()}/#{entry_path}" }
+    let name = module_alias(abs).replace(".tody", "")
+    "#{cache_base()}/tody/run/#{name}-#{crc32.checksum(bytes.from_string(abs))}"
+}
+
+fn compile_main_c(rt, bootdir, main_o) {
+    if file.exists(main_o) {
+        Ok(())
+    } else {
+        let tmp = "#{main_o}.#{process.pid()}.o"
+        let cmd = "cc -O2 -c -o #{sh_quote(tmp)} #{sh_quote("#{rt}/main.c")} -I#{sh_quote(bootdir)}"
+        if process.run(cmd) == Ok(0) {
+            file.rename(tmp, main_o)
+        } else {
+            Err("cc failed on main.c")
+        }
+    }
+}
+
+fn cache_base() {
+    case process.env("XDG_CACHE_HOME") {
+        Some(d) if d != "" -> d
+        _ -> "#{process.env("HOME").unwrap_or("/tmp")}/.cache"
+    }
+}
+
+fn runtime_stamp(cfg, chez) {
+    let rt = chez_runtime_dir(cfg)
+    let files = file.list_dir(rt).unwrap_or([]).sort_by(fn(a, b) { a < b })
+    let stamps = files.map(fn(f) {
+        "#{f}:#{file.mtime_s("#{rt}/#{f}").unwrap_or(0)}:#{file.size("#{rt}/#{f}").unwrap_or(0)}"
+    })
+    [chez, chez_boot_dir(), process.env("TODY_CHEZ_OPT").unwrap_or("3"), ..stamps].join(" ")
+}
+
+fn build_into_cache(cfg, chez, dir, text, key) {
+    let tmp = "#{dir}/prog.#{process.pid()}"
+    let _ = process.run("mkdir -p #{sh_quote(dir)}")
+    case file.write("#{tmp}.ss", text) {
+        Err(e) -> {
+            io.eprintln("error: cannot write the run cache in #{dir}: #{e}")
+            1
+        }
+        Ok(_) -> {
+            let rc = run_chez_pipeline(cfg, chez, "#{tmp}.ss", "#{tmp}.chez", tmp, Plain)
+            if rc != 0 {
+                rc
+            } else {
+                let installed = file.rename(tmp, "#{dir}/prog")
+                    .flat_map(fn(_) { file.write("#{tmp}.key", key) })
+                    .flat_map(fn(_) { file.rename("#{tmp}.key", "#{dir}/key") })
+                case installed {
+                    Ok(_) -> 0
+                    Err(e) -> {
+                        io.eprintln("error: cannot update the run cache in #{dir}: #{e}")
+                        1
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn build(cfg, entry_path, out_exe, testing, ins) {
+    case build_mods(cfg, entry_path, out_exe, testing, ins) {
+        Ok(_) -> 0
+        Err(rc) -> rc
+    }
+}
+
+fn build_mods(cfg, entry_path, out_exe, testing, ins) {
+    chez_frontend_mods(cfg, entry_path, testing, ins)
+        .flat_map(fn(r) {
+            let (text, mods) = r
+            let rc = build_text(cfg, out_exe, text, ins)
+            if rc == 0 { Ok(mods) } else { Err(rc) }
+        })
+}
+
+fn build_text(cfg, out_exe, text, ins) {
+    with_chez(fn(chez) {
+        let ss_path = "#{out_exe}.ss"
+        case file.write(ss_path, text) {
+            Err(we) -> {
+                io.println("error: write .ss failed: #{we}")
+                1
+            }
+            Ok(_) -> run_chez_pipeline(cfg, chez, ss_path, "#{out_exe}.chez", out_exe, ins)
+        }
+    })
+}
+
+pub fn run_chez_pipeline(cfg, chez, ss_path, work, out_exe, ins) {
+    let rt = chez_runtime_dir(cfg)
+    let boot = "#{work}/app.boot"
+    let boot_s = "#{work}/boot.s"
+    let opt = process.env("TODY_CHEZ_OPT").unwrap_or("3")
+    let libcache = "#{cache_base()}/tody/rt/#{crc32.checksum(bytes.from_string(runtime_stamp(cfg, chez)))}"
+    let _ = process.run("mkdir -p #{sh_quote(work)} #{sh_quote(libcache)}")
+    let build_cmd = "#{chez} --script #{sh_quote("#{rt}/build.ss")} #{sh_quote(rt)} #{sh_quote(ss_path)} #{sh_quote(work)} #{sh_quote(boot)} #{sh_quote(chez_boot_dir())} #{opt} #{sh_quote(libcache)} #{instrument_args(ins)} >/dev/null"
+    if process.run(build_cmd) != Ok(0) {
+        io.println("error: chez compile failed")
+        1
+    } else {
+        let bootdir = file.read("#{work}/bootdir").unwrap_or("").trim()
+        let main_o = "#{file.read("#{work}/libdir").unwrap_or(work).trim()}/main.o"
+        let ready = file.write(boot_s, boot_asm(boot))
+            .map_err(fn(e) { "write boot.s failed: #{e}" })
+            .flat_map(fn(_) { compile_main_c(rt, bootdir, main_o) })
+        case ready {
+            Err(e) -> {
+                let _ = io.println("error: #{e}")
+                1
+            }
+            Ok(_) -> {
+                let cc_cmd = "cc -o #{sh_quote(out_exe)} #{sh_quote(main_o)} #{sh_quote(boot_s)} #{sh_quote("#{bootdir}/libkernel.a")} #{kernel_link_args(bootdir)}"
+                if process.run(cc_cmd) != Ok(0) {
+                    io.println("error: cc link failed")
+                    1
+                } else {
+                    if process.env("TODY_KEEP_ARTIFACTS") != Some("1") {
+                        let _ = process.run("rm -rf #{sh_quote(work)} #{sh_quote(ss_path)}")
+                        ()
+                    }
+                    0
+                }
+            }
+        }
+    }
+}
+
+pub fn dispatch_file(cmd_name, arg, run) {
+    if arg == "" {
+        io.print("error: '")
+        io.print(cmd_name)
+        io.println("' requires a FILE argument (run without arguments for usage)")
+        process.exit(2)
+    } else {
+        let rc = run(arg)
+        if rc != 0 { process.exit(rc) }
+    }
+}

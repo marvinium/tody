@@ -1,0 +1,7 @@
+// OUTPUT: Hello Alias
+import std/io as console
+import std/string as str
+
+pub fn main() {
+    console.println(" Hello".trim() + " Alias")
+}

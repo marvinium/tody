@@ -1,0 +1,11 @@
+// OUTPUT: panic at tests/a_panic_inside_an_inlined_callee_reports_the_callee_line.tody:6: ran out at 3
+// EXIT: 1
+import std/io
+
+fn count_while(n: Int, ok: fn(Int) -> Bool) -> Int {
+    if ok(n) { count_while(n + 1, ok) } else { panic("ran out at #{n}") }
+}
+
+pub fn main() {
+    io.println(count_while(0, fn(i) { i < 3 }))
+}

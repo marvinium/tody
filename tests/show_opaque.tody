@@ -1,0 +1,52 @@
+import std/io
+import std/dict
+import std/bytes
+import std/file
+import std/process
+import std/list
+import std/string
+
+type Item = { name: String, tags: dict.Dict(String, Int) }
+
+// OUTPUT: dict.from_list([])
+// OUTPUT: dict.from_list([("a", 1), ("b", 2), ("c", 3)])
+// OUTPUT: true
+// OUTPUT: dict.from_list([(10, "ten"), (2, "two"), (30, "thirty")])
+// OUTPUT: dict.from_list([((1, "x"), [1, 2]), ((1, "y"), [])])
+// OUTPUT: Some(dict.from_list([("k", Some("v"))]))
+// OUTPUT: {name: "box", tags: dict.from_list([("big", 1)])}
+// OUTPUT: dict.from_list([("q\"uote", "line\nbreak")])
+// OUTPUT: size 200, ordered true
+// OUTPUT: bytes.from_list([0, 127, 255])
+// OUTPUT: [bytes.from_list([]), bytes.from_list([104, 105])]
+// OUTPUT: <writer>
+// OUTPUT: <reader>
+// OUTPUT: (1, Some(<reader>))
+pub fn main() {
+    io.println(dict.new())
+    let d1 = dict.from_list([("b", 2), ("c", 3), ("a", 1)])
+    let d2 = dict.from_list([("a", 1), ("c", 3), ("b", 2)])
+    io.println(d1)
+    io.println("#{d1}" == "#{d2}")
+    io.println(dict.from_list([(30, "thirty"), (2, "two"), (10, "ten")]))
+    io.println(dict.from_list([((1, "y"), []), ((1, "x"), [1, 2])]))
+    io.println(Some(dict.from_list([("k", Some("v"))])))
+    io.println({ name: "box", tags: dict.from_list([("big", 1)]) })
+    io.println(dict.from_list([("q\"uote", "line\nbreak")]))
+    let big = list.range(0, 200).fold(dict.new(), fn(acc, i) { acc.insert("k#{i}", i) })
+    let shown = "#{big}"
+    let ordered = shown.starts_with(
+        "dict.from_list([(\"k0\", 0), (\"k1\", 1), (\"k10\", 10), (\"k100\", 100), "
+    ) and
+        shown.ends_with(", (\"k98\", 98), (\"k99\", 99)])")
+    io.println("size #{big.length()}, ordered #{ordered}")
+    io.println(bytes.from_list([0, 127, 255]))
+    io.println([bytes.new(0), bytes.from_string("hi")])
+    let path = "/tmp/tody-show-opaque-#{process.pid()}"
+    let _ = file.with_writer(path, fn(w) { io.println(w) })
+    let _ = file.with_reader(path, fn(r) {
+        io.println(r)
+        io.println((1, Some(r)))
+    })
+    let _ = file.delete(path)
+}

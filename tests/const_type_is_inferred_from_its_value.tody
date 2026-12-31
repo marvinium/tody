@@ -1,0 +1,20 @@
+// OUTPUT: 10 tody [1, 2] 0.5 true
+// OUTPUT: 20
+import std/io
+
+const LIMIT = 10
+
+const NAME = "tody"
+
+const NUMS = [1, 2]
+
+const HALF = 1.0 / 2.0
+
+const BIG = LIMIT > 5
+
+const DOUBLE = LIMIT * 2
+
+pub fn main() {
+    io.println("#{LIMIT} #{NAME} #{NUMS} #{HALF} #{BIG}")
+    io.println(DOUBLE)
+}

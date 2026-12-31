@@ -1,0 +1,14 @@
+// OUTPUT: #{name} stays literal
+// OUTPUT: # alone and #name and {braces}
+// OUTPUT: #x
+// OUTPUT: ##{name}
+
+import std/io
+
+pub fn main() {
+    let name = "x"
+    io.println("\#{name} stays literal")
+    io.println("# alone and #name and {braces}")
+    io.println("##{name}")
+    io.println("#\#{name}")
+}

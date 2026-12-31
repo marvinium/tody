@@ -1,0 +1,15 @@
+// ERROR: type mismatch: expected Int, got String
+
+import std/assert
+
+fn square(n: Int) -> Int {
+    n * n
+}
+
+pub fn main() {
+    ()
+}
+
+test "square squares" {
+    assert.eq(square("4"), 16)
+}

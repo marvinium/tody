@@ -1,0 +1,48 @@
+// OUTPUT: 100 49.5 0.0
+// OUTPUT: 7
+// OUTPUT: 3 -0.0 nan
+// OUTPUT: true
+// OUTPUT: 40 5.0 x
+// OUTPUT: 3.0 4.0 10
+// OUTPUT: Some(2.0) None 40
+import std/array
+import std/io
+import std/list
+import std/math
+import std/option
+import std/string
+
+type V { F(x: Float), S(s: String) }
+
+pub fn main() {
+    let a = array.generate(100, fn(i) { math.to_float(i) * 0.5 })
+    io.println("#{a.length()} #{a.get(99).unwrap_or(0.0)} #{a.get(0).unwrap_or(1.0)}")
+    let b = a.set(10, 7.0)
+    io.println(math.round(b.get(10).unwrap_or(0.0)))
+    let c = array.from_list(
+        [1.0, -0.0, 0.0 / 0.0].append(list.range(0, 40).map(fn(i) { math.to_float(i) }))
+    )
+    let z = c.get(1).unwrap_or(1.0)
+    let n = c.get(2).unwrap_or(1.0)
+    io.println("#{math.round(c.get(0).unwrap_or(0.0)) + 2} #{z} #{n}")
+    io.println(a.map(fn(x) { x * 2.0 }).fold(0.0, fn(s, x) { s + x }) == 4950.0)
+    let mixed = array.generate(40, fn(i) { F(math.to_float(i)) }).set(3, S("x"))
+    let shown = case mixed.get(3) {
+        Some(S(s)) -> s
+        _ -> "?"
+    }
+    let f5 = case mixed.get(5) {
+        Some(F(x)) -> x
+        _ -> 0.0
+    }
+    io.println("#{mixed.length()} #{f5} #{shown}")
+    let pushed = list.range(0, 70)
+        .fold(array.from_list([]), fn(acc, i) { acc.push(math.to_float(i)) })
+    io.println(
+        "#{pushed.get(3).unwrap_or(0.0)} #{pushed.slice(4, 40).get(0).unwrap_or(0.0)} #{pushed.slice(60, 70).length()}"
+    )
+    let opts = array.generate(40, fn(i) { Some(math.to_float(i)) }).set(5, None)
+    io.println(
+        "#{opts.get(2).flat_map(fn(o) { o })} #{opts.get(5).flat_map(fn(o) { o })} #{opts.length()}"
+    )
+}

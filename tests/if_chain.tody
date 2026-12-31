@@ -1,0 +1,11 @@
+// OUTPUT: positive
+
+import std/io
+
+pub fn main() {
+    let x = 10
+
+    let msg = if x > 0 { "positive" } else { if x == 0 { "zero" } else { "negative" } }
+
+    io.println(msg)
+}

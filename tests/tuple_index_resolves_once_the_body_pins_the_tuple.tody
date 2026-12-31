@@ -1,0 +1,19 @@
+// OUTPUT: two
+// OUTPUT: 3
+// OUTPUT: [4]
+
+import std/io
+import std/list
+
+fn later(x) {
+    let y = x.0
+    let _: (Int, String) = x
+    y + 1
+}
+
+pub fn main() {
+    let g = fn(p) { p.1 }
+    io.println(g((1, "two")))
+    io.println(later((2, "x")))
+    io.println([(3, 4)].map(fn(p) { p.1 }))
+}

@@ -1,0 +1,8 @@
+// OUTPUT: 42
+
+import std/io
+
+pub fn main() {
+    let r = { inc: fn(x) { x + 1 } }
+    io.println((r.inc)(41))
+}

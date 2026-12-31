@@ -1,0 +1,13 @@
+// ERROR: guard
+import std/process
+
+fn run(n: Int) -> Int {
+    case n {
+        x if x + 1 -> 1
+        _ -> 0
+    }
+}
+
+pub fn main() {
+    process.exit(run(2))
+}

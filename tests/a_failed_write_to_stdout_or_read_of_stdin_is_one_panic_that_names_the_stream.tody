@@ -1,0 +1,64 @@
+// OUTPUT: prints, exit 1
+// OUTPUT: panic: stdout: File too large
+// OUTPUT: prints a line, exit 1
+// OUTPUT: panic: stdout: File too large
+// OUTPUT: prints and exits, exit 1
+// OUTPUT: panic: stdout: File too large
+// OUTPUT: prints and panics, exit 1
+// OUTPUT: panic: the first failure
+// OUTPUT: reads a directory, exit 1
+// OUTPUT: panic: stdin: Is a directory
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const FILES_CANNOT_GROW: String = "trap '' XFSZ; ulimit -f 0; TODY_STREAM_CHILD=$2 exec \"$0\" >\"$1\" </tmp"
+
+fn use_the_streams(how) {
+    case how {
+        "prints" -> io.print("lost")
+        "prints a line" -> io.println("lost")
+        "prints and exits" -> {
+            io.print("lost")
+            process.exit(0)
+        }
+        "prints and panics" -> {
+            io.print("lost")
+            panic("the first failure")
+        }
+        _ -> {
+            let _ = io.read_line()
+            ()
+        }
+    }
+}
+
+pub fn main() {
+    case process.env("TODY_STREAM_CHILD") {
+        Some(how) -> use_the_streams(how)
+        None -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let path = "/tmp/tody-stdout-#{process.pid()}"
+            [
+                "prints",
+                "prints a line",
+                "prints and exits",
+                "prints and panics",
+                "reads a directory"
+            ].each(fn(how) {
+                let (code, _, err) = process.exec_capture(
+                    ["sh", "-c", FILES_CANNOT_GROW, exe, path, how],
+                    ""
+                )
+                    .unwrap()
+                io.println("#{how}, exit #{code}")
+                io.print("panic: " + err.split(": ").drop(1).join(": "))
+            })
+            let _ = file.delete(path)
+        }
+    }
+}

@@ -1,0 +1,11 @@
+// OUTPUT: 3
+// OUTPUT: true
+// OUTPUT: false
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("abc".length())
+    io.println("".is_empty())
+    io.println("hi".is_empty())
+}

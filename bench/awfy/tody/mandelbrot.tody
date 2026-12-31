@@ -1,0 +1,73 @@
+import std/io
+import std/math
+
+type Accumulator = { sum: Int, byte_acc: Int, bit_num: Int }
+
+fn escapes(zrzr: Float, zi: Float, zizi: Float, cr: Float, ci: Float, z: Int) -> Int {
+    if z >= 50 {
+        0
+    } else {
+        let zr = zrzr - zizi + cr
+        let next_zi = 2.0 * zr * zi + ci
+        let next_zrzr = zr * zr
+        let next_zizi = next_zi * next_zi
+        if next_zrzr + next_zizi > 4.0 {
+            1
+        } else {
+            escapes(next_zrzr, next_zi, next_zizi, cr, ci, z + 1)
+        }
+    }
+}
+
+fn row(acc: Accumulator, ci: Float, x: Int, size: Int) -> Accumulator {
+    if x >= size {
+        acc
+    } else {
+        let cr = 2.0 * math.to_float(x) / math.to_float(size) - 1.5
+        let escape = escapes(0.0, 0.0, 0.0, cr, ci, 0)
+        let byte_acc = math.shift_left(acc.byte_acc, 1) + escape
+        let bit_num = acc.bit_num + 1
+        let next = if bit_num == 8 {
+            { sum: math.bit_xor(acc.sum, byte_acc), byte_acc: 0, bit_num: 0 }
+        } else if x == size - 1 {
+            {
+                sum: math.bit_xor(acc.sum, math.shift_left(byte_acc, 8 - bit_num)),
+                byte_acc: 0,
+                bit_num: 0
+            }
+        } else {
+            { sum: acc.sum, byte_acc: byte_acc, bit_num: bit_num }
+        }
+        row(next, ci, x + 1, size)
+    }
+}
+
+fn rows(acc: Accumulator, y: Int, size: Int) -> Accumulator {
+    if y >= size {
+        acc
+    } else {
+        let ci = 2.0 * math.to_float(y) / math.to_float(size) - 1.0
+        rows(row(acc, ci, 0, size), y + 1, size)
+    }
+}
+
+fn mandelbrot(size: Int) -> Int {
+    rows({ sum: 0, byte_acc: 0, bit_num: 0 }, 0, size).sum
+}
+
+fn verify_result(result: Int, inner: Int) -> Bool {
+    case inner {
+        500 -> result == 191
+        750 -> result == 50
+        1 -> result == 128
+        _ -> {
+            io.println("No verification result for #{inner} found")
+            io.println("Result is: #{result}")
+            false
+        }
+    }
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    verify_result(mandelbrot(inner), inner)
+}

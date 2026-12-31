@@ -1,0 +1,87 @@
+import std/list
+import std/string
+
+type State = { line: Int, field: [String], record: [String], records: [[String]] }
+
+fn finish_field(st: State) -> State {
+    { ..st, field: [], record: [st.field.reverse().join(""), ..st.record] }
+}
+
+fn finish_record(st: State) -> State {
+    let done = finish_field(st)
+    { ..done, record: [], records: [done.record.reverse(), ..done.records], line: st.line + 1 }
+}
+
+fn unquoted(cs: [String], st: State) -> Result([[String]], String) {
+    case cs {
+        [] -> Ok(finish_record(st).records.reverse())
+        [",", ..rest] -> field_start(rest, finish_field(st))
+        ["\r", "\n", ..rest] -> record_start(rest, finish_record(st))
+        ["\n", ..rest] -> record_start(rest, finish_record(st))
+        ["\"", .._] -> Err("line #{st.line}: bare quote in unquoted field")
+        [c, ..rest] -> unquoted(rest, { ..st, field: [c, ..st.field] })
+    }
+}
+
+fn quoted(cs: [String], st: State, start_line: Int) -> Result([[String]], String) {
+    case cs {
+        [] -> Err("line #{start_line}: unterminated quoted field")
+        ["\"", "\"", ..rest] -> quoted(rest, { ..st, field: ["\"", ..st.field] }, start_line)
+        ["\"", ..rest] -> after_quote(rest, st)
+        ["\n", ..rest] -> quoted(
+            rest,
+            { ..st, field: ["\n", ..st.field], line: st.line + 1 },
+            start_line
+        )
+        [c, ..rest] -> quoted(rest, { ..st, field: [c, ..st.field] }, start_line)
+    }
+}
+
+fn after_quote(cs: [String], st: State) -> Result([[String]], String) {
+    case cs {
+        [] | ["\n"] | ["\r", "\n"] -> Ok(finish_record(st).records.reverse())
+        [",", ..rest] -> field_start(rest, finish_field(st))
+        ["\r", "\n", ..rest] -> record_start(rest, finish_record(st))
+        ["\n", ..rest] -> record_start(rest, finish_record(st))
+        _ -> Err("line #{st.line}: unexpected character after closing quote")
+    }
+}
+
+fn field_start(cs: [String], st: State) -> Result([[String]], String) {
+    case cs {
+        ["\"", ..rest] -> quoted(rest, st, st.line)
+        _ -> unquoted(cs, st)
+    }
+}
+
+fn record_start(cs: [String], st: State) -> Result([[String]], String) {
+    case cs {
+        [] -> Ok(st.records.reverse())
+        ["\r", "\n", ..rest] -> record_start(rest, { ..st, line: st.line + 1 })
+        ["\n", ..rest] -> record_start(rest, { ..st, line: st.line + 1 })
+        _ -> field_start(cs, st)
+    }
+}
+
+pub fn decode(s: String) -> Result([[String]], String) {
+    record_start(s.chars(), { line: 1, field: [], record: [], records: [] })
+}
+
+fn needs_quotes(field: String) -> Bool {
+    field.contains(",") or field.contains("\"") or field.contains("\n") or field.contains("\r")
+}
+
+fn encode_field(field: String) -> String {
+    if needs_quotes(field) { "\"" + field.replace("\"", "\"\"") + "\"" } else { field }
+}
+
+fn encode_record(record: [String]) -> String {
+    case record {
+        [""] -> "\"\""
+        _ -> record.map(encode_field).join(",")
+    }
+}
+
+pub fn encode(records: [[String]]) -> String {
+    records.map(fn(r) { encode_record(r) + "\n" }).join("")
+}

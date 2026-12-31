@@ -1,0 +1,430 @@
+import std/html
+import std/list
+import std/option
+import std/string
+import highlight
+
+pub type Heading = { level: Int, text: String, id: String }
+
+pub fn render(src: String, link: fn(String) -> String) -> String {
+    blocks(src.lines(), link, []).join("\n")
+}
+
+pub fn headings(src: String) -> [Heading] {
+    outside_fences(src.lines(), false, [])
+        .flat_map(fn(line) {
+            case heading_of(line) {
+                Some(h) -> [h]
+                None -> []
+            }
+        })
+}
+
+pub fn slug(text: String) -> String {
+    text.to_lower()
+        .replace(" ? ", " question mark ")
+        .chars()
+        .filter(fn(c) { c.is_alpha() or c.is_digit() or c == " " or c == "-" or c == "_" })
+        .join("")
+        .split(" ")
+        .filter(fn(w) { !w.is_empty() })
+        .join("-")
+}
+
+pub fn inline(text: String, link: fn(String) -> String) -> String {
+    spans(text.chars(), link, []).reverse().join("")
+}
+
+pub fn plain(text: String) -> String {
+    text.chars().filter(fn(c) { c != "`" and c != "*" }).join("")
+}
+
+fn outside_fences(lines: [String], fenced: Bool, acc: [String]) -> [String] {
+    case lines {
+        [] -> acc.reverse()
+        [line, ..rest] if line.trim().starts_with("```") -> outside_fences(rest, !fenced, acc)
+        [_, ..rest] if fenced -> outside_fences(rest, fenced, acc)
+        [line, ..rest] -> outside_fences(rest, fenced, [line, ..acc])
+    }
+}
+
+fn heading_of(line: String) -> Option(Heading) {
+    let level = line.chars().take_while_hash(0)
+    if level >= 1 and level <= 6 and line.substring(level, level + 1) == " " {
+        let text = line.substring(level + 1, line.length()).trim()
+        Some({ level, text, id: slug(plain(text)) })
+    } else {
+        None
+    }
+}
+
+fn take_while_hash(cs: [String], n: Int) -> Int {
+    case cs {
+        ["#", ..rest] -> take_while_hash(rest, n + 1)
+        _ -> n
+    }
+}
+
+fn indent_of(line: String) -> Int {
+    line.length() - line.trim_start().length()
+}
+
+fn dedent(line: String, n: Int) -> String {
+    let k = if indent_of(line) < n { indent_of(line) } else { n }
+    line.substring(k, line.length())
+}
+
+type Marker { Marker(content: Int, ordered: Bool) }
+
+fn list_marker(line: String) -> Option(Marker) {
+    let n = indent_of(line)
+    let t = line.trim_start()
+    if t.starts_with("- ") or t.starts_with("* ") {
+        Some(Marker(n + 2, false))
+    } else {
+        let digits = t.chars().count_digits(0)
+        if digits > 0 and t.substring(digits, digits + 2) == ". " {
+            Some(Marker(n + digits + 2, true))
+        } else {
+            None
+        }
+    }
+}
+
+fn count_digits(cs: [String], n: Int) -> Int {
+    case cs {
+        [c, ..rest] if c.is_digit() -> count_digits(rest, n + 1)
+        _ -> n
+    }
+}
+
+fn starts_block(line: String) -> Bool {
+    let t = line.trim_start()
+    t.starts_with("```") or
+        heading_of(line)
+        .is_some() or
+        t.starts_with(">") or
+        t.starts_with("|") or
+        list_marker(line)
+        .is_some() or
+        t == "---"
+}
+
+fn blocks(lines: [String], link: fn(String) -> String, acc: [String]) -> [String] {
+    case lines {
+        [] -> acc.reverse()
+        [line, ..rest] -> {
+            let t = line.trim()
+            if t == "" {
+                blocks(rest, link, acc)
+            } else if t.starts_with("```") {
+                let (body, after) = fence(rest, indent_of(line), [])
+                blocks(after, link, [code_block(t.substring(3, t.length()).trim(), body), ..acc])
+            } else if heading_of(line).is_some() {
+                blocks(
+                    rest,
+                    link,
+                    [
+                        heading_html(
+                            heading_of(line).unwrap_or({ level: 1, text: t, id: "" }),
+                            link
+                        ),
+                        ..acc
+                    ]
+                )
+            } else if t == "---" {
+                blocks(rest, link, ["<hr>", ..acc])
+            } else if t.starts_with(">") {
+                let (quoted, after) = take_lines(
+                    lines,
+                    fn(l) { l.trim_start().starts_with(">") },
+                    []
+                )
+                let inner = quoted.map(fn(l) { unquote(l.trim_start()) })
+                blocks(
+                    after,
+                    link,
+                    ["<blockquote>\n#{blocks(inner, link, []).join("\n")}\n</blockquote>", ..acc]
+                )
+            } else if t.starts_with("|") {
+                let (rows, after) = take_lines(lines, fn(l) { l.trim_start().starts_with("|") }, [])
+                blocks(after, link, [table(rows, link), ..acc])
+            } else {
+                case list_marker(line) {
+                    Some(m) -> {
+                        let (items, after) = list_items(lines, indent_of(line), 0, [], [])
+                        blocks(after, link, [list_html(items, m, link), ..acc])
+                    }
+                    None -> {
+                        let (para, after) = take_lines(
+                            rest,
+                            fn(l) { l.trim() != "" and !starts_block(l) },
+                            []
+                        )
+                        let text = [line, ..para].map(fn(l) { l.trim() }).join("\n")
+                        blocks(after, link, ["<p>#{inline(text, link)}</p>", ..acc])
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn unquote(t: String) -> String {
+    if t.starts_with("> ") { t.substring(2, t.length()) } else { t.substring(1, t.length()) }
+}
+
+fn take_lines(lines: [String], keep: fn(String) -> Bool, acc: [String]) -> ([String], [String]) {
+    case lines {
+        [line, ..rest] if keep(line) -> take_lines(rest, keep, [line, ..acc])
+        _ -> (acc.reverse(), lines)
+    }
+}
+
+fn fence(lines: [String], indent: Int, acc: [String]) -> ([String], [String]) {
+    case lines {
+        [] -> (acc.reverse(), [])
+        [line, ..rest] if line.trim() == "```" -> (acc.reverse(), rest)
+        [line, ..rest] -> fence(rest, indent, [dedent(line, indent), ..acc])
+    }
+}
+
+fn heading_html(h: Heading, link: fn(String) -> String) -> String {
+    let n = if h.level < 2 { 1 } else { h.level }
+    if n == 1 {
+        "<h1>#{inline(h.text, link)}</h1>"
+    } else {
+        "<h#{n} id=\"#{h.id}\"><a class=\"anchor\" href=\"##{h.id}\">#{inline(h.text, link)}</a></h#{n}>"
+    }
+}
+
+pub fn code_block(lang: String, body: [String]) -> String {
+    let text = body.join("\n")
+    case lang {
+        "tody" | "tody-fix" -> "<pre class=\"code\"><code>#{highlight.tody(text)}</code></pre>"
+        "output" -> "<pre class=\"output\"><code>#{html.escape(text)}</code></pre>"
+        _ -> "<pre class=\"code\"><code>#{html.escape(text)}</code></pre>"
+    }
+}
+
+fn list_items(
+    lines: [String],
+    indent: Int,
+    width: Int,
+    item: [String],
+    items: [[String]]
+) -> ([[String]], [String]) {
+    case lines {
+        [] -> (close_item(item, items).reverse(), [])
+        [line, ..rest] -> {
+            let marker = list_marker(line)
+            let at_base = indent_of(line) == indent and marker.is_some()
+            if at_base {
+                let content = case marker {
+                    Some(Marker(c, _)) -> c
+                    None -> indent
+                }
+                list_items(
+                    rest,
+                    indent,
+                    content,
+                    [line.substring(content, line.length())],
+                    close_item(item, items)
+                )
+            } else if line.trim() == "" {
+                case next_nonblank(rest) {
+                    Some(next) if indent_of(next) > indent or
+                        (indent_of(next) == indent and list_marker(next).is_some()) -> list_items(
+                            rest,
+                            indent,
+                            width,
+                            ["", ..item],
+                            items
+                        )
+                    _ -> (close_item(item, items).reverse(), rest)
+                }
+            } else if indent_of(line) > indent or
+                (item.first().unwrap_or("") != "" and !starts_block(line)) {
+                list_items(rest, indent, width, [dedent(line, width), ..item], items)
+            } else {
+                (close_item(item, items).reverse(), lines)
+            }
+        }
+    }
+}
+
+fn close_item(item: [String], items: [[String]]) -> [[String]] {
+    if item.is_empty() { items } else { [item.reverse(), ..items] }
+}
+
+fn next_nonblank(lines: [String]) -> Option(String) {
+    lines.find(fn(l) { l.trim() != "" })
+}
+
+fn list_html(items: [[String]], m: Marker, link: fn(String) -> String) -> String {
+    let tag = case m {
+        Marker(_, true) -> "ol"
+        Marker(_, false) -> "ul"
+    }
+    let lis = items.map(fn(item) {
+        let parts = blocks(item, link, [])
+        let tight = !item.contains("")
+        let shown = if tight { parts.map(unwrap_paragraph) } else { parts }
+        "<li>#{shown.join("\n")}</li>"
+    })
+    "<#{tag}>\n#{lis.join("\n")}\n</#{tag}>"
+}
+
+fn unwrap_paragraph(block: String) -> String {
+    if block.starts_with("<p>") and block.ends_with("</p>") {
+        block.substring(3, block.length() - 4)
+    } else {
+        block
+    }
+}
+
+fn table(rows: [String], link: fn(String) -> String) -> String {
+    case rows {
+        [head, _, ..body] -> {
+            let th = cells(head).map(fn(c) { "<th>#{inline(c, link)}</th>" }).join("")
+            let trs = body.map(fn(r) {
+                "<tr>" + cells(r).map(fn(c) { "<td>#{inline(c, link)}</td>" }).join("") + "</tr>"
+            })
+            "<div class=\"table\"><table>\n<thead><tr>#{th}</tr></thead>\n<tbody>\n#{trs.join("\n")}\n</tbody>\n</table></div>"
+        }
+        _ -> rows.map(fn(r) { "<p>#{inline(r, link)}</p>" }).join("\n")
+    }
+}
+
+fn cells(row: String) -> [String] {
+    let t = row.trim()
+    let inner = t.substring(1, if t.ends_with("|") and t.length() > 1 {
+        t.length() - 1
+    } else {
+        t.length()
+    })
+    split_cells(inner.chars(), false, [], []).map(fn(c) { c.trim() })
+}
+
+fn split_cells(cs: [String], in_code: Bool, cell: [String], acc: [String]) -> [String] {
+    case cs {
+        [] -> [cell.reverse().join(""), ..acc].reverse()
+        ["\\", "|", ..rest] -> split_cells(rest, in_code, ["|", ..cell], acc)
+        ["`", ..rest] -> split_cells(rest, !in_code, ["`", ..cell], acc)
+        ["|", ..rest] if !in_code -> split_cells(
+            rest,
+            in_code,
+            [],
+            [cell.reverse().join(""), ..acc]
+        )
+        [c, ..rest] -> split_cells(rest, in_code, [c, ..cell], acc)
+    }
+}
+
+fn until(cs: [String], stop: String, taken: [String]) -> Option((String, [String])) {
+    case cs {
+        [] -> None
+        [c, ..rest] if c == stop -> Some((taken.reverse().join(""), rest))
+        [c, ..rest] -> until(rest, stop, [c, ..taken])
+    }
+}
+
+fn until_double(cs: [String], stop: String, taken: [String]) -> Option((String, [String])) {
+    case cs {
+        [] -> None
+        [a, b, ..rest] if a == stop and b == stop -> Some((taken.reverse().join(""), rest))
+        [c, ..rest] -> until_double(rest, stop, [c, ..taken])
+    }
+}
+
+fn backtick_run(cs: [String], n: Int) -> (Int, [String]) {
+    case cs {
+        ["`", ..rest] -> backtick_run(rest, n + 1)
+        _ -> (n, cs)
+    }
+}
+
+fn code_span(cs: [String], ticks: Int, taken: [String]) -> Option((String, [String])) {
+    case cs {
+        [] -> None
+        ["`", .._] -> {
+            let (n, rest) = backtick_run(cs, 0)
+            if n == ticks {
+                Some((taken.reverse().join(""), rest))
+            } else {
+                code_span(rest, ticks, ["`".repeat(n), ..taken])
+            }
+        }
+        [c, ..rest] -> code_span(rest, ticks, [c, ..taken])
+    }
+}
+
+fn inline_code(code: String) -> String {
+    html.escape(code).replace("-&gt;", "<span class=\"nb\">-&gt;</span>")
+}
+
+fn trim_one_space(code: String) -> String {
+    if code.length() > 2 and code.starts_with(" ") and code.ends_with(" ") and code.trim() != "" {
+        code.substring(1, code.length() - 1)
+    } else {
+        code
+    }
+}
+
+fn escapable(c: String) -> Bool {
+    "\\`*_[]()#+-.!|<>{}".contains(c)
+}
+
+fn spans(cs: [String], link: fn(String) -> String, acc: [String]) -> [String] {
+    case cs {
+        [] -> acc
+        ["\\", c, ..rest] if escapable(c) -> spans(rest, link, [html.escape(c), ..acc])
+        ["`", .._] -> {
+            let (ticks, rest) = backtick_run(cs, 0)
+            case code_span(rest, ticks, []) {
+                Some((code, after)) -> spans(
+                    after,
+                    link,
+                    ["<code>#{inline_code(trim_one_space(code))}</code>", ..acc]
+                )
+                None -> spans(rest, link, ["`".repeat(ticks), ..acc])
+            }
+        }
+        ["*", "*", ..rest] -> case until_double(rest, "*", []) {
+            Some((inner, after)) -> spans(
+                after,
+                link,
+                ["<strong>#{inline(inner, link)}</strong>", ..acc]
+            )
+            None -> spans(rest, link, ["**", ..acc])
+        }
+        ["*", c, ..rest] if c != " " -> case until([c, ..rest], "*", []) {
+            Some((inner, after)) if !inner.ends_with(" ") -> spans(
+                after,
+                link,
+                ["<em>#{inline(inner, link)}</em>", ..acc]
+            )
+            _ -> spans([c, ..rest], link, ["*", ..acc])
+        }
+        ["[", ..rest] -> case link_parts(rest) {
+            Some((label, href, after)) -> spans(
+                after,
+                link,
+                ["<a href=\"#{html.escape(link(href))}\">#{inline(label, link)}</a>", ..acc]
+            )
+            None -> spans(rest, link, ["[", ..acc])
+        }
+        [c, ..rest] -> spans(rest, link, [html.escape(c), ..acc])
+    }
+}
+
+fn link_parts(cs: [String]) -> Option((String, String, [String])) {
+    let (label, after) = until(cs, "]", [])?
+    case after {
+        ["(", ..rest] -> {
+            let (href, tail) = until(rest, ")", [])?
+            Some((label, href, tail))
+        }
+        _ -> None
+    }
+}

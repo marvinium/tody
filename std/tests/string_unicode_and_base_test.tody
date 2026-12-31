@@ -1,0 +1,88 @@
+import std/assert
+import std/list
+import std/option
+import std/string
+
+test "to_upper and to_lower still map the whole of Unicode" {
+    assert.eq("héllo".to_upper(), "HÉLLO")
+    assert.eq("HÉLLO".to_lower(), "héllo")
+    assert.eq("".to_upper(), "")
+}
+
+test "fold_case and eq_ignore_case use full case folding" {
+    assert.eq(string.fold_case("Straße"), "strasse")
+    assert.ok(string.eq_ignore_case("Straße", "STRASSE"), "sharp s")
+    assert.ok(string.eq_ignore_case("Héllo", "hÉLLO"), "accents")
+    assert.ok(!string.eq_ignore_case("a", "b"), "different")
+}
+
+test "title_case capitalises each word and lowers the rest" {
+    assert.eq(string.title_case("hello wORLD"), "Hello World")
+    assert.eq(string.title_case(""), "")
+}
+
+test "nfc and nfd convert between composed and decomposed forms" {
+    let composed = string.from_codepoint(233)
+    let decomposed = "e" + string.from_codepoint(769)
+    assert.eq(string.nfc(decomposed), composed)
+    assert.eq(string.nfd(composed), decomposed)
+    assert.eq(string.nfkc(string.from_codepoint(65281)), "!")
+    assert.eq(string.nfkd(string.from_codepoint(8450)), "C")
+}
+
+test "chars splits code points while graphemes keeps combining marks attached" {
+    let s = "e" + string.from_codepoint(769) + "a"
+    assert.eq(s.chars().length(), 3)
+    assert.eq(string.graphemes(s), ["e" + string.from_codepoint(769), "a"])
+    assert.eq(string.graphemes(""), [])
+    assert.eq(string.graphemes("a你"), ["a", "你"])
+}
+
+test "is_alpha is_digit is_space look at the first character and reject the empty string" {
+    assert.ok("a1".is_alpha() and "你".is_alpha() and !"1a".is_alpha(), "alpha")
+    assert.ok("7x".is_digit() and !"x7".is_digit() and !"".is_digit(), "digit")
+    assert.ok(" ".is_space() and "\t".is_space() and !"a ".is_space(), "space")
+    assert.ok(!"".is_alpha() and !"".is_space(), "empty")
+}
+
+test "to_base writes lowercase digits with a sign" {
+    assert.eq(string.to_base(255, 16), "ff")
+    assert.eq(string.to_base(-255, 2), "-11111111")
+    assert.eq(string.to_base(35, 36), "z")
+    assert.eq(string.to_base(0, 8), "0")
+    assert.eq(
+        string.to_base("1267650600228229401496703205376".parse_int().unwrap(), 16),
+        "10000000000000000000000000"
+    )
+}
+
+test "parse_int_base accepts only digits of its base and an optional sign" {
+    assert.eq("ff".parse_int_base(16), Some(255))
+    assert.eq("-FF".parse_int_base(16), Some(-255))
+    assert.eq("+101".parse_int_base(2), Some(5))
+    assert.eq("z".parse_int_base(36), Some(35))
+    assert.eq("".parse_int_base(10), None)
+    assert.eq("-".parse_int_base(10), None)
+    assert.eq("1/2".parse_int_base(10), None)
+    assert.eq("1e3".parse_int_base(10), None)
+    assert.eq("#xff".parse_int_base(10), None)
+    assert.eq("12".parse_int_base(2), None)
+    assert.eq(" 1".parse_int_base(10), None)
+}
+
+test "format_float rounds half to even and pads with zeros" {
+    assert.eq(string.format_float(3.14159, 3), "3.142")
+    assert.eq(string.format_float(2.5, 0), "2")
+    assert.eq(string.format_float(3.5, 0), "4")
+    assert.eq(string.format_float(0.125, 2), "0.12")
+    assert.eq(string.format_float(1.0, 3), "1.000")
+    assert.eq(string.format_float(0.001, 2), "0.00")
+    assert.eq(string.format_float(-0.001, 2), "-0.00")
+    assert.eq(string.format_float(-1.5, 1), "-1.5")
+    assert.eq(string.format_float(1000000000000000000000.0, 2), "1000000000000000000000.00")
+    assert.eq(string.format_float(math_nan(), 2), "nan")
+}
+
+fn math_nan() {
+    0.0 / 0.0
+}

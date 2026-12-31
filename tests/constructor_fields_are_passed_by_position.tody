@@ -1,0 +1,7 @@
+// ERROR: a constructor takes its fields by position: write `Rect(value, ...)` in declaration order, not `Rect(field: value)`
+type Shape { Rect(w: Int, h: Int) }
+
+pub fn main() {
+    let _ = Rect(w: 1, h: 2)
+    ()
+}

@@ -1,0 +1,7 @@
+// ERROR: function 'calc' returns String but is declared to return Int
+
+pub fn calc() -> Int {
+    "wrong"
+}
+
+pub fn main() { }

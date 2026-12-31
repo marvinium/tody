@@ -1,0 +1,47 @@
+fn make_list(length: Int) -> [Int] {
+    if length == 0 { [] } else { [length, ..make_list(length - 1)] }
+}
+
+fn next(element: [Int]) -> [Int] {
+    case element {
+        [] -> panic("next of an empty list")
+        [_, ..rest] -> rest
+    }
+}
+
+fn length(element: [Int]) -> Int {
+    case element {
+        [] -> panic("length of an empty list")
+        [_] -> 1
+        [_, ..rest] -> 1 + length(rest)
+    }
+}
+
+fn is_shorter_than(x: [Int], y: [Int]) -> Bool {
+    case y {
+        [] -> false
+        [_, ..y_rest] -> case x {
+            [] -> true
+            [_, ..x_rest] -> is_shorter_than(x_rest, y_rest)
+        }
+    }
+}
+
+fn tail(x: [Int], y: [Int], z: [Int]) -> [Int] {
+    if is_shorter_than(y, x) {
+        let new_x = next(x).tail(y, z)
+        let new_y = next(y).tail(z, x)
+        let new_z = next(z).tail(x, y)
+        tail(new_x, new_y, new_z)
+    } else {
+        z
+    }
+}
+
+fn benchmark() -> Int {
+    length(tail(make_list(15), make_list(10), make_list(6)))
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { benchmark() == 10 and inner_benchmark_loop(inner - 1) }
+}

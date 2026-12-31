@@ -1,0 +1,91 @@
+// OUTPUT: print then sleep on stdout: status 141, saved [outer][inner], stderr []
+// OUTPUT: print then run on stdout: status 141, saved [outer][inner], stderr []
+// OUTPUT: print then eprintln on stdout: status 141, saved [outer][inner], stderr []
+// OUTPUT: print then exit on stdout: status 141, saved [outer][inner], stderr []
+// OUTPUT: print then panic on stdout: status 141, saved [outer][inner], stderr []
+// OUTPUT: println on stdout: status 141, saved [outer][inner], stderr []
+// OUTPUT: eprintln on stderr: status 141, saved [outer][inner], stderr []
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+import std/time
+
+const READER_LEAVES_WHEN_TOLD: String = "read _ <\"$1/go\"; exec <&-; : >\"$1/gone\""
+
+const STDOUT_IS_THE_PIPE: String = "\"$0\" \"$1\" \"$2\" 2>\"$1/err\" | sh -c \"$3\" sh \"$1\"; echo ${PIPESTATUS[0]}"
+
+const STDERR_IS_THE_PIPE: String = "\"$0\" \"$1\" \"$2\" 2>&1 >\"$1/err\" | sh -c \"$3\" sh \"$1\"; echo ${PIPESTATUS[0]}"
+
+fn write_to_the_dead_pipe(how) {
+    case how {
+        "println" -> io.println("x")
+        "eprintln" -> io.eprintln("x")
+        _ -> io.print("x")
+    }
+    case how {
+        "print then sleep" -> time.sleep_ms(1)
+        "print then run" -> {
+            let _ = process.run("true")
+            ()
+        }
+        "print then eprintln" -> io.eprintln("not shown")
+        "print then exit" -> process.exit(3)
+        "print then panic" -> panic("not shown")
+        _ -> ()
+    }
+}
+
+fn child(dir, how) {
+    let pipe = if how == "eprintln" { "/dev/stderr" } else { "/dev/stdout" }
+    let _ = file.with_writer("#{dir}/outer", fn(outer) {
+        outer.write_string("outer")
+        file.with_appender(pipe, fn(also_dead) {
+            also_dead.write_string("the cleanup writes this to the dead pipe")
+            file.with_writer("#{dir}/inner", fn(inner) {
+                inner.write_string("inner")
+                let _ = process.run("echo >'#{dir}/go'; cat '#{dir}/gone'")
+                write_to_the_dead_pipe(how)
+                inner.write_string("not reached")
+            })
+        })
+    })
+    ()
+}
+
+fn report(exe, dir, stream, how) {
+    let _ = process.run("mkdir '#{dir}' && mkfifo '#{dir}/go' '#{dir}/gone'")
+    let script = if stream == "stderr" { STDERR_IS_THE_PIPE } else { STDOUT_IS_THE_PIPE }
+    let (_, status, _) = process.exec_capture(
+        ["bash", "-c", script, exe, dir, how, READER_LEAVES_WHEN_TOLD],
+        ""
+    )
+        .unwrap()
+    let saved = ["outer", "inner"].map(fn(name) { "[#{file.read("#{dir}/#{name}").unwrap()}]" })
+        .join("")
+    let err = file.read("#{dir}/err").unwrap()
+    io.println("#{how} on #{stream}: status #{status.trim()}, saved #{saved}, stderr [#{err}]")
+    let _ = process.exec(["rm", "-rf", dir])
+}
+
+pub fn main() {
+    case process.args() {
+        [dir, how] -> child(dir, how)
+        _ -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let dir = "/tmp/tody-dead-pipe-#{process.pid()}"
+            [
+                "print then sleep",
+                "print then run",
+                "print then eprintln",
+                "print then exit",
+                "print then panic",
+                "println"
+            ].each(fn(how) { report(exe, dir, "stdout", how) })
+            report(exe, dir, "stderr", "eprintln")
+        }
+    }
+}

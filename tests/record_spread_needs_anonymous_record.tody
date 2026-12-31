@@ -1,0 +1,11 @@
+// ERROR: type mismatch: expected {age: Int, ..}, got P
+
+type P { P(age: Int) }
+
+fn older(p) {
+    { ..p, age: p.age + 1 }
+}
+
+pub fn main() {
+    let _ = older(P(1))
+}

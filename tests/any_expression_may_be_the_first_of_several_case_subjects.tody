@@ -1,0 +1,34 @@
+// OUTPUT: 3
+// OUTPUT: big
+// OUTPUT: yes
+// OUTPUT: 7
+import std/io
+
+pub fn main() {
+    let sum = case { a: 1 }, 2 { { a }, n -> n + a }
+    io.println(sum)
+    let label = case { size: 10 }, true {
+        { size }, true if size > 5 -> "big"
+        _, _ -> "small"
+    }
+    io.println(label)
+    let flag = true
+    let answer = case if flag {
+        1
+    } else {
+        2
+    }, fn(x) {
+        x + 1
+    } (1) {
+        1, 2 -> "yes"
+        _, _ -> "no"
+    }
+    io.println(answer)
+    let block_first = case {
+        let a = 3
+        a + 4
+    }, 0 {
+        n, _ -> n
+    }
+    io.println(block_first)
+}

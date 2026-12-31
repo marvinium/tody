@@ -1,0 +1,36 @@
+import std/io
+import std/list
+import std/math
+
+type Tree(a) {
+    Leaf
+    Node(left: Tree(a), value: a, right: Tree(a))
+}
+
+fn insert(t: Tree(Int), x: Int) -> Tree(Int) {
+    case t {
+        Leaf -> Node(Leaf, x, Leaf)
+        Node(l, v, r) if x < v -> Node(insert(l, x), v, r)
+        Node(l, v, r) -> Node(l, v, insert(r, x))
+    }
+}
+
+fn to_list(t: Tree(a)) -> [a] {
+    case t {
+        Leaf -> []
+        Node(l, v, r) -> to_list(l).append([v, ..to_list(r)])
+    }
+}
+
+fn depth(t: Tree(a)) -> Int {
+    case t {
+        Leaf -> 0
+        Node(l, _, r) -> 1 + math.max(depth(l), depth(r))
+    }
+}
+
+pub fn main() {
+    let t = [5, 3, 8, 1, 4, 9].fold(Leaf, insert)
+    io.println(to_list(t))
+    io.println(depth(t))
+}

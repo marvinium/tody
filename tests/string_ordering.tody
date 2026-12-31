@@ -1,0 +1,8 @@
+import std/io
+
+// OUTPUT: true false true true false
+// OUTPUT: true true
+pub fn main() {
+    io.println("#{"a" < "b"} #{"b" < "a"} #{"ab" < "b"} #{"Z" < "a"} #{"" > ""}")
+    io.println("#{"abc" <= "abc"} #{"é" > "z"}")
+}

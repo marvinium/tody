@@ -1,0 +1,112 @@
+import std/assert
+import std/bytes
+import std/json
+import std/list
+import std/log
+import std/option
+import std/regex
+import std/result
+import std/string
+
+fn capture(l: log.Logger) -> (log.Logger, Bytes) {
+    let written = bytes.new(4096)
+    (l.with_output(fn(line) { append_line(written, line) }), written)
+}
+
+fn used(written: Bytes) -> Int {
+    written.index_of(0).unwrap_or(written.length())
+}
+
+fn append_line(written: Bytes, line: String) -> Unit {
+    let data = bytes.from_string(line + "\n")
+    data.blit(0, written, used(written), data.length())
+}
+
+fn lines_in(written: Bytes) -> [String] {
+    written.slice(0, used(written)).to_string().lines()
+}
+
+test "text lines carry a UTC millisecond timestamp level message and fields" {
+    let (l, written) = capture(log.new())
+    l.info("server started", [log.int("port", 8080), log.str("dir", "/srv/my app")])
+    let lines = lines_in(written)
+    assert.eq(lines.length(), 1)
+    let line = lines.first().unwrap_or("")
+    let shape = regex.compile("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z INFO ").unwrap()
+    assert.ok(shape.is_match(line), line)
+    assert.ok(line.ends_with(" server started port=8080 dir=\"/srv/my app\""), line)
+}
+
+test "text values are quoted when empty or containing spaces quotes equals or control characters" {
+    let (l, written) = capture(log.new())
+    l.warn(
+        "m",
+        [
+            log.str("a", ""),
+            log.str("b", "x=y"),
+            log.str("c", "say \"hi\""),
+            log.str("d", "two\nlines"),
+            log.str("e", "plain")
+        ]
+    )
+    let line = lines_in(written).first().unwrap_or("")
+    assert.ok(
+        line.ends_with(" WARN m a=\"\" b=\"x=y\" c=\"say \\\"hi\\\"\" d=\"two\\nlines\" e=plain"),
+        line
+    )
+}
+
+test "lines below the minimum level are dropped" {
+    let (l, written) = capture(log.new())
+    l.debug("hidden", [])
+    l.error("shown", [])
+    assert.eq(lines_in(written).map(fn(s) { s.contains("shown") }), [true])
+    let (d, debug_written) = capture(log.new().with_level(log.Debug))
+    d.debug("now shown", [])
+    assert.eq(lines_in(debug_written).length(), 1)
+}
+
+test "json lines decode with time level msg and fields" {
+    let (l, written) = capture(log.new().with_format(log.Json).with_fields([log.str("svc", "api")]))
+    l.error("boom", [log.int("code", 500), log.bool("retry", false), log.float("took", 1.5)])
+    let v = json.decode(lines_in(written).first().unwrap_or("")).unwrap()
+    assert.eq(
+        (
+            v.get_str("level"),
+            v.get_str("msg"),
+            v.get_str("svc"),
+            v.get_int("code"),
+            v.get_bool("retry"),
+            v.get_float("took")
+        ),
+        (Some("error"), Some("boom"), Some("api"), Some(500), Some(false), Some(1.5))
+    )
+    assert.ok(v.get_str("time").map(fn(t) { t.ends_with("Z") }).unwrap_or(false), "time")
+}
+
+test "with_fields come before per-call fields" {
+    let (l, written) = capture(log.new().with_fields([log.str("req", "7")]))
+    l.info("done", [log.int("ms", 12)])
+    assert.ok(lines_in(written).first().unwrap_or("").ends_with(" done req=7 ms=12"), "order")
+}
+
+test "parse_level accepts the four names in any case" {
+    assert.eq(
+        ["debug", "INFO", "Warn", "error", "fatal"].map(log.parse_level),
+        [Some(log.Debug), Some(log.Info), Some(log.Warn), Some(log.Error), None]
+    )
+}
+
+test "text lines write numbers and booleans bare and json lines keep their types" {
+    let (l, written) = capture(log.new())
+    l.info(
+        "typed",
+        [log.int("n", -3), log.float("x", 0.25), log.bool("ok", true), log.str("n_text", "-3")]
+    )
+    let line = lines_in(written).first().unwrap_or("")
+    assert.ok(line.ends_with(" typed n=-3 x=0.25 ok=true n_text=-3"), line)
+    let (j, json_written) = capture(log.new().with_format(log.Json))
+    j.info("typed", [log.int("n", -3), log.str("s", "-3")])
+    let v = json.decode(lines_in(json_written).first().unwrap_or("")).unwrap()
+    assert.eq((v.get("n"), v.get("s")), (Some(json.Int(-3)), Some(json.String("-3"))))
+}

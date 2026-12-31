@@ -1,0 +1,23 @@
+import std/array
+import std/io
+
+type P = { a: array.Array(Int), b: array.Array(Int) }
+
+fn put_a(p: P, x: Int) -> P {
+    { ..p, a: p.a.push(x) }
+}
+
+fn bump_b(p: P) -> P {
+    { ..p, b: p.b.push(1) }
+}
+
+fn both(p: P) -> P {
+    let p = bump_b(p)
+    put_a(p, 2)
+}
+
+pub fn main() {
+    let shared = array.from_list([1])
+    let q = both({ a: shared, b: array.from_list([]) })
+    io.println("#{shared.to_list()} #{q.a.to_list()} #{q.b.to_list()}")
+}

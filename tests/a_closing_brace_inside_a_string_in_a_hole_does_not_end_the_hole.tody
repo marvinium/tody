@@ -1,0 +1,14 @@
+// OUTPUT: val=5 br=}y end
+// OUTPUT: nested=a}b!
+
+import std/io
+
+fn wrap(s) {
+    "}" + s
+}
+
+pub fn main() {
+    let x = 5
+    io.println("val=#{x} br=#{wrap("y")} end")
+    io.println("nested=#{"a" + "}b"}!")
+}

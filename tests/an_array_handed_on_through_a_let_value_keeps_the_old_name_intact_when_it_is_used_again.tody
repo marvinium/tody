@@ -1,0 +1,33 @@
+// OUTPUT: moved [1, 2, 3]
+// OUTPUT: kept [1, 2, 3] [1, 2]
+// OUTPUT: branch [1, 2] [1, 2, 4]
+// OUTPUT: argument [1, 2, 5] [1, 2]
+// OUTPUT: rebound [1, 2, 6]
+import std/array
+import std/io
+
+fn grow(a: array.Array(Int), x: Int) -> array.Array(Int) {
+    a.push(x)
+}
+
+fn pick(flag: Bool, a: array.Array(Int), b: array.Array(Int)) -> array.Array(Int) {
+    grow(if flag { a } else { b }, 5)
+}
+
+pub fn main() {
+    let a = array.from_list([1, 2])
+    let b = if a.length() > 1 { a.push(3) } else { a }
+    io.println("moved #{b.to_list()}")
+    let c = array.from_list([1, 2])
+    let d = if c.length() > 1 { c.push(3) } else { c }
+    io.println("kept #{d.to_list()} #{c.to_list()}")
+    let e = array.from_list([1, 2])
+    let f = if e.length() > 5 { e } else { e.push(4) }
+    io.println("branch #{e.to_list()} #{f.to_list()}")
+    let g = array.from_list([1, 2])
+    let h = pick(true, g, array.from_list([0]))
+    io.println("argument #{h.to_list()} #{g.to_list()}")
+    let r = array.from_list([1, 2])
+    let r = if r.length() > 1 { r.push(6) } else { r }
+    io.println("rebound #{r.to_list()}")
+}

@@ -1,0 +1,134 @@
+// OUTPUT: ok mkdir recursive
+// OUTPUT: ok mkdir existing
+// OUTPUT: ok mkdir under file
+// OUTPUT: ok mkdir over file
+// OUTPUT: ok write
+// OUTPUT: ok read
+// OUTPUT: ok read counts chars
+// OUTPUT: ok append
+// OUTPUT: ok append creates
+// OUTPUT: ok write truncates
+// OUTPUT: ok read empty
+// OUTPUT: ok read missing
+// OUTPUT: ok read directory
+// OUTPUT: ok exists
+// OUTPUT: ok is_dir
+// OUTPUT: ok list_dir
+// OUTPUT: ok list_dir missing
+// OUTPUT: ok list_dir file
+// OUTPUT: ok rename
+// OUTPUT: ok rename missing
+// OUTPUT: ok copy
+// OUTPUT: ok copy missing
+// OUTPUT: ok copy directory
+// OUTPUT: ok write bad dir
+// OUTPUT: ok delete file
+// OUTPUT: ok delete missing
+// OUTPUT: ok delete non-empty dir
+// OUTPUT: ok delete empty dir
+// OUTPUT: 28/28 file checks passed
+import std/io
+import std/list
+import std/string
+import std/file
+import std/result
+import std/process
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " file checks passed")
+}
+
+fn err_of(r) {
+    case r {
+        Ok(_) -> ""
+        Err(e) -> e
+    }
+}
+
+fn sorted(xs) {
+    xs.sort_by(fn(a, b) { a.compare(b) < 0 })
+}
+
+pub fn main() {
+    let dir = "/tmp/tody-file-test-" + string.show(process.pid())
+    let _ = process.run("rm -rf " + dir)
+    let sub = dir + "/a/b"
+    let f = dir + "/a/f.txt"
+    let g = dir + "/a/g.txt"
+    let h = dir + "/a/h.txt"
+    let mk = file.mkdir(sub)
+    let w = file.write(f, "héllo 你好\n")
+    let r1 = file.read(f)
+    let ap = file.append(f, "more")
+    let r2 = file.read(f)
+    let ls = file.list_dir(dir + "/a").map(sorted)
+    let rn = file.rename(f, g)
+    let cp = file.copy(g, h)
+    let rh = file.read(h)
+    report(
+        [
+            ("mkdir recursive", mk.is_ok() and file.is_dir(sub)),
+            ("mkdir existing", file.mkdir(sub).is_ok()),
+            ("mkdir under file", err_of(file.mkdir(g + "/x")) == "File exists"),
+            ("mkdir over file", err_of(file.mkdir(g)) == "File exists"),
+            ("write", w.is_ok()),
+            ("read", r1 == Ok("héllo 你好\n")),
+            ("read counts chars", r1.map(string.length) == Ok(9)),
+            ("append", ap.is_ok() and r2 == Ok("héllo 你好\nmore")),
+            (
+                "append creates",
+                file.append(dir + "/n.txt", "x").is_ok() and file.read(dir + "/n.txt") == Ok("x")
+            ),
+            (
+                "write truncates",
+                file.write(dir + "/n.txt", "y").is_ok() and file.read(dir + "/n.txt") == Ok("y")
+            ),
+            (
+                "read empty",
+                file.write(dir + "/e.txt", "").is_ok() and file.read(dir + "/e.txt") == Ok("")
+            ),
+            ("read missing", file.read(dir + "/missing") == Err("No such file or directory")),
+            ("read directory", file.read(dir + "/a") == Err("Is a directory")),
+            (
+                "exists",
+                file.exists(dir + "/a") and file.exists(g) and !file.exists(dir + "/missing")
+            ),
+            (
+                "is_dir",
+                file.is_dir(dir + "/a") and !file.is_dir(g) and !file.is_dir(dir + "/missing")
+            ),
+            ("list_dir", ls == Ok(["b", "f.txt"])),
+            (
+                "list_dir missing",
+                file.list_dir(dir + "/missing") == Err("No such file or directory")
+            ),
+            ("list_dir file", file.list_dir(g) == Err("Not a directory")),
+            ("rename", rn.is_ok() and !file.exists(f) and file.read(g) == Ok("héllo 你好\nmore")),
+            (
+                "rename missing",
+                file.rename(dir + "/missing", dir + "/x") == Err("No such file or directory")
+            ),
+            ("copy", cp.is_ok() and rh == Ok("héllo 你好\nmore")),
+            (
+                "copy missing",
+                file.copy(dir + "/missing", dir + "/x") == Err("No such file or directory")
+            ),
+            ("copy directory", file.copy(dir + "/a", dir + "/x") == Err("Is a directory")),
+            (
+                "write bad dir",
+                file.write(dir + "/missing/x", "x") == Err("No such file or directory")
+            ),
+            ("delete file", file.delete(h).is_ok() and !file.exists(h)),
+            ("delete missing", file.delete(h) == Err("No such file or directory")),
+            ("delete non-empty dir", file.delete(dir + "/a") == Err("Directory not empty")),
+            ("delete empty dir", file.delete(sub).is_ok() and !file.exists(sub))
+        ]
+    )
+    let _ = process.run("rm -rf " + dir)
+    ()
+}

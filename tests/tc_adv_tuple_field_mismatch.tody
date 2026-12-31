@@ -1,0 +1,6 @@
+// ERROR: declared to return (Int, String)
+fn f() -> (Int, String) {
+    (1, 2)
+}
+
+pub fn main() { }

@@ -1,0 +1,11 @@
+import std/io
+import std/list
+
+pub fn main() {
+    let name = "Ada"
+    let scores = [91, 97, 88]
+    let total = scores.sum()
+    let count = scores.length()
+    io.println("#{name} has #{count} scores, total #{total}, average #{total / count}")
+    io.println("scores: #{scores}")
+}

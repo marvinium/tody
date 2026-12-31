@@ -1,0 +1,11 @@
+import std/io
+import std/list
+
+pub fn main() {
+    let xs = list.range(1, 11)
+    io.println(xs.fold(1, fn(acc, x) { acc * x }))
+    io.println(xs.any(fn(x) { x > 9 }))
+    io.println(xs.all(fn(x) { x > 0 }))
+    io.println(xs.find(fn(x) { x * x > 50 }))
+    io.println([1, 2, 3].zip(["a", "b", "c"]))
+}

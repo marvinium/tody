@@ -1,0 +1,19 @@
+// OUTPUT: done
+// OUTPUT: failed: bad
+import std/io
+
+fn step(ok) {
+    if ok { Ok(()) } else { Err("bad") }
+}
+
+fn report(r) {
+    case r {
+        Ok(()) -> io.println("done")
+        Err(msg) -> io.println("failed: #{msg}")
+    }
+}
+
+pub fn main() {
+    report(step(true))
+    report(step(false))
+}

@@ -1,0 +1,8 @@
+// OUTPUT: AB
+import std/io
+import std/string as str
+
+pub fn main() {
+    let result = " A".trim() + "B"
+    io.println(result)
+}

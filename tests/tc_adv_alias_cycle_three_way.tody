@@ -1,0 +1,10 @@
+// ERROR: circular type alias
+type A = B
+
+type B = C
+
+type C = A
+
+pub fn main() {
+    ()
+}

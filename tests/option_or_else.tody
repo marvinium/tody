@@ -1,0 +1,21 @@
+// OUTPUT: 42
+// OUTPUT: 99
+
+import std/io
+import std/option
+
+pub fn main() {
+    let some_val = Some(42)
+    let result1 = some_val.or_else(fn() { Some(99) })
+    case result1 {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+
+    let none_val = None
+    let result2 = none_val.or_else(fn() { Some(99) })
+    case result2 {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+}

@@ -1,0 +1,9 @@
+// ERROR: expected pattern, got ')'
+// ERROR: error: 1 parse error(s)
+
+pub fn main() {
+    let y = case 1 {
+        ) -> 1
+        _ -> 2
+    }
+}

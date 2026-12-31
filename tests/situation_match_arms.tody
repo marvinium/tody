@@ -1,0 +1,10 @@
+// ERROR: all arms of a `case` must have the same type
+
+pub fn classify() -> Bool {
+    case 1 {
+        1 -> true
+        _ -> "wrong"
+    }
+}
+
+pub fn main() { }

@@ -1,0 +1,9 @@
+// OUTPUT: 10
+
+import std/io
+
+pub fn main() {
+    let double = fn(x: Int) -> Int { x * 2 }
+    let result = double(5)
+    io.println(result)
+}

@@ -1,0 +1,135 @@
+extern fn prim_index_of(b: Bytes, byte: Int, from: Int) -> Int = "tody_bytes:index_of"
+
+pub extern fn new(n: Int) -> Bytes = "tody_bytes:new"
+
+pub extern fn length(b: Bytes) -> Int = "tody_bytes:length"
+
+pub extern fn get(b: Bytes, index: Int) -> Int = "tody_bytes:get"
+
+pub extern fn set(b: Bytes, index: Int, byte: Int) -> Unit = "tody_bytes:set"
+
+pub extern fn from_string(s: String) -> Bytes = "tody_bytes:from_string"
+
+pub extern fn to_string(b: Bytes) -> String = "tody_bytes:to_string"
+
+pub extern fn from_list(xs: [Int]) -> Bytes = "tody_bytes:from_list"
+
+pub extern fn to_list(b: Bytes) -> [Int] = "tody_bytes:to_list"
+
+pub extern fn slice(b: Bytes, start: Int, end: Int) -> Bytes = "tody_bytes:slice"
+
+pub extern fn concat(a: Bytes, b: Bytes) -> Bytes = "tody_bytes:concat"
+
+pub extern fn join(parts: [Bytes]) -> Bytes = "tody_bytes:join"
+
+pub extern fn equal(a: Bytes, b: Bytes) -> Bool = "tody_bytes:equal"
+
+pub extern fn compare(a: Bytes, b: Bytes) -> Int = "tody_bytes:compare"
+
+pub fn index_of(b, byte) {
+    let i = prim_index_of(b, byte, 0)
+    if i < 0 { None } else { Some(i) }
+}
+
+pub fn index_of_from(b, byte, from) {
+    let i = prim_index_of(b, byte, from)
+    if i < 0 { None } else { Some(i) }
+}
+
+pub extern fn fill(b: Bytes, byte: Int, start: Int, end: Int) -> Unit = "tody_bytes:fill"
+
+pub extern fn copy(b: Bytes) -> Bytes = "tody_bytes:copy"
+
+pub extern fn blit(
+    src: Bytes,
+    src_off: Int,
+    dst: Bytes,
+    dst_off: Int,
+    n: Int
+) -> Unit = "tody_bytes:blit"
+
+pub extern fn read_u8(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u8"
+
+pub extern fn read_u16(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u16"
+
+pub extern fn read_u32(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u32"
+
+pub extern fn read_u64(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u64"
+
+pub extern fn read_i32(b: Bytes, offset: Int) -> Int = "tody_bytes:read_i32"
+
+pub extern fn read_i64(b: Bytes, offset: Int) -> Int = "tody_bytes:read_i64"
+
+pub extern fn read_i16(b: Bytes, offset: Int) -> Int = "tody_bytes:read_i16"
+
+pub extern fn read_f32(b: Bytes, offset: Int) -> Float = "tody_bytes:read_f32"
+
+pub extern fn read_f64(b: Bytes, offset: Int) -> Float = "tody_bytes:read_f64"
+
+pub extern fn read_u16_be(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u16_be"
+
+pub extern fn read_u32_be(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u32_be"
+
+pub extern fn read_u64_be(b: Bytes, offset: Int) -> Int = "tody_bytes:read_u64_be"
+
+pub extern fn read_i16_be(b: Bytes, offset: Int) -> Int = "tody_bytes:read_i16_be"
+
+pub extern fn read_i32_be(b: Bytes, offset: Int) -> Int = "tody_bytes:read_i32_be"
+
+pub extern fn read_i64_be(b: Bytes, offset: Int) -> Int = "tody_bytes:read_i64_be"
+
+pub extern fn read_f32_be(b: Bytes, offset: Int) -> Float = "tody_bytes:read_f32_be"
+
+pub extern fn read_f64_be(b: Bytes, offset: Int) -> Float = "tody_bytes:read_f64_be"
+
+pub extern fn write_u8(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u8"
+
+pub extern fn write_u16(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u16"
+
+pub extern fn write_u32(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u32"
+
+pub extern fn write_u64(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u64"
+
+pub extern fn write_i32(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_i32"
+
+pub extern fn write_i64(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_i64"
+
+pub extern fn write_i16(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_i16"
+
+pub extern fn write_f32(b: Bytes, offset: Int, v: Float) -> Unit = "tody_bytes:write_f32"
+
+pub extern fn write_f64(b: Bytes, offset: Int, v: Float) -> Unit = "tody_bytes:write_f64"
+
+pub extern fn write_u16_be(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u16_be"
+
+pub extern fn write_u32_be(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u32_be"
+
+pub extern fn write_u64_be(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_u64_be"
+
+pub extern fn write_i16_be(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_i16_be"
+
+pub extern fn write_i32_be(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_i32_be"
+
+pub extern fn write_i64_be(b: Bytes, offset: Int, v: Int) -> Unit = "tody_bytes:write_i64_be"
+
+pub extern fn write_f32_be(b: Bytes, offset: Int, v: Float) -> Unit = "tody_bytes:write_f32_be"
+
+pub extern fn write_f64_be(b: Bytes, offset: Int, v: Float) -> Unit = "tody_bytes:write_f64_be"
+
+pub extern fn read_ptr(b: Bytes, offset: Int) -> Ptr = "tody_bytes:read_ptr"
+
+pub extern fn write_ptr(b: Bytes, offset: Int, p: Ptr) -> Unit = "tody_bytes:write_ptr"
+
+pub fn null() {
+    read_ptr(new(8), 0)
+}
+
+pub fn is_null(p) {
+    p == null()
+}
+
+pub extern fn from_ptr(p: Ptr, n: Int) -> Bytes = "tody_bytes:from_ptr"
+
+pub extern fn to_ptr(p: Ptr, b: Bytes) -> Unit = "tody_bytes:to_ptr"
+
+pub extern fn ptr_string(p: Ptr) -> String = "tody_bytes:ptr_string"

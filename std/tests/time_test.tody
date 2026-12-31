@@ -1,0 +1,50 @@
+// OUTPUT: ok now_s after 2023
+// OUTPUT: ok now_ms agrees with now_s
+// OUTPUT: ok monotonic advances by sleep
+// OUTPUT: ok monotonic never decreases
+// OUTPUT: ok monotonic_us is monotonic_ms in microseconds
+// OUTPUT: ok wall clock advances by a long sleep
+// OUTPUT: ok sleep_ms zero returns
+// OUTPUT: ok sleep_ms negative returns
+// OUTPUT: 8/8 time checks passed
+import std/io
+import std/list
+import std/string
+import std/time
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " time checks passed")
+}
+
+pub fn main() {
+    let ms = time.now_ms()
+    let s = time.now_s()
+    let diff = ms / 1000 - s
+    let m0 = time.monotonic_ms()
+    time.sleep_ms(30)
+    let m1 = time.monotonic_ms()
+    let u1 = time.monotonic_us()
+    let w0 = time.now_ms()
+    time.sleep_ms(1020)
+    let w1 = time.now_ms()
+    report(
+        [
+            ("now_s after 2023", s > 1700000000),
+            ("now_ms agrees with now_s", diff >= -1 and diff <= 1),
+            ("monotonic advances by sleep", m1 - m0 >= 30),
+            ("monotonic never decreases", time.monotonic_ms() >= m1),
+            (
+                "monotonic_us is monotonic_ms in microseconds",
+                u1 / 1000 >= m1 and u1 / 1000 - m1 <= 5
+            ),
+            ("wall clock advances by a long sleep", w1 - w0 >= 1000),
+            ("sleep_ms zero returns", time.sleep_ms(0) == ()),
+            ("sleep_ms negative returns", time.sleep_ms(-5) == ())
+        ]
+    )
+}

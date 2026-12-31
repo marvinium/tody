@@ -1,0 +1,11 @@
+// ERROR: all arms of a `case` must have the same type
+
+type Shape { Rect, Circle }
+
+pub fn main() {
+    let s = Rect
+    let _r = case s {
+        Rect -> 42
+        Circle -> "hello"
+    }
+}

@@ -1,0 +1,23 @@
+import std/assert
+
+pub fn classify(n) {
+    if n == 0 {
+        let word = "zero"
+        word
+    } else {
+        let word = "many"
+        word
+    }
+}
+
+pub fn never_called(x) {
+    x * 2
+}
+
+test "classify many" {
+    assert.eq(classify(5), "many")
+}
+
+test "classify seven" {
+    assert.eq(classify(7), "many")
+}

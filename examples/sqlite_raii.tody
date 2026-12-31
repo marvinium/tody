@@ -1,0 +1,76 @@
+import std/io
+import std/bytes
+import std/list
+import std/process
+
+extern "sqlite3" fn sqlite3_open(path: String, ppdb: Bytes) -> CInt
+
+extern "sqlite3" fn sqlite3_exec(
+    db: Ptr,
+    sql: String,
+    cb: fn(Ptr, CInt, Ptr, Ptr) -> CInt,
+    arg: Ptr,
+    errmsg: Bytes
+) -> CInt
+
+extern "sqlite3" fn sqlite3_free(p: Ptr) -> Unit
+
+extern "sqlite3" fn sqlite3_close(db: Ptr) -> CInt
+
+fn with_db(path, body) {
+    let slot = bytes.new(8)
+    let rc = sqlite3_open(path, slot)
+    let db = bytes.read_ptr(slot, 0)
+    let result = if rc != 0 { Err("cannot open #{path}") } else { body(db) }
+    let _ = sqlite3_close(db)
+    io.println("closed")
+    result
+}
+
+fn cells(values, n) {
+    let arr = bytes.from_ptr(values, n * 8)
+    list.range(0, n).map(fn(i) { bytes.ptr_string(bytes.read_ptr(arr, i * 8)) })
+}
+
+fn exec(db, sql, on_row) {
+    let err = bytes.new(8)
+    let rc = sqlite3_exec(
+        db,
+        sql,
+        fn(_arg, n, values, _names) {
+            on_row(cells(values, n))
+            0
+        },
+        bytes.null(),
+        err
+    )
+    if rc == 0 {
+        Ok(())
+    } else {
+        let p = bytes.read_ptr(err, 0)
+        let msg = bytes.ptr_string(p)
+        sqlite3_free(p)
+        Err(msg)
+    }
+}
+
+fn ignore(_row) {
+    ()
+}
+
+pub fn main() {
+    let r = with_db(":memory:", fn(db) {
+        exec(db, "CREATE TABLE t(n, name)", ignore)?
+        exec(db, "INSERT INTO t VALUES (10,'ten'),(20,'twenty'),(30,'thirty')", ignore)?
+        exec(db, "SELECT n, name FROM t ORDER BY n", fn(row) {
+            io.println(row.fold("", fn(acc, c) { if acc == "" { c } else { acc + " " + c } }))
+        })
+    })
+    case r {
+        Ok(()) -> ()
+        Err(e) -> {
+            io.eprintln("sqlite: #{e}")
+            process.exit(1)
+        }
+    }
+}

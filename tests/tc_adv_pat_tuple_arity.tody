@@ -1,0 +1,10 @@
+// ERROR: tuple pattern
+import std/process
+
+fn f(t: (Int, Int)) -> Int {
+    case t { (a, b, c) -> a }
+}
+
+pub fn main() {
+    process.exit(f((1, 2)))
+}

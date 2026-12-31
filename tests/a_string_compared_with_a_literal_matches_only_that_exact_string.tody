@@ -1,0 +1,32 @@
+import std/io
+import std/list
+
+fn classify(s: String) -> String {
+    case s {
+        "" -> "empty"
+        "a" -> "a"
+        "ab" -> "ab"
+        "é" -> "e-acute"
+        _ -> "other"
+    }
+}
+
+fn is_quote(o: Option(String)) -> Bool {
+    o == Some("\"")
+}
+
+fn not_brace(o: Option(String)) -> Bool {
+    Some("{") != o
+}
+
+pub fn main() {
+    io.println(["", "a", "ab", "abc", "b", "é", "e"].map(classify))
+    io.println([Some("\""), Some("\"\""), Some(""), None, Some("x")].map(is_quote))
+    io.println([Some("{"), Some("{{"), None].map(not_brace))
+    io.println("x" == "x" and "xy" != "x" and "" == "" and "a" != "")
+}
+
+// OUTPUT: ["empty", "a", "ab", "other", "other", "e-acute", "other"]
+// OUTPUT: [true, false, false, false, false]
+// OUTPUT: [false, true, true]
+// OUTPUT: true

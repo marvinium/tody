@@ -1,0 +1,5 @@
+import imports_itself
+
+pub fn one() -> Int {
+    1
+}

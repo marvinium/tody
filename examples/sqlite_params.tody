@@ -1,0 +1,89 @@
+import std/io
+import std/bytes
+
+extern "sqlite3" fn sqlite3_open(path: String, ppdb: Bytes) -> CInt
+
+extern "sqlite3" fn sqlite3_prepare_v2(
+    db: Ptr,
+    sql: String,
+    nbyte: CInt,
+    ppstmt: Bytes,
+    pztail: Ptr
+) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_int(stmt: Ptr, idx: CInt, val: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_text(
+    stmt: Ptr,
+    idx: CInt,
+    text: String,
+    nbyte: CInt,
+    destructor: Int
+) -> CInt
+
+extern "sqlite3" fn sqlite3_step(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_reset(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_column_int(stmt: Ptr, col: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_column_text(stmt: Ptr, col: CInt) -> String
+
+extern "sqlite3" fn sqlite3_finalize(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_close(db: Ptr) -> CInt
+
+const SQLITE_ROW: Int = 100
+
+const SQLITE_TRANSIENT: Int = -1
+
+fn with_db(path: String, body: fn(Ptr) -> Unit) -> Unit {
+    let slot = bytes.new(8)
+    let _ = sqlite3_open(path, slot)
+    let db = bytes.read_ptr(slot, 0)
+    body(db)
+    let _ = sqlite3_close(db)
+    ()
+}
+
+fn with_stmt(db: Ptr, sql: String, body: fn(Ptr) -> Unit) -> Unit {
+    let slot = bytes.new(8)
+    let _ = sqlite3_prepare_v2(db, sql, -1, slot, bytes.null())
+    let stmt = bytes.read_ptr(slot, 0)
+    body(stmt)
+    let _ = sqlite3_finalize(stmt)
+    ()
+}
+
+fn insert_row(ins: Ptr, n: Int, name: String) -> Unit {
+    let _ = sqlite3_reset(ins)
+    let _ = sqlite3_bind_int(ins, 1, n)
+    let _ = sqlite3_bind_text(ins, 2, name, -1, SQLITE_TRANSIENT)
+    let _ = sqlite3_step(ins)
+    ()
+}
+
+fn drain(stmt: Ptr) -> Unit {
+    if sqlite3_step(stmt) == SQLITE_ROW {
+        io.println("#{sqlite3_column_int(stmt, 0)} #{sqlite3_column_text(stmt, 1)}")
+        drain(stmt)
+    }
+}
+
+pub fn main() {
+    with_db(":memory:", fn(db: Ptr) -> Unit {
+        with_stmt(db, "CREATE TABLE t(n, name)", fn(s: Ptr) -> Unit {
+            let _ = sqlite3_step(s)
+            ()
+        })
+        with_stmt(db, "INSERT INTO t VALUES (?, ?)", fn(ins: Ptr) -> Unit {
+            insert_row(ins, 10, "ten")
+            insert_row(ins, 20, "twenty")
+            insert_row(ins, 30, "thirty")
+        })
+        with_stmt(db, "SELECT n, name FROM t WHERE n > ? ORDER BY n", fn(sel: Ptr) -> Unit {
+            let _ = sqlite3_bind_int(sel, 1, 15)
+            drain(sel)
+        })
+    })
+}

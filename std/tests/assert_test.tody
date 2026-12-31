@@ -1,0 +1,67 @@
+// OUTPUT: ok eq on primitives
+// OUTPUT: ok eq is structural
+// OUTPUT: ok ne distinguishes values
+// OUTPUT: ok ok passes on true
+// OUTPUT: ok first failure ends the block
+// OUTPUT: panic at std/assert.tody:7: assertion failed: expected 2, got 1
+// OUTPUT: FAIL fails: eq: assertion failed: expected 2, got 1
+// OUTPUT: panic at std/assert.tody:17: assertion failed: expected a value other than [1, 2]
+// OUTPUT: FAIL fails: ne: assertion failed: expected a value other than [1, 2]
+// OUTPUT: panic at std/assert.tody:22: assertion failed: zero is not positive
+// OUTPUT: FAIL fails: ok: assertion failed: zero is not positive
+// OUTPUT: ok blocks after a failure still run
+// OUTPUT: 6 passed, 3 failed
+// EXIT: 1
+import std/assert
+import std/string
+
+type Shape { Circle(r: Int), Rect(w: Int, h: Int) }
+
+test "eq on primitives" {
+    assert.eq(1 + 1, 2)
+    assert.eq("a" + "b", "ab")
+    assert.eq(1.5, 1.5)
+    assert.eq(true, 1 < 2)
+}
+
+test "eq is structural" {
+    assert.eq([1, 2, 3], [1, 2, 3])
+    assert.eq((1, "a"), (1, "a"))
+    assert.eq(Rect(2, 3), Rect(2, 3))
+    assert.eq([Circle(1), Rect(2, 3)], [Circle(1), Rect(2, 3)])
+    assert.eq(Some([1]), Some([1]))
+    assert.eq(Ok(1), Ok(1))
+}
+
+test "ne distinguishes values" {
+    assert.ne(1, 2)
+    assert.ne([1, 2], [1, 2, 3])
+    assert.ne(Circle(1), Circle(2))
+    assert.ne(Some(1), None)
+}
+
+test "ok passes on true" {
+    assert.ok("abc".length() == 3, "length")
+    assert.ok(!(1 == 2), "not equal")
+}
+
+test "first failure ends the block" {
+    assert.eq(1, 1)
+}
+
+test "fails: eq" {
+    assert.eq(1, 2)
+    assert.ok(false, "not reached")
+}
+
+test "fails: ne" {
+    assert.ne([1, 2], [1, 2])
+}
+
+test "fails: ok" {
+    assert.ok(0 > 0, "zero is not positive")
+}
+
+test "blocks after a failure still run" {
+    assert.ok(true, "still running")
+}

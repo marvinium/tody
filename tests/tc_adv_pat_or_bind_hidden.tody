@@ -1,0 +1,12 @@
+// ERROR: or-pattern
+import std/process
+
+type Pair = { a: Int, b: Int }
+
+fn f(o: Option(Pair)) -> Int {
+    case o { Some({ a: x, b: _ }) | None -> 0 }
+}
+
+pub fn main() {
+    process.exit(f(None))
+}

@@ -1,0 +1,43 @@
+import std/assert
+import std/list
+import std/process
+import std/result
+import std/string
+
+test "cwd and chdir agree with the shell" {
+    let start = process.cwd()
+    assert.eq(process.run("test \"$(pwd -P)\" = \"" + start + "\""), Ok(0))
+    assert.eq(process.chdir("/tmp"), Ok(()))
+    assert.eq(process.run("test \"$(pwd -P)\" = \"$(cd /tmp && pwd -P)\""), Ok(0))
+    assert.ok(process.cwd() == "/tmp" or process.cwd() == "/private/tmp", "cwd follows chdir")
+    assert.eq(
+        process.chdir("/nonexistent-tody-dir"),
+        Err("cannot set current directory to \"/nonexistent-tody-dir\"")
+    )
+    assert.eq(process.chdir(start), Ok(()))
+    assert.eq(process.cwd(), start)
+}
+
+test "set_env is visible to env and to children" {
+    process.set_env("TODY_SET_ENV_TEST", "v1")
+    assert.eq(process.env("TODY_SET_ENV_TEST"), Some("v1"))
+    assert.eq(process.run("test \"$TODY_SET_ENV_TEST\" = v1"), Ok(0))
+    process.set_env("TODY_SET_ENV_TEST", "")
+    assert.eq(process.env("TODY_SET_ENV_TEST"), Some(""))
+}
+
+test "run_capture returns the exit code with stdout and stderr kept apart" {
+    assert.eq(process.run_capture("echo out; echo err >&2; exit 3"), Ok((3, "out\n", "err\n")))
+    assert.eq(process.run_capture("exit 0"), Ok((0, "", "")))
+    assert.eq(process.run_capture("printf 'héllo 你好'"), Ok((0, "héllo 你好", "")))
+    assert.eq(process.run_capture("nonexistent-cmd-zz 2>/dev/null"), Ok((127, "", "")))
+    assert.eq(process.run_capture("kill -9 $$"), Ok((-9, "", "")))
+    assert.eq(process.run_capture("cat"), Ok((0, "", "")))
+}
+
+test "run_capture reads large output without truncation" {
+    let big = process.run_capture("seq 1 20000").unwrap()
+    assert.eq(big.0, 0)
+    assert.eq(big.1.split("\n").length(), 20001)
+    assert.ok(big.1.ends_with("20000\n"), "last line")
+}

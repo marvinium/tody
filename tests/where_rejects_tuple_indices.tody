@@ -1,0 +1,4 @@
+// ERROR: a tuple index is not a `where` constraint; give the parameter a tuple type such as `(a, b)`
+fn second(p: a) -> b where a.1: b { p.1 }
+
+pub fn main() { }

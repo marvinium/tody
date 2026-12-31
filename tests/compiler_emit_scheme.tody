@@ -1,0 +1,440 @@
+import std/string
+import std/list
+import std/option
+import std/assert
+import emit_scheme
+import infer
+import driver
+import hof
+import flatten
+
+fn emit(src) {
+    let mod = driver.parse_text(src)
+    let mi = emit_scheme.mod_info(
+        "",
+        "t.tody",
+        src,
+        infer.elaborate_module(mod, infer.prelude_tenv(), "")
+    )
+    emit_scheme.emit_program([mi], "main", false)
+}
+
+test "int literals" {
+    assert.eq(emit_scheme.int_literal("42"), "42")
+    assert.eq(emit_scheme.int_literal("-7"), "-7")
+    assert.eq(emit_scheme.int_literal("0xFF"), "#xFF")
+    assert.eq(emit_scheme.int_literal("0b101"), "#b101")
+    assert.eq(emit_scheme.int_literal("0o17"), "#o17")
+    assert.eq(emit_scheme.int_literal("0"), "0")
+}
+
+test "string literal escapes" {
+    assert.eq(emit_scheme.scheme_string("hi"), "\"hi\"")
+    assert.eq(emit_scheme.scheme_string("a\\nb"), "\"a\\nb\"")
+    assert.eq(emit_scheme.scheme_string("a\\#b"), "\"a#b\"")
+    assert.eq(emit_scheme.scheme_string("q\\\"q"), "\"q\\\"q\"")
+}
+
+test "program shape: prefixes, let, if, match" {
+    let out = emit(
+        "fn add(a: Int, b: Int) -> Int { let c = a + b\n if c > 0 { c } else { 0 - c } }\npub fn main() { add(1, 2) }"
+    )
+    assert.ok(out.contains("(import (chezscheme) (core) (ffi) (prims) (program))"), "import line")
+    assert.ok(out.contains("(define main:add (lambda (v:a v:b)"), "fn define with prefixes")
+    assert.ok(out.contains("(let ((v:c (+ v:a v:b)))"), "let becomes scheme let")
+    assert.ok(out.contains("(if (> v:c 0) v:c (- 0 v:c))"), "if and comparison")
+    assert.ok(
+        out.contains("(tody:start (let ((main:main (lambda () (main:main)))) main:main) #f)"),
+        "start form"
+    )
+}
+
+test "program shape: types and patterns" {
+    let out = emit(
+        "type Shape { Circle(r: Int), Dot }\nfn area(s: Shape) -> Int { case s {\n Circle(r) -> r * r\n Dot -> 0\n } }\npub fn main() { area(Dot) }"
+    )
+    assert.ok(
+        out.contains(
+            "(tody:define-variant rtd:main:Shape.Circle main:Shape.Circle main:Shape.Circle? Circle (r main:Shape.Circle-r))"
+        ),
+        "variant record"
+    )
+    assert.ok(
+        out.contains("(tody:define-nullary rtd:main:Shape.Dot main:Shape.Dot main:Shape.Dot? Dot)"),
+        "nullary record"
+    )
+    assert.ok(
+        out.contains(
+            "(exclusive-cond ((main:Shape.Circle? v:s) (let ((v:r (main:Shape.Circle-r v:s))) (* v:r v:r))) (else 0))"
+        ),
+        "flat case is one cond, last arm untested"
+    )
+}
+
+test "positional fields use the unlabeled variant form" {
+    let out = emit("type Color { Green(Int) }\npub fn main() { Green(1) }")
+    assert.ok(
+        out.contains("(tody:define-variant rtd:main:Color.Green"),
+        "positional variant record"
+    )
+}
+
+test "program shape: nested patterns become a decision tree" {
+    let out = emit(
+        "fn f(xs: [Int]) -> Int { case xs {\n [] -> 0\n [1] | [2, _] if xs != [] -> 9\n [a, ..rest] -> a\n } }\npub fn main() { f([1, 2]) }"
+    )
+    assert.ok(
+        out.contains("(let ((v:%s25 v:xs)) (exclusive-cond ((null? v:%s25) 0)"),
+        "subject bound once, nil test"
+    )
+    assert.ok(
+        out.contains("(letrec ((v:%k%s25_1 (let ((|t.tody:1| (lambda ()"),
+        "fall-through used twice becomes a join"
+    )
+    assert.ok(
+        out.contains(
+            "(letrec ((v:%s25_ok (let ((|t.tody:3| (lambda () (if (not (tody:eq? v:xs '())) 9 (v:%k%s25_1))))) |t.tody:3|)))"
+        ),
+        "or-pattern success join with the guard"
+    )
+    assert.ok(out.contains("(list 1 2)"), "list literal")
+}
+
+test "program shape: ? lowers to a branch, not an escape" {
+    let out = emit(
+        "fn p(s: String) -> Result(Int, String) { Ok(1) }\nfn h(s: String) -> Result(Int, String) { let a = p(s)?\n Ok(a + 1) }\npub fn main() { h(\"x\") }"
+    )
+    assert.ok(
+        out.contains("(let ((v:%qv (main:p v:s))) (exclusive-cond ((tody:Ok? v:%qv)"),
+        "the tried value is matched against Ok"
+    )
+    assert.ok(
+        out.contains("(tody:Ok (+ v:a 1))))) (else v:%qv)"),
+        "success continues, failure is the result"
+    )
+    assert.ok(!out.contains("call/1cc"), "no continuation capture")
+}
+
+test "program shape: const, panic, tuple index" {
+    let out = emit(
+        "const LIMIT: Int = 10\nfn g(n: Int, p: (Int, Int)) -> Int { n + p.0 + LIMIT }\npub fn main() { if g(3, (1, 2)) > 0 { () } else { panic(\"neg\") } }"
+    )
+    assert.ok(
+        out.contains("(define main:LIMIT (lambda () 10))"),
+        "a literal const is a plain thunk"
+    )
+    assert.ok(
+        out.contains("(+ (+ v:n (vector-ref v:p 0)) (main:LIMIT))"),
+        "tuple index and const call"
+    )
+    assert.ok(out.contains("(main:g 3 (vector 1 2))"), "pipeline inserts first arg")
+    assert.ok(out.contains("(tody:panic \"t.tody:3\" (tody:show \"neg\"))"), "panic with location")
+}
+
+test "unit pattern matches anything" {
+    let out = emit(
+        "fn f(r: Result(Unit, String)) -> Int { case r {\n Ok(()) -> 0\n Err(_) -> 1\n } }\npub fn main() { f(Ok(())) }"
+    )
+    assert.ok(
+        out.contains("(exclusive-cond ((tody:Ok? v:r) 0) (else 1))"),
+        "unit pattern is a wildcard"
+    )
+}
+
+test "shared-library extern: lazy resolve and marshalling" {
+    let out = emit("extern \"c\" fn strlen(s: String) -> Int\npub fn main() { strlen(\"x\") }")
+    assert.ok(
+        out.contains("(define main:strlen (let ((%fp #f)) (lambda (%a0)"),
+        "module-level define"
+    )
+    assert.ok(
+        out.contains(
+            "(tody_ffi:resolve \"c\" \"strlen\" (lambda () (foreign-procedure \"strlen\" (u8*) integer-64)))"
+        ),
+        "resolve on first call"
+    )
+    assert.ok(out.contains("(%c0 (tody_ffi:cstr %a0))"), "String argument as an immobile C string")
+    assert.ok(!out.contains("(tody_ffi:unlock %c0)"), "an immobile string needs no unlock")
+    assert.ok(out.contains("(main:strlen \"x\")"), "called like a Tody fn")
+}
+
+test "variadic extern passes the fixed parameter count as __varargs_after" {
+    let out = emit(
+        "extern \"c\" fn open(p: String, f: CInt, .., m: CInt) -> CInt\npub fn main() { }"
+    )
+    assert.ok(
+        out.contains(
+            "(foreign-procedure (__varargs_after 2) \"open\" (u8* int int) int)"
+        ),
+        "varargs convention"
+    )
+}
+
+test "shared-library extern: callbacks are locked foreign-callables" {
+    let out = emit(
+        "extern \"c\" fn qsort(b: Bytes, n: Int, size: Int, cmp: fn(Ptr, Ptr) -> Int) -> Unit\npub fn main() { }"
+    )
+    assert.ok(
+        out.contains("(foreign-procedure \"qsort\" (u8* integer-64 integer-64 void*) void)"),
+        "the callback is passed as a pointer"
+    )
+    assert.ok(
+        out.contains(
+            "(tody_ffi:lock (foreign-callable (lambda (%b0 %b1) (tody_ffi:cb-int (%a3 %b0 %b1))) (void* void*) integer-64))"
+        ),
+        "callback wrapper"
+    )
+    assert.ok(out.contains("(foreign-callable-entry-point %c3)"), "entry point passed")
+    assert.ok(out.contains("(%c1 (tody_ffi:int %a1 \"qsort\"))"), "Int range check")
+}
+
+test "a buffer or string passed along with a callback stays in place while C runs Tody code" {
+    let out = emit(
+        "extern \"c\" fn visit(s: String, b: Bytes, f: fn(Ptr) -> CInt) -> CInt\npub fn main() { }"
+    )
+    assert.ok(out.contains("(%c1 (tody_ffi:lock %a1))"), "the buffer is locked")
+    assert.ok(out.contains("(tody_ffi:unlock %c1)"), "and unlocked after the call")
+    assert.ok(out.contains("(keep-live %c0)"), "the string is kept until the call returns")
+}
+
+test "a buffer passed without a callback needs no lock" {
+    let out = emit("extern \"c\" fn fill(b: Bytes) -> CInt\npub fn main() { }")
+    assert.ok(!out.contains("tody_ffi:lock"), "nothing can collect during the call")
+}
+
+test "type-directed choices are made by inference" {
+    let out = emit(
+        "fn f(p: { x: Int, y: Int }, s: String) -> String { s + \"\#{p.y}\" }\nfn g(a: Int) -> Int { a + 1 }\npub fn main() { let _ = f({ x: 1, y: 2 }, \"a\")\n let _ = g(1)\n () }"
+    )
+    assert.ok(
+        out.contains("(string-append v:s (tody:int->string (tody:record-ref v:p 1)))"),
+        "String + is a concat, p.y is field 1"
+    )
+    assert.ok(out.contains("(+ v:a 1)"), "Int + stays numeric")
+}
+
+test "operands known to be Float, Int, String or Bool get the typed primitive" {
+    let out = emit(
+        "fn f(x: Float, y: Float) -> Bool { let z = -x * y + x / y - 1.0\n z < y and z >= x and z == y and z != x }\nfn g(a: Int, b: Int) -> Bool { a < b and a == b and a != b and a <= b and a >= b and a > b }\nfn h(s: String, t: String) -> Bool { s == t and s < t and s != t }\nfn k(p: Bool, q: Bool) -> Bool { p == q and p != q }\npub fn main() { let _ = f(1.0, 2.0)\n let _ = g(1, 2)\n let _ = h(\"a\", \"b\")\n let _ = k(true, false)\n () }"
+    )
+    assert.ok(out.contains("(fl- (fl+ (fl* (fl- v:x) v:y) (fl/ v:x v:y)) 1.0)"), "Float arithmetic")
+    assert.ok(out.contains("(fl< v:z v:y)"), "Float <")
+    assert.ok(out.contains("(fl>= v:z v:x)"), "Float >=")
+    assert.ok(out.contains("(fl= v:z v:y)"), "Float ==")
+    assert.ok(out.contains("(not (fl= v:z v:x))"), "Float !=")
+    assert.ok(out.contains("(< v:a v:b)"), "Int <")
+    assert.ok(out.contains("(= v:a v:b)"), "Int ==")
+    assert.ok(out.contains("(not (= v:a v:b))"), "Int !=")
+    assert.ok(out.contains("(<= v:a v:b)"), "Int <=")
+    assert.ok(out.contains("(>= v:a v:b)"), "Int >=")
+    assert.ok(out.contains("(> v:a v:b)"), "Int >")
+    assert.ok(out.contains("(string=? v:s v:t)"), "String ==")
+    assert.ok(out.contains("(string<? v:s v:t)"), "String <")
+    assert.ok(out.contains("(not (string=? v:s v:t))"), "String !=")
+    assert.ok(out.contains("(eq? v:p v:q)"), "Bool ==")
+    assert.ok(out.contains("(not (eq? v:p v:q))"), "Bool !=")
+    assert.ok(!out.contains("tody:eq?"), "no runtime dispatch left")
+    assert.ok(!out.contains("tody:lt?"), "no runtime ordering left")
+}
+
+test "operands only known after the operator is inferred still get the typed primitive" {
+    let out = emit(
+        "fn f(x, y) { let b = x == y\n let c = x < 1.5\n y + 0.5 }\nfn g(x, y) { let b = x == y\n x + 1 }\nfn s(x, y) { let b = x == y\n x + \"!\" }\nfn w(x, y) { let b = x == y\n x + y }\npub fn main() { let _ = f(1.0, 2.0)\n let _ = g(1, 2)\n let _ = s(\"a\", \"b\")\n let _ = w(\"a\", \"b\")\n () }"
+    )
+    assert.ok(out.contains("(fl= v:x v:y)"), "Float == settled by a later use")
+    assert.ok(out.contains("(fl< v:x 1.5)"), "Float < settled by a later use")
+    assert.ok(out.contains("(= v:x v:y)"), "Int == settled by a later use")
+    assert.ok(out.contains("(string=? v:x v:y)"), "String == settled by a later use")
+    assert.ok(
+        out.contains(
+            "(define main:w (lambda (v:x v:y) (let ((v:b (tody:eq? v:x v:y))) (tody:add v:x v:y))))"
+        ),
+        "a `+` the body leaves at `where a: Ord` stays the runtime add"
+    )
+    assert.ok(!out.contains("@"), "no unsettled prim names")
+}
+
+test "operands in a generic position keep runtime dispatch, never a flonum form" {
+    let out = emit(
+        "fn same(x: a, y: a) -> Bool { x == y and !(x != y) }\nfn free(x, y) { x == y }\nfn ord(xs: [a], x: a) -> Bool { xs == [x] }\nfn mixed(x: a) -> Bool { let b = x == x\n [1.0] == [2.0] }\nfn add(x: a, y: a) -> a where a: Num { x + y }\nfn less(x: a, y: a) -> Bool where a: Ord { x < y }\npub fn main() { let _ = same(1.0, 2.0)\n let _ = free(1.0, 2.0)\n let _ = ord([1.0], 2.0)\n let _ = mixed(1.0)\n let _ = add(1.0, 2.0)\n let _ = less(1.0, 2.0)\n () }"
+    )
+    assert.ok(
+        out.contains(
+            "(define main:same (lambda (v:x v:y) (if (tody:eq? v:x v:y) (not (not (tody:eq? v:x v:y))) #f)))"
+        ),
+        "annotated type variable"
+    )
+    assert.ok(
+        out.contains("(define main:free (lambda (v:x v:y) (tody:eq? v:x v:y)))"),
+        "unannotated, generalized"
+    )
+    assert.ok(out.contains("(tody:eq? v:xs (list v:x))"), "lists of a type variable")
+    assert.ok(out.contains("(tody:eq? (list 1.0) (list 2.0))"), "lists of Float")
+    assert.ok(out.contains("(define main:add (lambda (v:x v:y) (+ v:x v:y)))"), "where a: Num")
+    assert.ok(
+        out.contains("(define main:less (lambda (v:x v:y) (tody:lt? v:x v:y)))"),
+        "where a: Ord"
+    )
+    assert.ok(!out.contains("fl="), "no flonum comparison anywhere")
+    assert.ok(!out.contains("fl+"), "no flonum arithmetic anywhere")
+    assert.ok(!out.contains("@"), "no unsettled prim names")
+}
+
+test "a user type named Result is not the prelude's" {
+    let out = emit(
+        "type Result { Ok(value: Int), Err(message: String) }\nfn f(r: Result) -> Int { case r {\n Ok(v) -> v\n Err(_) -> 0\n } }\npub fn main() { let _ = f(Ok(1))\n () }"
+    )
+    assert.ok(
+        out.contains("((main:Result.Ok? v:r) (let ((v:v (main:Result.Ok-value v:r))) v:v))"),
+        "own constructor"
+    )
+    assert.ok(!out.contains("tody:Ok"), "not the prelude's")
+}
+
+test "operands with effects are bound left to right, pure operands are not" {
+    let out = emit(
+        "fn f(a: Int, b: Int) -> Int { a + b }\nfn g() -> Int { 1 }\npub fn main() { let _ = f(g(), g())\n let _ = f(g(), 2 + 3)\n () }"
+    )
+    assert.ok(out.contains("(let* ((t:1 (main:g)) (t:2 (main:g))) (main:f t:1 t:2))"), "two calls")
+    assert.ok(out.contains("(main:f (main:g) (+ 2 3))"), "one call and a pure operand")
+}
+
+test "a function literal is named by its file and line, a top-level function keeps its own name" {
+    let out = emit(
+        "fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }\npub fn main() {\n twice(fn(n) { n + 1 }, 1) }"
+    )
+    assert.ok(out.starts_with("#!chezscheme\n"), "identifier escapes are enabled")
+    assert.ok(
+        out.contains("(define main:twice (lambda (v:f v:x)"),
+        "top-level function is not wrapped"
+    )
+    assert.ok(
+        out.contains("(let ((|t.tody:3| (lambda (v:n) (+ v:n 1)))) |t.tody:3|)"),
+        "literal named by location"
+    )
+}
+
+test "interpolation pieces of a known type are converted directly and joined with one string-append" {
+    let out = emit(
+        "fn f(s: String, n: Int, b: Bool, x: Float) -> String { \"\#{s}=\#{n} \#{b} \#{x}\" }\npub fn main() { let _ = f(\"a\", 1, true, 1.0)\n () }"
+    )
+    assert.ok(
+        out.contains(
+            "(string-append v:s \"=\" (tody:int->string v:n) \" \" (if v:b \"true\" \"false\") \" \" (tody:show v:x))"
+        ),
+        "typed pieces"
+    )
+}
+
+test "copying a record of known shape calls its constructor; an open record keeps the runtime copy" {
+    let out = emit(
+        "fn bump(c: { hits: Int, name: String }) -> { hits: Int, name: String } { { ..c, hits: c.hits + 1 } }\nfn rename(p, n) { { ..p, name: n } }\npub fn main() { let _ = bump({ hits: 0, name: \"c\" })\n let _ = rename({ name: \"a\", age: 1 }, \"b\")\n () }"
+    )
+    assert.ok(
+        out.contains(
+            "(let ((%rec v:c)) (main:%record:hits.name (+ (tody:record-ref v:c 0) 1) (tody:record-ref %rec 1)))"
+        ),
+        "known shape"
+    )
+    assert.ok(
+        out.contains("(tody:record-with v:p main:%with:name '(name) (vector v:n))"),
+        "open record"
+    )
+}
+
+test "a record shape is a static record type whose uid is the same in every module" {
+    let out = emit("pub fn main() { let p = { x: 1, y: 2 }\n let _ = p.x\n () }")
+    assert.ok(
+        out.contains(
+            "(define main:%rtd:x.y (make-record-type-descriptor '%record #f 'tody-record:x:y #t #f '#((immutable x) (immutable y))))"
+        ),
+        "static descriptor"
+    )
+    assert.ok(
+        out.contains(
+            "(define main:%record:x.y (record-constructor (make-record-constructor-descriptor main:%rtd:x.y #f #f)))"
+        ),
+        "constructor of the static descriptor"
+    )
+}
+
+test "a const computed from a call stays a memoized thunk" {
+    let out = emit("fn f() -> Int { 3 }\nconst N: Int = f()\npub fn main() { let _ = N\n () }")
+    assert.ok(out.contains("(define main:N (tody:const"), "memoized")
+}
+
+fn emit_built(src) {
+    let mod = driver.parse_text(src)
+    let cm = infer.elaborate_module_reqs(
+        mod,
+        infer.module_env_for(mod, infer.prelude_tenv(), ""),
+        ""
+    )
+        .0
+    let flat = flatten.flatten_tuple_parameters(
+        [("", { decls: hof.inline_function_arguments([("", cm)]).first().unwrap_or(cm).decls })]
+    )
+    emit_scheme.emit_program(
+        [emit_scheme.mod_info("", "t.tody", src, flat.first().unwrap_or(cm))],
+        "main",
+        false
+    )
+}
+
+test "a recursive function called with a lambda literal gets a local copy that calls the lambda directly" {
+    let out = emit_built(
+        "fn each(xs: [Int], f: fn(Int) -> Int, acc: Int) -> Int { case xs { [] -> acc\n [h, ..t] -> each(t, f, acc + f(h)) } }\npub fn main() { let _ = each([1], fn(x) { x + 1 }, 0)\n () }"
+    )
+    assert.ok(!out.contains("(main:each (list 1)"), "the call site no longer calls the shared copy")
+    assert.ok(
+        out.contains("(letrec ((v:%hof0 (lambda (v:xs v:acc)"),
+        "the lambda parameter is gone from the copy"
+    )
+}
+
+test "a tuple accumulator passed to the next iteration becomes one parameter per element" {
+    let out = emit_built(
+        "fn go(n: Int, st: (Int, Int)) -> Int { if n == 0 { st.0 } else { let (a, b) = st\n go(n - 1, (b, a + b)) } }\npub fn main() { let _ = go(3, (0, 1))\n () }"
+    )
+    assert.ok(out.contains("(define main:go%flat (lambda (v:n v:%f"), "flattened worker")
+}
+
+test "a function that calls itself in tail position loops through a local named let" {
+    let out = emit(
+        "fn count(i: Int, n: Int, acc: Float) -> Float { if i >= n { acc } else { count(i + 1, n, acc + 1.0) } }\npub fn main() { count(0, 3, 0.0) }"
+    )
+    assert.ok(
+        out.contains("(define main:count (lambda (v:i v:n v:acc) (let main:count ((v:i v:i) (v:n v:n) (v:acc v:acc))"),
+        "loop wrapper named after the function"
+    )
+    assert.ok(out.contains("(main:count (+ v:i 1) v:n (fl+ v:acc 1.0))"), "tail call jumps to the loop")
+}
+
+test "an integer loop also becomes a named let" {
+    let out = emit("fn count(i: Int, n: Int) -> Int { if i >= n { i } else { count(i + 1, n) } }\npub fn main() { count(0, 3) }")
+    assert.ok(out.contains("(let main:count ((v:i v:i) (v:n v:n))"), "loop named after the function")
+}
+
+test "a self call that is not in tail position still calls the function" {
+    let out = emit(
+        "fn sum(n: Int) -> Int { if n == 0 { 0 } else { n + sum(n - 1) } }\npub fn main() { sum(3) }"
+    )
+    assert.ok(!out.contains("(let main:sum"), "no loop")
+    assert.ok(out.contains("(main:sum (- v:n 1))"), "plain recursive call")
+}
+
+test "comparing a string with a literal checks the length before the characters" {
+    let out = emit(
+        "fn quote(s: String) -> Bool { s == \"x\" }\nfn word(s: String) -> Bool { s != \"ab\" }\npub fn main() { quote(\"y\")\n word(\"z\") }"
+    )
+    assert.ok(out.contains("(tody:string=lit? v:s \"x\")"), "single character literal")
+    assert.ok(out.contains("(not (tody:string=lit? v:s \"ab\"))"), "negated comparison")
+}
+
+test "comparing an optional string with Some of a literal needs no generic equality" {
+    let out = emit(
+        "fn quote(o: Option(String)) -> Bool { o == Some(\"x\") }\npub fn main() { quote(None) }"
+    )
+    assert.ok(out.contains("(tody:some-string=lit? v:o \"x\")"), "optional literal comparison")
+    assert.ok(!out.contains("tody:eq?"), "no generic equality")
+}

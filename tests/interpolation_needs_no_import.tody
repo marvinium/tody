@@ -1,0 +1,7 @@
+// OUTPUT: v=1
+
+import std/io
+
+pub fn main() {
+    io.println("v=#{1}")
+}

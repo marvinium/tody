@@ -1,0 +1,9 @@
+// ERROR: circular type alias 'A'
+// ERROR: circular type alias 'B'
+type A = B
+
+type B = A
+
+pub fn main() {
+    ()
+}

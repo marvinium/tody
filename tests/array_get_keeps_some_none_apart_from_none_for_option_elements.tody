@@ -1,0 +1,20 @@
+// OUTPUT: Some(None)
+// OUTPUT: None
+// OUTPUT: Some(Some(3))
+// OUTPUT: true
+// OUTPUT: Some(Some(None))
+import std/array
+import std/io
+
+fn first_of(a: array.Array(t)) -> Option(t) {
+    a.get(0)
+}
+
+pub fn main() {
+    let a = array.from_list([None, Some(3)])
+    io.println(a.get(0))
+    io.println(a.get(2))
+    io.println(a.get(1))
+    io.println(a.get(0) != None)
+    io.println(first_of(array.from_list([Some(None)])))
+}

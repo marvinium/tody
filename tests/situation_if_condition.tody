@@ -1,0 +1,7 @@
+// ERROR: the condition of an `if` must be `Bool`
+
+import std/process
+
+pub fn main() {
+    process.exit(if 42 { 1 } else { 2 })
+}

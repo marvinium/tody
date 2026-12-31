@@ -1,0 +1,10 @@
+// ERROR: type argument
+type Pair(a) = (a, a)
+
+fn f(xs: [Pair(Int, String)]) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

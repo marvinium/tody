@@ -1,0 +1,8 @@
+// ERROR: `to_upper` is in std/string: add `import std/string`
+// ERROR: `filter` is in std/array, std/dict, std/list, std/option, std/set: import the one for this value
+import std/io
+
+pub fn main() {
+    io.println("abc".to_upper())
+    io.println([1, 2].filter(fn(n) { n > 1 }))
+}

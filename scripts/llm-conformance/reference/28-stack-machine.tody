@@ -1,0 +1,27 @@
+import std/io
+import std/list
+
+type Instr { Push(value: Int), Add, Mul, Dup, Swap }
+
+fn run(prog: [Instr], stack: [Int]) -> Result(Int, String) {
+    case prog, stack {
+        [], [top, .._] -> Ok(top)
+        [], [] -> Err("empty stack")
+        [Push(v), ..rest], s -> run(rest, [v, ..s])
+        [Add, ..rest], [a, b, ..s] -> run(rest, [b + a, ..s])
+        [Mul, ..rest], [a, b, ..s] -> run(rest, [b * a, ..s])
+        [Dup, ..rest], [a, ..s] -> run(rest, [a, a, ..s])
+        [Swap, ..rest], [a, b, ..s] -> run(rest, [b, a, ..s])
+        [i, .._], _ -> Err("stack underflow at #{i}")
+    }
+}
+
+pub fn main() {
+    let progs = [[Push(2), Push(3), Add, Dup, Mul], [Push(1), Add], []]
+    progs.each(fn(p) {
+        case run(p, []) {
+            Ok(n) -> io.println("result: #{n}")
+            Err(e) -> io.println("error: #{e}")
+        }
+    })
+}

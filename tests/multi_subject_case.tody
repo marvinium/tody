@@ -1,0 +1,53 @@
+import std/io
+import std/string
+
+// OUTPUT: only x
+// OUTPUT: only y
+// OUTPUT: other
+// OUTPUT: fizzbuzz
+// OUTPUT: fizz
+// OUTPUT: buzz
+// OUTPUT: 7
+// OUTPUT: win
+// OUTPUT: lose
+// OUTPUT: draw
+
+fn describe(x, y) {
+    case x, y {
+        true, false -> "only x"
+        false, true -> "only y"
+        _, _ -> "other"
+    }
+}
+
+fn fizzbuzz(n) {
+    case n % 3, n % 5 {
+        0, 0 -> "fizzbuzz"
+        0, _ -> "fizz"
+        _, 0 -> "buzz"
+        _, _ -> string.show(n)
+    }
+}
+
+fn game_result(player, cpu) {
+    case player, cpu {
+        p, c if p > c -> "win"
+        p, c if p < c -> "lose"
+        _, _ -> "draw"
+    }
+}
+
+pub fn main() {
+    io.println(describe(true, false))
+    io.println(describe(false, true))
+    io.println(describe(true, true))
+
+    io.println(fizzbuzz(15))
+    io.println(fizzbuzz(9))
+    io.println(fizzbuzz(10))
+    io.println(fizzbuzz(7))
+
+    io.println(game_result(10, 5))
+    io.println(game_result(3, 8))
+    io.println(game_result(6, 6))
+}

@@ -1,0 +1,9 @@
+pub type Box { Box(s: String) }
+
+pub fn make(s: String) -> Box {
+    Box(s)
+}
+
+pub fn label(b: Box) -> String {
+    case b { Box(s) -> s }
+}

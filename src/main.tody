@@ -1,0 +1,136 @@
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+import driver
+import lsp
+
+const VERSION: String = "0.1.0"
+
+fn print_usage() {
+    io.println("tody — the Tody compiler")
+    io.println("")
+    io.println("usage:")
+    io.println(
+        "  tody build FILE -o OUT     compile FILE and its imports into a single native executable"
+    )
+    io.println("  tody build --profile-gen FILE -o OUT")
+    io.println("                             same, instrumented: on exit it writes OUT.tprof")
+    io.println("  tody build --profile-use PROF FILE -o OUT")
+    io.println("                             same, optimized with the profile PROF")
+    io.println("  tody run FILE [ARGS...]    build FILE into a cache and run it with ARGS")
+    io.println(
+        "  tody check FILE            parse and type-check FILE and the local modules it imports"
+    )
+    io.println("  tody check --json FILE     diagnostics for FILE alone, as JSON")
+    io.println("  tody sig FILE              print the inferred signature of every function")
+    io.println(
+        "  tody owned FILE            list every array write and whether it is done in place"
+    )
+    io.println("  tody lsp                   run the language server on stdin/stdout")
+    io.println("  tody test FILE...          build FILE with its test blocks and run them")
+    io.println("  tody test --coverage FILE...  same, then report which lines ran")
+    io.println("  tody test [--filter PAT]   run the repository test suite (scripts/test.sh)")
+    io.println("  tody format FILE           print FILE in canonical format")
+    io.println("  tody emit FILE             print the generated Scheme program")
+    io.println("  tody expand FILE           print FILE with its macros expanded")
+    io.println("  tody expand --core FILE    print the entry module as core Tody")
+    io.println("  tody expand --core-json FILE  print every module of the program as core JSON")
+    io.println("  tody dump FILE             print the parsed AST")
+    io.println("  tody --version             print the compiler version")
+    io.println("")
+    io.println("environment: TODY_HOME overrides where std/ and runtime/chez/ are found")
+}
+
+const BUILD_USAGE: String = "usage: tody build [--profile-gen | --profile-use PROF] FILE -o OUT"
+
+fn usage_error(msg) {
+    io.eprintln(msg)
+    process.exit(2)
+}
+
+fn run_suite(cfg, flags) {
+    let script = driver.home_path(cfg, "scripts/test.sh")
+    if !file.exists(script) {
+        io.eprintln("error: no test suite at #{script}; pass the files to test")
+        2
+    } else {
+        let quoted = string.join(flags.map(driver.sh_quote), " ")
+        process.run("sh #{driver.sh_quote(script)} #{quoted}").unwrap_or(1)
+    }
+}
+
+pub fn main() {
+    let args = process.args()
+    let cfg = driver.new_cfg(driver.find_home())
+    let arg = fn(i) { args.get(i).unwrap_or("") }
+    let cmd = arg(0)
+    if cmd == "" or cmd == "help" or cmd == "--help" or cmd == "-h" {
+        print_usage()
+    } else if cmd == "version" or cmd == "--version" {
+        io.println("tody #{VERSION}")
+    } else if cmd == "build" {
+        let (ins, rest) = case args.drop(1) {
+            ["--profile-gen", ..r] -> (driver.ProfileGen, r)
+            ["--profile-use", data, ..r] -> (driver.ProfileUse(data), r)
+            r -> (driver.Plain, r)
+        }
+        case rest {
+            [src, "-o", out] if !src.starts_with("-") -> {
+                let rc = driver.cmd_build(cfg, src, out, ins)
+                if rc != 0 { process.exit(rc) }
+            }
+            _ -> usage_error(BUILD_USAGE)
+        }
+    } else if cmd == "run" {
+        if arg(1) == "" {
+            usage_error("usage: tody run FILE [ARGS...]")
+        } else {
+            process.exit(driver.cmd_run(cfg, arg(1), args.drop(2)))
+        }
+    } else if cmd == "check" {
+        if arg(1) == "--json" {
+            driver.dispatch_file("check --json", arg(2), fn(p) { driver.cmd_check_json(cfg, p) })
+        } else {
+            driver.dispatch_file("check", arg(1), fn(p) { driver.cmd_check(cfg, p) })
+        }
+    } else if cmd == "sig" {
+        driver.dispatch_file("sig", arg(1), fn(p) { driver.cmd_sig(cfg, p) })
+    } else if cmd == "owned" {
+        driver.dispatch_file("owned", arg(1), fn(p) { driver.cmd_owned(cfg, p) })
+    } else if cmd == "lsp" {
+        process.exit(lsp.run(cfg))
+    } else if cmd == "test" {
+        let rest = args.drop(1)
+        let flagged = rest.any(fn(a) { a.starts_with("-") })
+        let rc = case rest {
+            ["--coverage", ..files] if !files.is_empty() -> driver.run_test_files(cfg, files, true)
+            _ if rest.is_empty() or flagged -> run_suite(cfg, rest)
+            _ -> driver.run_test_files(cfg, rest, false)
+        }
+        if rc != 0 { process.exit(rc) }
+    } else if cmd == "format" {
+        driver.dispatch_file("format", arg(1), driver.cmd_format)
+    } else if cmd == "emit" {
+        driver.dispatch_file("emit", arg(1), fn(p) { driver.cmd_emit(cfg, p) })
+    } else if cmd == "expand" {
+        if arg(1) == "--core" {
+            driver.dispatch_file("expand --core", arg(2), fn(p) { driver.cmd_expand_core(cfg, p) })
+        } else if arg(1) == "--core-json" {
+            driver.dispatch_file("expand --core-json", arg(2), fn(p) {
+                driver.cmd_expand_core_json(cfg, p)
+            })
+        } else {
+            driver.dispatch_file("expand", arg(1), fn(p) { driver.cmd_expand(cfg, p) })
+        }
+    } else if cmd == "dump" {
+        driver.dispatch_file("dump", arg(1), fn(p) { driver.cmd_dump(cfg, p) })
+    } else {
+        io.eprintln("error: unknown command '#{cmd}'")
+        print_usage()
+        process.exit(2)
+    }
+}

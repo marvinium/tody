@@ -1,0 +1,15 @@
+// OUTPUT: 7
+import std/io
+
+type Pair = { a: Int, b: Int }
+
+fn f(o: Option(Pair)) -> Int {
+    case o {
+        Some({ a, b }) -> a + b
+        None -> 0
+    }
+}
+
+pub fn main() {
+    io.println(f(Some({ a: 3, b: 4 })))
+}

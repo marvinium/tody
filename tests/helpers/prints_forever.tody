@@ -1,0 +1,10 @@
+import std/io
+
+fn loop(i) {
+    io.println(i)
+    loop(i + 1)
+}
+
+pub fn main() {
+    loop(0)
+}

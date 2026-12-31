@@ -1,0 +1,46 @@
+import std/assert
+import std/string
+
+test "trim_start and trim_end strip whitespace from one side only" {
+    assert.eq(" \t a b \n".trim_start(), "a b \n")
+    assert.eq(" \t a b \n".trim_end(), " \t a b")
+    assert.eq("   ".trim_start(), "")
+    assert.eq("   ".trim_end(), "")
+    assert.eq(" x ".trim(), "x")
+}
+
+test "lines splits on LF and CRLF without a trailing empty line" {
+    assert.eq("a\nb\r\nc".lines(), ["a", "b", "c"])
+    assert.eq("a\nb\n".lines(), ["a", "b"])
+    assert.eq("a\n\nb".lines(), ["a", "", "b"])
+    assert.eq("\n".lines(), [""])
+    assert.eq("".lines(), [])
+}
+
+test "split_once splits around the first separator only" {
+    assert.eq("k=v=w".split_once("="), Some(("k", "v=w")))
+    assert.eq("kv".split_once("="), None)
+    assert.eq("a::b".split_once("::"), Some(("a", "b")))
+}
+
+test "strip_prefix and strip_suffix return None when absent" {
+    assert.eq("v1.2".strip_prefix("v"), Some("1.2"))
+    assert.eq("1.2".strip_prefix("v"), None)
+    assert.eq("main.tody".strip_suffix(".tody"), Some("main"))
+    assert.eq("main".strip_suffix(".tody"), None)
+}
+
+test "pad_left and pad_right fill to width with a repeated pad cut to fit" {
+    assert.eq("7".pad_left(3, "0"), "007")
+    assert.eq("ab".pad_right(5, "-="), "ab-=-")
+    assert.eq("long".pad_left(2, "0"), "long")
+    assert.eq("x".pad_left(4, ""), "x")
+}
+
+test "last_index_of finds the last occurrence by character index" {
+    assert.eq("a.b.c".last_index_of("."), Some(3))
+    assert.eq("ééx".last_index_of("x"), Some(2))
+    assert.eq("aaa".last_index_of("aa"), Some(1))
+    assert.eq("abc".last_index_of("z"), None)
+    assert.eq("abc".last_index_of(""), Some(3))
+}

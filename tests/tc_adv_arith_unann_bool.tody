@@ -1,0 +1,10 @@
+// ERROR: 'add' needs Ord (Int, Float or String): got Bool
+import std/process
+
+fn add(a, b) {
+    a + b
+}
+
+pub fn main() {
+    process.exit(if add(true, false) { 1 } else { 0 })
+}

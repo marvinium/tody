@@ -1,0 +1,46 @@
+import std/string
+import std/assert
+import infer
+import core_print
+import driver
+
+fn expand(src) {
+    let mod = driver.parse_text(src)
+    core_print.module(infer.elaborate_module(mod, infer.prelude_tenv(), ""))
+}
+
+fn has(out, part) {
+    assert.ok(out.contains(part), "expected #{part} in:\n#{out}")
+}
+
+test "a function is a def bound to a lambda over primitives" {
+    assert.eq(
+        expand("fn add(a: Int, b: Int) -> Int { a + b }"),
+        "def add: fn(Int, Int) -> Int = fn(a: Int, b: Int) -> Int { %int_add(a, b) }\n"
+    )
+}
+
+test "statements become a let chain laid out as a block" {
+    let out = expand("fn f(x: Int) -> Int {\n    let y = x * 2\n    y + 1\n}")
+    assert.eq(
+        out,
+        "def f: fn(Int) -> Int = fn(x: Int) -> Int {\n    let y = %int_mul(x, 2)\n    %int_add(y, 1)\n}\n"
+    )
+}
+
+test "if is a case over Bool" {
+    let out = expand("fn f(b: Bool) -> Int { if b { 1 } else { 2 } }")
+    has(out, "case b {\n        true -> 1\n        false -> 2\n    }")
+}
+
+test "constructors are qualified by their type, lists by cons" {
+    let out = expand("type T { A(n: Int), B }\nfn f() -> [T] { [A(1), B] }")
+    has(out, "type T {\n    A(n: Int)\n    B\n}")
+    has(out, "cons(T.A(1), cons(T.B, []))")
+}
+
+test "the try operator becomes a case on the result" {
+    let out = expand("fn f(r: Result(Int, String)) -> Result(Int, String) { Ok(r? + 1) }")
+    has(out, "case r {\n        Ok(%")
+    has(out, "_ -> r\n")
+}

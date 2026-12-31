@@ -1,0 +1,15 @@
+// OUTPUT: 6
+import std/io
+
+type IntList { Nil, Cons(head: Int, tail: IntList) }
+
+fn sum(xs: IntList) -> Int {
+    case xs {
+        Nil -> 0
+        Cons(h, t) -> h + sum(t)
+    }
+}
+
+pub fn main() {
+    io.println(sum(Cons(1, Cons(2, Cons(3, Nil)))))
+}

@@ -1,0 +1,6 @@
+// ERROR: expected '{' after the condition of `if`
+
+pub fn main() {
+    let x = if true
+    { 1 } else { 2 }
+}

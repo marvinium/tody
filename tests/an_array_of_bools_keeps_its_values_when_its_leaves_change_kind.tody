@@ -1,0 +1,32 @@
+import std/array
+import std/assert
+import std/list
+import std/option
+
+test "a Bool array reads back what was written, copied or in place" {
+    let a = array.generate(100, fn(i) { i % 3 == 0 })
+    let b = a.set(4, true)
+    assert.eq(a.get(4), Some(false))
+    assert.eq(b.get(4), Some(true))
+    assert.eq(b.get(3), Some(true))
+    assert.eq(a.to_list().filter(fn(x) { x }).length(), 34)
+}
+
+test "an Option of Bool array switches leaf kind when a None is written" {
+    let a = array.generate(64, fn(i) { Some(i % 2 == 0) })
+    let b = a.set(10, None)
+    assert.eq(b.get(10), Some(None))
+    assert.eq(b.get(11), Some(Some(false)))
+    assert.eq(a.get(10), Some(Some(true)))
+}
+
+test "Bool arrays compare and map by value" {
+    let a = array.generate(70, fn(i) { i < 35 })
+    let b = array.from_list(list.range(0, 70).map(fn(i) { i < 35 }))
+    assert.eq(a == b, true)
+    assert.eq(a.map(fn(x) { !x }).get(0), Some(false))
+    assert.eq(
+        a.slice(30, 40).to_list(),
+        [true, true, true, true, true, false, false, false, false, false]
+    )
+}

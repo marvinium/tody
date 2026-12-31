@@ -1,0 +1,17 @@
+extern fn prim_int(n: Int) -> Int = "random"
+
+extern fn prim_float(x: Float) -> Float = "random"
+
+extern fn prim_seed(n: Int) -> Unit = "tody_random:seed"
+
+pub fn int(n) {
+    if n <= 0 { panic("random.int: bound must be positive") } else { prim_int(n) }
+}
+
+pub fn float() {
+    prim_float(1.0)
+}
+
+pub fn seed(n) {
+    prim_seed(n)
+}

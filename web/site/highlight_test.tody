@@ -1,0 +1,95 @@
+import std/assert
+import highlight
+
+test "keywords, constructors, strings, numbers and comments get their own classes" {
+    assert.eq(
+        highlight.tody("let x = Some(42) // done"),
+        "<span class=\"k\">let</span> x = <span class=\"t\">Some</span>(<span class=\"n\">42</span>) <span class=\"c\">// done</span>",
+    )
+}
+
+test "the literal parts and the delimiters of an interpolation are string, the expression is code" {
+    assert.eq(
+        highlight.tody("\"a \\\"\#{b}\\\" c\" + d"),
+        "<span class=\"s\">&quot;a \\&quot;\#{</span>b<span class=\"s\">}\\&quot; c&quot;</span> + d"
+    )
+}
+
+test "a string inside an interpolation is a string of its own" {
+    assert.eq(
+        highlight.tody("\"\#{[\"a\"]} and \#{Some(1)}\""),
+        "<span class=\"s\">&quot;\#{</span>[<span class=\"s\">&quot;a&quot;</span>]<span class=\"s\">} and \#{</span><span class=\"t\">Some</span>(<span class=\"n\">1</span>)<span class=\"s\">}&quot;</span>"
+    )
+}
+
+test "the brace of a record or a block does not end the interpolation" {
+    assert.eq(
+        highlight.tody("\"\#{if x { {y: 1} } else { z }}!\""),
+        "<span class=\"s\">&quot;\#{</span><span class=\"k\">if</span> x { {y: <span class=\"n\">1</span>} } <span class=\"k\">else</span> { z }<span class=\"s\">}!&quot;</span>"
+    )
+}
+
+test "a brace inside a nested string does not end the interpolation" {
+    assert.eq(
+        highlight.tody("\"\#{f(\"}\")}\""),
+        "<span class=\"s\">&quot;\#{</span>f(<span class=\"s\">&quot;}&quot;</span>)<span class=\"s\">}&quot;</span>"
+    )
+}
+
+test "interpolations nest across both kinds of quotes" {
+    assert.eq(
+        highlight.tody("`\#{\"\#{x}\"}`"),
+        "<span class=\"s\">`\#{</span><span class=\"s\">&quot;\#{</span>x<span class=\"s\">}&quot;</span><span class=\"s\">}`</span>"
+    )
+}
+
+test "an escaped hash starts no interpolation in either kind of string" {
+    assert.eq(
+        highlight.tody("\"\\\#{x}\" `\\\#{x}`"),
+        "<span class=\"s\">&quot;\\\#{x}&quot;</span> <span class=\"s\">`\\\#{x}`</span>"
+    )
+}
+
+test "a backslash does not escape the closing backquote" {
+    assert.eq(highlight.tody("`a\\` b"), "<span class=\"s\">`a\\`</span> b")
+}
+
+test "a comment inside an interpolation stops at the brace that ends it" {
+    assert.eq(
+        highlight.tody("\"\#{x // {y} } z\""),
+        "<span class=\"s\">&quot;\#{</span>x <span class=\"c\">// {y} </span><span class=\"s\">} z&quot;</span>"
+    )
+}
+
+test "a terminated double-quoted string may span lines" {
+    assert.eq(highlight.tody("\"a\nb\" c"), "<span class=\"s\">&quot;a\nb&quot;</span> c")
+}
+
+test "an unterminated string ends with its line and the next line is code again" {
+    assert.eq(
+        highlight.tody("f(\"a)\nlet b = \"c\""),
+        "f(<span class=\"s\">&quot;a)</span>\n<span class=\"k\">let</span> b = <span class=\"s\">&quot;c&quot;</span>"
+    )
+    assert.eq(
+        highlight.tody("`a\nlet"),
+        "<span class=\"s\">`a</span>\n<span class=\"k\">let</span>"
+    )
+    assert.eq(highlight.tody("\"a\\"), "<span class=\"s\">&quot;a\\</span>")
+}
+
+test "an unterminated interpolation leaves the following lines highlighted as code" {
+    assert.eq(
+        highlight.tody("f(\"\#{a\")\nlet b = \"c\""),
+        "f(<span class=\"s\">&quot;\#{</span>a<span class=\"s\">&quot;)</span>\n<span class=\"k\">let</span> b = <span class=\"s\">&quot;c&quot;</span>"
+    )
+    assert.eq(highlight.tody("\"\#{a\n}"), "<span class=\"s\">&quot;\#{</span>a\n}")
+    assert.eq(highlight.tody("\"\#{"), "<span class=\"s\">&quot;\#{</span>")
+}
+
+test "backquoted strings span lines and markup characters are escaped" {
+    assert.eq(highlight.tody("`<a>\nb` < c"), "<span class=\"s\">`&lt;a&gt;\nb`</span> &lt; c")
+}
+
+test "identifiers that merely contain keywords are not keywords" {
+    assert.eq(highlight.tody("letter fnord"), "letter fnord")
+}

@@ -1,0 +1,11 @@
+// ERROR: annotated [String] but its value is [Int]
+import std/io
+import std/list
+
+pub fn main() {
+    let e = []
+    let ints: [Int] = e
+    let strs: [String] = e
+    io.println(list.length(ints))
+    io.println(list.length(strs))
+}

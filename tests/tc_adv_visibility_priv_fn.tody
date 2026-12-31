@@ -1,0 +1,7 @@
+// ERROR: secret
+import std/io
+import helpers/tc_priv as p
+
+pub fn main() {
+    io.println(p.secret(21))
+}

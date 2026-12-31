@@ -1,0 +1,107 @@
+import std/assert
+import infer
+import aliases
+import driver
+
+fn sigs(src) {
+    infer.signatures(aliases.expand_module_aliases(driver.parse_text(src)), infer.prelude_tenv())
+}
+
+test "signature shows inferred parameter and return types" {
+    assert.eq(sigs("fn inc(a) { a + 1 }"), ["fn inc(a: Int) -> Int"])
+}
+
+test "signature marks pub and keeps written annotations" {
+    assert.eq(sigs("pub fn shout(s: String) { s + s }"), ["pub fn shout(s: String) -> String"])
+}
+
+test "signature names inferred type variables a, b, c in order of appearance" {
+    assert.eq(sigs("fn second(x, y) { y }"), ["fn second(x: a, y: b) -> b"])
+}
+
+test "signature keeps source type variable names and skips them for fresh ones" {
+    assert.eq(sigs("fn pick(x: a, y) { x }"), ["fn pick(x: a, y: b) -> a"])
+}
+
+test "a record type equal to an alias is shown by the alias's name" {
+    assert.eq(
+        sigs(
+            "type Tok = { kind: Int, line: Int }\nfn kind_of(t: Tok) { t.kind }\nfn make() -> Tok { { kind: 1, line: 2 } }"
+        ),
+        ["fn kind_of(t: Tok) -> Int", "fn make() -> Tok"]
+    )
+}
+
+test "a method call with one candidate fixes the receiver's type" {
+    assert.eq(
+        sigs("fn shout(s: String) -> String { s }\nfn tidy(s) { s.shout() }"),
+        ["fn shout(s: String) -> String", "fn tidy(s: String) -> String"]
+    )
+}
+
+test "reading a field of a parameter makes it an open record, whatever the callers pass" {
+    let src = "fn get_v(p) { p.v }\nfn use_it() { get_v({ v: 1, w: 2 }) }"
+    assert.eq(sigs(src), ["fn get_v(p: {v: a, ..b}) -> a", "fn use_it() -> Int"])
+}
+
+test "signature of a tuple index on a parameter annotated with holes keeps the elements generic" {
+    assert.eq(sigs("fn second(t: (_, _)) { t.1 }"), ["fn second(t: (a, b)) -> b"])
+}
+
+test "signature of + and < on parameters is generic over Ord" {
+    assert.eq(
+        sigs("fn sum(a, b) { a + b }\nfn smaller(a, b) { a < b }"),
+        ["fn sum(a: a, b: a) -> a where a: Ord", "fn smaller(a: a, b: a) -> Bool where a: Ord"]
+    )
+}
+
+test "signature of - on parameters is generic over Num" {
+    assert.eq(sigs("fn diff(a, b) { a - b }"), ["fn diff(a: a, b: a) -> a where a: Num"])
+}
+
+test "signature keeps only Num when a variable needs both Num and Ord" {
+    assert.eq(
+        sigs("fn f(a, b) { if a < b { a - b } else { b } }"),
+        ["fn f(a: a, b: a) -> a where a: Num"]
+    )
+}
+
+test "signature of a body-local numeric value defaults to Int" {
+    assert.eq(sigs("fn f() { let g = fn(x, y) { x + y }\n g(1, 2) }"), ["fn f() -> Int"])
+}
+
+test "signature does not change with what the callers pass" {
+    assert.eq(
+        sigs("fn join(a, b) { a + b }\nfn use_it() { join(\"x\", \"y\") }"),
+        ["fn join(a: a, b: a) -> a where a: Ord", "fn use_it() -> String"]
+    )
+}
+
+test "signature of a record literal is a closed record type" {
+    assert.eq(sigs("fn p() { { y: 2, x: 1 } }"), ["fn p() -> {x: Int, y: Int}"])
+}
+
+test "signature of a record spread is an open record type" {
+    assert.eq(
+        sigs("fn older(p) { { ..p, age: p.age + 1 } }"),
+        ["fn older(p: {age: Int, ..a}) -> {age: Int, ..a}"]
+    )
+}
+
+test "signature of a function that takes an opaque type apart names that type" {
+    let src = "pub opaque type Box { Box(secret: Int) }\nfn peek(b) {\n    case b {\n        Box(s) -> s\n    }\n}"
+    assert.eq(sigs(src), ["fn peek(b: Box) -> Int"])
+}
+
+test "a call whose result nothing else decides is Unit when it stands as a statement" {
+    assert.eq(sigs("fn retry(f) {\n    f()\n    f()\n}"), ["fn retry(f: fn() -> Unit) -> Unit"])
+}
+
+test "a callback whose result a function discards must return Unit" {
+    assert.eq(
+        sigs(
+            "fn each(xs, f) {\n    case xs {\n        [] -> ()\n        [x, ..rest] -> {\n            f(x)\n            each(rest, f)\n        }\n    }\n}"
+        ),
+        ["fn each(xs: [a], f: fn(a) -> Unit) -> Unit"]
+    )
+}

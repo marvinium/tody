@@ -1,0 +1,12 @@
+// OUTPUT: big
+
+import std/io
+
+pub fn main() {
+    let nums = [10, 20, 30]
+    let msg = case nums {
+        [x, ..rest] if x > 5 -> "big"
+        _ -> "small"
+    }
+    io.println(msg)
+}

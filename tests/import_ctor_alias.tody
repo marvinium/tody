@@ -1,0 +1,11 @@
+// OUTPUT: 12
+// OUTPUT: 25
+import std/io
+import helpers/alias_ctor_shapes as sh
+
+pub fn main() {
+    let c = sh.Circle(2)
+    io.println(c.area())
+    let sq = sh.Square(5)
+    io.println(sq.area())
+}

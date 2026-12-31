@@ -1,0 +1,62 @@
+// OUTPUT: 2
+// OUTPUT: 10
+// OUTPUT: 1
+// OUTPUT: 25
+// OUTPUT: 2
+// OUTPUT: 6
+// OUTPUT: 3
+// OUTPUT: 1
+// OUTPUT: 3
+// OUTPUT: 2
+// OUTPUT: 6
+// OUTPUT: 3
+// OUTPUT: 4
+// OUTPUT: 15
+// OUTPUT: 120
+// OUTPUT: 5
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 1
+
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    let arr1 = [1, 2, 3, 4, 5]
+
+    let doubled = arr1.map(fn(x) { x * 2 })
+    io.println(doubled.get(0).unwrap_or(0))
+    io.println(doubled.get(4).unwrap_or(0))
+
+    let squared = arr1.map(fn(x) { x * x })
+    io.println(squared.get(0).unwrap_or(0))
+    io.println(squared.get(4).unwrap_or(0))
+
+    let incremented = arr1.map(fn(x) { x + 1 })
+    io.println(incremented.get(0).unwrap_or(0))
+    io.println(incremented.get(4).unwrap_or(0))
+
+    let arr2 = [-2, -1, 0, 1, 2, 3]
+    let positives = arr2.filter(fn(x) { x > 0 })
+    io.println(positives.length())
+    io.println(positives.get(0).unwrap_or(0))
+
+    let arr3 = [1, 2, 3, 4, 5, 6]
+    let evens = arr3.filter(fn(x) { x % 2 == 0 })
+    io.println(evens.length())
+    io.println(evens.get(0).unwrap_or(0))
+    io.println(evens.get(2).unwrap_or(0))
+
+    let gt3 = arr3.filter(fn(x) { x > 3 })
+    io.println(gt3.length())
+    io.println(gt3.get(0).unwrap_or(0))
+
+    io.println(arr1.sum())
+    io.println(arr1.fold(1, fn(acc, x) { acc * x }))
+    io.println(arr1.length())
+
+    io.println(if arr1.all(fn(x) { x > 0 }) { "1" } else { "0" })
+    io.println(if arr2.all(fn(x) { x > 0 }) { "1" } else { "0" })
+    io.println(if arr2.any(fn(x) { x > 0 }) { "1" } else { "0" })
+}

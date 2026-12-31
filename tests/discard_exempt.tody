@@ -1,0 +1,28 @@
+// OUTPUT: 3
+// OUTPUT: done
+
+import std/io
+import std/string
+
+fn make() {
+    Ok(1)
+}
+
+fn makeOpt() {
+    Some(2)
+}
+
+fn use_with() {
+    let x = make()?
+    Ok(x + 2)
+}
+
+pub fn main() {
+    let _ = make()
+    let _ = makeOpt()
+    case use_with() {
+        Ok(n) -> io.println(string.show(n))
+        Err(_) -> io.println("err")
+    }
+    io.println("done")
+}

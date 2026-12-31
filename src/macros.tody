@@ -1,0 +1,479 @@
+import std/dict
+import std/list
+import std/option
+import std/string
+import ast
+import lexer
+import tree
+
+pub type Ctx(r) = {
+    site: ast.Span,
+    end: lexer.Token,
+    reader: r,
+    take_expr: fn(r, [tree.Tree], lexer.Token) -> (r, tree.Tree, [tree.Tree]),
+    take_unary: fn(r, [tree.Tree], lexer.Token) -> (r, tree.Tree, [tree.Tree]),
+    take_type: fn(r, [tree.Tree], lexer.Token) -> (r, [tree.Tree], [tree.Tree])
+}
+
+pub type Outcome {
+    Expanded(out: [tree.Tree], rest: [tree.Tree])
+    Declined
+    Expected(at: lexer.Token, what: String)
+    Unexpected(at: lexer.Token, what: String)
+    Fix(at: lexer.Token, text: String)
+}
+
+pub type Macro(r) {
+    Prefix(name: String, expand: fn(Ctx(r), [tree.Tree]) -> (r, Outcome))
+    Infix(name: String, prec: Int, expand: fn(Ctx(r), tree.Tree, tree.Tree) -> (r, Outcome))
+    Delimited(name: String, expand: fn(Ctx(r), tree.Tree) -> (r, Outcome))
+}
+
+pub fn expr_macro(k) {
+    case k {
+        lexer.TK_Case -> Some(Prefix("case", expand_case))
+        lexer.TK_If -> Some(Prefix("if", expand_if))
+        lexer.TK_Or -> Some(Infix("or", 1, expand_or))
+        lexer.TK_And -> Some(Infix("and", 2, expand_and))
+        lexer.TK_Interp_Begin -> Some(Delimited("interpolated string", expand_interp))
+        _ -> None
+    }
+}
+
+pub fn stmt_macro(k) {
+    case k {
+        lexer.TK_Let -> Some(Prefix("let", expand_let))
+        _ -> None
+    }
+}
+
+pub fn decl_macro(k) {
+    case k {
+        lexer.TK_Test -> Some(Prefix("test", expand_test))
+        _ -> None
+    }
+}
+
+pub const PRELUDE_SCOPE: Int = -1
+
+fn flip(scopes, s) {
+    if scopes.contains(s) { scopes.filter(fn(x) { x != s }) } else { insert_sorted(scopes, s) }
+}
+
+fn insert_sorted(xs, s) {
+    case xs {
+        [x, ..rest] if x < s -> [x, ..insert_sorted(rest, s)]
+        _ -> [s, ..xs]
+    }
+}
+
+fn introduced(kind, text, site) {
+    { kind: kind, text: text, span: site, scopes: flip([PRELUDE_SCOPE], site.expn) }
+}
+
+fn template(src) {
+    in_prelude(tree.read(lexer.lex(src), src))
+}
+
+fn in_prelude(t) {
+    let scope = fn(tok) { { ..tok, scopes: [PRELUDE_SCOPE] } }
+    t.map(fn(x) {
+        case x {
+            tree.Leaf(tok) -> tree.Leaf(scope(tok))
+            tree.Delim(open, items, close, closed) -> tree.Delim(
+                scope(open),
+                in_prelude(items),
+                scope(close),
+                closed
+            )
+            tree.Parsed(_, _) -> x
+        }
+    })
+}
+
+fn fill(t, site, holes) {
+    t.flat_map(fn(x) {
+        case x {
+            tree.Leaf(tok) -> case hole_index(tok) {
+                Some(i) -> list.get(holes, i).unwrap_or([])
+                None -> [tree.Leaf(at(tok, site))]
+            }
+            tree.Delim(open, items, close, closed) -> [
+                tree.Delim(at(open, site), fill(items, site, holes), at(close, site), closed)
+            ]
+            tree.Parsed(_, _) -> [x]
+        }
+    })
+}
+
+fn hole_index(tok) {
+    if tok.kind == lexer.TK_Ident and tok.text.starts_with("__") {
+        tok.text.substring(2, tok.text.length()).parse_int()
+    } else {
+        None
+    }
+}
+
+fn at(tok, site) {
+    { ..tok, span: site, scopes: flip(tok.scopes, site.expn) }
+}
+
+fn token(kind, text, site) {
+    tree.Leaf(introduced(kind, text, site))
+}
+
+fn tagged(ctx, sp) {
+    { ..sp, expn: ctx.site.expn }
+}
+
+fn is_leaf(t, k) {
+    case t {
+        tree.Leaf(tok) -> tok.kind == k
+        _ -> false
+    }
+}
+
+fn is_delim(t, k) {
+    case t {
+        tree.Delim(open, _, _, _) -> open.kind == k
+        _ -> false
+    }
+}
+
+fn first_or_end(ctx, items) {
+    case items {
+        [t, .._] -> t.first_token()
+        [] -> ctx.end
+    }
+}
+
+fn split(items, k) {
+    let (done, cur) = items.fold(([], []), fn(acc, t) {
+        if is_leaf(t, k) { ([acc.1.reverse(), ..acc.0], []) } else { (acc.0, [t, ..acc.1]) }
+    })
+    [cur.reverse(), ..done].reverse()
+}
+
+fn join(parts, k, text, site) {
+    case parts {
+        [] -> []
+        [first, ..more] -> first.append(more.flat_map(fn(part) { [token(k, text, site), ..part] }))
+    }
+}
+
+fn break_at(items, k) {
+    break_loop(items, k, [])
+}
+
+fn break_loop(items, k, acc) {
+    case items {
+        [t, ..rest] if !is_leaf(t, k) -> break_loop(rest, k, [t, ..acc])
+        _ -> (acc.reverse(), items)
+    }
+}
+
+const SHOW: [tree.Tree] = template("show(__0)")
+
+const CONCAT: [tree.Tree] = template("concat_all([__0])")
+
+fn expand_interp(ctx, fstr) {
+    case fstr {
+        tree.Delim(_, items, close, closed) -> case interp_pieces(ctx, ctx.reader, items, "", []) {
+            (r, Ok(pieces)) -> if !closed {
+                (r, Unexpected(close, "unterminated string"))
+            } else {
+                let out = case pieces {
+                    [] -> [token(lexer.TK_String, "", ctx.site)]
+                    [one] -> one
+                    _ -> fill(CONCAT, ctx.site, [join(pieces, lexer.TK_Comma, ",", ctx.site)])
+                }
+                (r, Expanded(out, []))
+            }
+            (r, Err(o)) -> (r, o)
+        }
+        _ -> (ctx.reader, Declined)
+    }
+}
+
+fn interp_pieces(ctx, reader, items, cur, acc) {
+    let lit = fn(pieces) {
+        if cur == "" { pieces } else { [[token(lexer.TK_String, cur, ctx.site)], ..pieces] }
+    }
+    case items {
+        [] -> (reader, Ok(lit(acc).reverse()))
+        [tree.Leaf(tok), ..rest] if tok.kind == lexer.TK_Interp_Lit -> interp_pieces(
+            ctx,
+            reader,
+            rest,
+            cur + tok.text,
+            acc
+        )
+        [tree.Delim(open, hole, close, _), ..rest] if open.kind == lexer.TK_Interp_Hole -> {
+            let (r1, e, left) = (ctx.take_expr)(reader, hole, close)
+            case left {
+                [] -> interp_pieces(ctx, r1, rest, "", [fill(SHOW, ctx.site, [[e]]), ..lit(acc)])
+                [t, .._] -> (r1, Err(Expected(t.first_token(), "'}' closing the interpolation")))
+            }
+        }
+        [t, .._] -> (reader, Err(Unexpected(t.first_token(), "unterminated string")))
+    }
+}
+
+const IF_ELSE: [tree.Tree] = template("case __0 {\n    true -> __1\n    false -> __2\n}")
+
+const IF_ONLY: [tree.Tree] = template("case __0 {\n    true -> __1\n    false -> ()\n}")
+
+fn expand_if(ctx, items) {
+    let (r1, cond, rest) = (ctx.take_expr)(ctx.reader, items, ctx.end)
+    case rest {
+        [then_b, ..after] if is_delim(then_b, lexer.TK_LBrace) -> case after {
+            [e, b, ..more] if is_leaf(e, lexer.TK_Else) and
+                is_delim(b, lexer.TK_LBrace) -> (
+                    r1,
+                    Expanded(fill(IF_ELSE, ctx.site, [[cond], [then_b], [b]]), more)
+                )
+            [e, i, ..more] if is_leaf(e, lexer.TK_Else) and is_leaf(i, lexer.TK_If) -> {
+                let (r2, nested, more2) = (ctx.take_unary)(r1, [i, ..more], ctx.end)
+                (r2, Expanded(fill(IF_ELSE, ctx.site, [[cond], [then_b], [nested]]), more2))
+            }
+            [e, x, .._] if is_leaf(e, lexer.TK_Else) -> (
+                r1,
+                Fix(x.first_token(), "expected '{' or `if` after `else`")
+            )
+            [e] if is_leaf(e, lexer.TK_Else) -> (
+                r1,
+                Fix(e.first_token(), "expected '{' after `else`")
+            )
+            _ -> (r1, Expanded(fill(IF_ONLY, ctx.site, [[cond], [then_b]]), after))
+        }
+        _ -> (r1, Expected(first_or_end(ctx, rest), "'{' after the condition of `if`"))
+    }
+}
+
+const AND: [tree.Tree] = template("case __0 {\n    true -> __1\n    false -> false\n}")
+
+const OR: [tree.Tree] = template("case __0 {\n    true -> true\n    false -> __1\n}")
+
+fn expand_and(ctx, left, right) {
+    (ctx.reader, Expanded(fill(AND, ctx.site, [[left], [right]]), []))
+}
+
+fn expand_or(ctx, left, right) {
+    (ctx.reader, Expanded(fill(OR, ctx.site, [[left], [right]]), []))
+}
+
+fn expand_case(ctx, items) {
+    let (r1, subjects, after) = case_subjects(ctx, ctx.reader, items, [])
+    if subjects.length() > 1 {
+        expand_case_subjects(ctx, r1, subjects, after)
+    } else {
+        (ctx.reader, Declined)
+    }
+}
+
+fn expand_case_subjects(ctx, r1, subjects, after) {
+    case after {
+        [
+            tree.Delim(open, arms, close, closed),
+            ..rest
+        ] if open.kind == lexer.TK_LBrace -> case rows_of_arms(
+            ctx,
+            split_groups(arms),
+            subjects.length(),
+            []
+        ) {
+            Ok(arms2) -> {
+                let subject = tree.Delim(
+                    introduced(lexer.TK_LParen, "(", ctx.site),
+                    join(subjects.map(fn(t) { [t] }), lexer.TK_Comma, ",", ctx.site),
+                    introduced(lexer.TK_RParen, ")", ctx.site),
+                    true
+                )
+                (
+                    r1,
+                    Expanded(
+                        [
+                            token(lexer.TK_Case, "case", ctx.site),
+                            subject,
+                            tree.Delim(open, arms2, close, closed)
+                        ],
+                        rest
+                    )
+                )
+            }
+            Err(o) -> (r1, o)
+        }
+        _ -> (r1, Expected(first_or_end(ctx, after), "'{'"))
+    }
+}
+
+fn case_subjects(ctx, reader, items, acc) {
+    let (r1, s, rest) = (ctx.take_expr)(reader, items, ctx.end)
+    case rest {
+        [c, ..more] if is_leaf(c, lexer.TK_Comma) -> case_subjects(ctx, r1, more, [s, ..acc])
+        _ -> (r1, [s, ..acc].reverse(), rest)
+    }
+}
+
+fn split_groups(items) {
+    let (done, cur) = items.fold(([], []), fn(acc, t) {
+        if is_leaf(t, lexer.TK_Newline) {
+            ([acc.1.reverse(), ..acc.0], [t])
+        } else {
+            (acc.0, [t, ..acc.1])
+        }
+    })
+    [cur.reverse(), ..done].reverse()
+}
+
+fn rows_of_arms(ctx, groups, n, acc) {
+    case groups {
+        [] -> Ok(acc)
+        [g, ..more] -> case rows_of_arm(ctx, g, n) {
+            Ok(g2) -> rows_of_arms(ctx, more, n, acc.append(g2))
+            Err(o) -> Err(o)
+        }
+    }
+}
+
+fn rows_of_arm(ctx, group, n) {
+    let (nl, arm2) = case group {
+        [t, ..rest] if is_leaf(t, lexer.TK_Newline) -> ([t], rest)
+        _ -> ([], group)
+    }
+    let (head, body) = break_at(arm2, lexer.TK_Arrow)
+    if arm2.is_empty() or body.is_empty() {
+        Ok(group)
+    } else {
+        let (pats, guard) = break_at(head, lexer.TK_If)
+        case wrap_rows(ctx, split(pats, lexer.TK_Pipe), n, []) {
+            Ok(rows2) -> Ok([nl, join(rows2, lexer.TK_Pipe, "|", ctx.site), guard, body].concat())
+            Err(o) -> Err(o)
+        }
+    }
+}
+
+fn wrap_rows(ctx, rows, n, acc) {
+    case rows {
+        [] -> Ok(acc.reverse())
+        [row, ..more] -> {
+            let count = if row.is_empty() { 0 } else { split(row, lexer.TK_Comma).length() }
+            let start = first_or_end(ctx, row)
+            if count != n {
+                Err(
+                    Fix(
+                        start,
+                        "this alternative has #{count} pattern(s) but the case matches #{n} values. In a multi-value case `|` separates whole rows: write `A, B | C, D`."
+                    )
+                )
+            } else {
+                let sp = tagged(ctx, start.span)
+                let row2 = tree.Delim(
+                    introduced(lexer.TK_LParen, "(", sp),
+                    row,
+                    introduced(lexer.TK_RParen, ")", sp),
+                    true
+                )
+                wrap_rows(ctx, more, n, [[row2], ..acc])
+            }
+        }
+    }
+}
+
+const LET_TUPLE: [tree.Tree] = template("case __0 {\n    __1 -> {\n__2\n}\n}")
+
+fn expand_let(ctx, items) {
+    case items {
+        [
+            tree.Delim(open, names, close, closed),
+            ..after
+        ] if open.kind == lexer.TK_LParen -> case names_error(ctx, names, close) {
+            Some(o) -> (ctx.reader, o)
+            None -> case after {
+                [eq, ..value_items] if is_leaf(eq, lexer.TK_Assign) -> {
+                    let (r1, value, rest) = (ctx.take_expr)(ctx.reader, value_items, ctx.end)
+                    let pat = tree.Delim(open, names, close, closed)
+                    (r1, Expanded(fill(LET_TUPLE, ctx.site, [[value], [pat], rest]), []))
+                }
+                _ -> (ctx.reader, Expected(first_or_end(ctx, after), "'='"))
+            }
+        }
+        [
+            tree.Delim(open, fields, close, closed),
+            ..after
+        ] if open.kind == lexer.TK_LBrace -> case after {
+            [eq, ..value_items] if is_leaf(eq, lexer.TK_Assign) -> {
+                let (r1, value, rest) = (ctx.take_expr)(ctx.reader, value_items, ctx.end)
+                let pat = tree.Delim(open, fields, close, closed)
+                (r1, Expanded(fill(LET_TUPLE, ctx.site, [[value], [pat], rest]), []))
+            }
+            _ -> (ctx.reader, Expected(first_or_end(ctx, after), "'='"))
+        }
+        _ -> (ctx.reader, Declined)
+    }
+}
+
+fn names_error(ctx, names, close) {
+    let bad = split(names, lexer.TK_Comma)
+        .find(fn(part) {
+            case part {
+                [t] -> !is_leaf(t, lexer.TK_Ident)
+                _ -> true
+            }
+        })
+    case bad {
+        Some(part) -> Some(
+            Expected(
+                case part {
+                    [t, .._] -> t.first_token()
+                    [] -> close
+                },
+                "name"
+            )
+        )
+        None -> if names.is_empty() { Some(Expected(close, "name")) } else { None }
+    }
+}
+
+const TEST: [tree.Tree] = template("const __2: (String, fn() -> Unit) = (__0, fn() -> Unit __1)")
+
+pub const TEST_PREFIX: String = "__test_"
+
+fn expand_test(ctx, items) {
+    case items {
+        [tree.Leaf(name), body, ..rest] if name.kind == lexer.TK_String and
+            is_delim(body, lexer.TK_LBrace) -> {
+            let const_name = token(lexer.TK_Ident, "#{TEST_PREFIX}#{ctx.site.expn}", ctx.site)
+            (
+                ctx.reader,
+                Expanded(
+                    fill(
+                        TEST,
+                        ctx.site,
+                        [[tree.Leaf(name)], [ending_in_unit(body, ctx.site)], [const_name]]
+                    ),
+                    rest
+                )
+            )
+        }
+        [tree.Leaf(name), ..rest] if name.kind == lexer.TK_String -> (
+            ctx.reader,
+            Expected(first_or_end(ctx, rest), "'{'")
+        )
+        _ -> (ctx.reader, Expected(first_or_end(ctx, items), "test name string"))
+    }
+}
+
+fn ending_in_unit(block, site) {
+    case block {
+        tree.Delim(open, items, close, closed) -> tree.Delim(
+            open,
+            items.append([token(lexer.TK_Newline, "", site), ..fill(UNIT, site, [])]),
+            close,
+            closed
+        )
+        _ -> block
+    }
+}
+
+const UNIT: [tree.Tree] = template("()")

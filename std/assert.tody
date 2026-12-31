@@ -1,0 +1,27 @@
+import std/string
+
+pub fn eq(actual, expected) {
+    if actual == expected {
+        ()
+    } else {
+        panic(
+            "assertion failed: expected " + string.show(expected) + ", got " + string.show(actual)
+        )
+    }
+}
+
+pub fn ne(actual, expected) {
+    if actual != expected {
+        ()
+    } else {
+        panic("assertion failed: expected a value other than " + string.show(actual))
+    }
+}
+
+pub fn ok(cond, msg) {
+    if cond { () } else { panic("assertion failed: " + msg) }
+}
+
+pub fn fail(msg) {
+    panic("assertion failed: " + msg)
+}

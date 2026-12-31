@@ -1,0 +1,37 @@
+import std/list
+import std/option
+import std/string
+import std/assert
+import driver
+
+fn emitted() -> String {
+    case driver.chez_frontend(
+        driver.new_cfg(driver.find_home()),
+        "tests/helpers/tuple_returns.tody",
+        false
+    ) {
+        Ok(text) -> text
+        Err(_) -> ""
+    }
+}
+
+fn definition(out: String, name: String) -> String {
+    out.split("(define #{name} ").get(1).unwrap_or("").split("\n").first().unwrap_or("")
+}
+
+test "a function whose every return is a tuple literal returns multiple values" {
+    let out = emitted()
+    assert.ok(definition(out, "main:split$values").contains("(values "), "split$values returns values")
+    assert.ok(definition(out, "main:split").contains("call-with-values"), "split builds the tuple")
+}
+
+test "a destructured call and a destructured tuple expression receive values without a vector" {
+    let main = definition(emitted(), "main:main")
+    assert.ok(main.contains("(main:split$values 3)"), "the call goes to the values entry")
+    assert.ok(main.contains("(values v:a v:b) (values v:b v:a)"), "the if returns values")
+}
+
+test "a function that returns a tuple it was given keeps returning the tuple" {
+    let out = emitted()
+    assert.ok(!out.contains("(define main:mixed$values "), "no values entry for mixed")
+}

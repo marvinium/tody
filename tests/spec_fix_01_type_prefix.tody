@@ -1,0 +1,5 @@
+// ERROR: `Option` is a type, not a module. Constructors are referenced by bare name: write `Some(1)`.
+pub fn f() -> Option(Int) {
+    let x = Option.Some(1)
+    x
+}

@@ -1,0 +1,6 @@
+// ERROR: `%` is defined on Int only; the Float remainder is `math.fmod`
+import std/io
+
+pub fn main() {
+    io.println(5.5 % 2.0)
+}

@@ -1,0 +1,18 @@
+// OUTPUT: hello
+// OUTPUT: world
+// OUTPUT: line1
+// OUTPUT: line2
+// OUTPUT: line3
+
+import std/io
+
+pub fn main() {
+    let s = `hello
+world`
+    io.println(s)
+
+    let multi = `line1
+line2
+line3`
+    io.println(multi)
+}

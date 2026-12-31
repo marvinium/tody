@@ -1,0 +1,13 @@
+import std/io
+import std/dict
+import std/list
+import std/string
+import std/option
+
+pub fn main() {
+    "b a c b a a d".split(" ")
+        .fold(dict.new(), fn(d, w) { d.insert(w, d.get(w).unwrap_or(0) + 1) })
+        .to_list()
+        .sort_by(fn(a, b) { a.0.compare(b.0) < 0 })
+        .each(fn(kv) { io.println("#{kv.0}: #{kv.1}") })
+}

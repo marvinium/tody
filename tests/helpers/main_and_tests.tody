@@ -1,0 +1,14 @@
+import std/assert
+import std/io
+
+fn double(n: Int) -> Int {
+    n * 2
+}
+
+pub fn main() {
+    io.println(double(2))
+}
+
+test "double doubles" {
+    assert.eq(double(3), 6)
+}

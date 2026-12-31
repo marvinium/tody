@@ -1,0 +1,17 @@
+// OUTPUT: true
+// OUTPUT: {x: 1, y: 2}
+// OUTPUT: true
+// OUTPUT: Some("a")
+import std/dict
+import std/io
+import helpers/record_shape_mod
+
+pub fn main() {
+    let here = { x: 1, y: 2 }
+    let there = record_shape_mod.point(1, 2)
+    io.println(here == there)
+    io.println(there)
+    io.println(record_shape_mod.moved(here, 4) == { x: 5, y: 2 })
+    let d = dict.new().insert(here, "a")
+    io.println(d.get(there))
+}

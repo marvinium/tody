@@ -1,0 +1,8 @@
+// ERROR: type mismatch: expected box_b.Box, got box_a.Box
+import std/io
+import helpers/box_a
+import helpers/box_b
+
+pub fn main() {
+    io.println(box_b.label(box_a.make(1)))
+}

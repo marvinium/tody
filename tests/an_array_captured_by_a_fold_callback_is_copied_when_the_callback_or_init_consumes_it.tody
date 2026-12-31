@@ -1,0 +1,87 @@
+// OUTPUT: read in the callback [9, 2] 3
+// OUTPUT: pushed in the callback [1, 2] 6
+// OUTPUT: consumed by the init [1, 2] [1, 2, 7] 6
+// OUTPUT: named callback used twice [9, 2] 6 6
+// OUTPUT: named callback kept in a closure [9, 2] 3
+// OUTPUT: alias written, original read [9, 2] [1, 2]
+// OUTPUT: alias root rebound [1, 2, 5] [7]
+// OUTPUT: alias read, original written [9, 2] 1
+import std/array
+import std/io
+import std/list
+import std/option
+
+fn fresh() -> array.Array(Int) {
+    array.from_list([1, 2])
+}
+
+fn read_in_the_callback() -> String {
+    let a = fresh()
+    let n = array.from_list([1, 1, 1]).fold(0, fn(acc, x) { acc + x * a.length() / 2 })
+    let b = a.set(0, 9)
+    "#{b.to_list()} #{n}"
+}
+
+fn pushed_in_the_callback() -> String {
+    let a = fresh()
+    let n = array.from_list([1, 2]).fold(0, fn(acc, x) { acc + a.push(x).length() })
+    "#{a.to_list()} #{n}"
+}
+
+fn consumed_by_the_init() -> String {
+    let a = fresh()
+    let (grown, n) = array.from_list([1, 2])
+        .fold((a.push(7), 0), fn(acc, x) { (acc.0, acc.1 + x + a.length()) })
+    "#{a.to_list()} #{grown.to_list()} #{n - 1}"
+}
+
+fn named_callback_used_twice() -> String {
+    let a = fresh()
+    let f = fn(acc, x) { acc + x + a.length() }
+    let n = array.from_list([1]).fold(3, f)
+    let m = array.from_list([1]).fold(3, f)
+    let b = a.set(0, 9)
+    "#{b.to_list()} #{n} #{m}"
+}
+
+fn named_callback_kept_in_a_closure() -> String {
+    let a = fresh()
+    let f = fn(acc, x) { acc + x + a.length() - 2 }
+    let later = fn() { array.from_list([1, 1, 1]).fold(0, f) }
+    let b = a.set(0, 9)
+    "#{b.to_list()} #{later()}"
+}
+
+fn alias_written_original_read() -> String {
+    let p = { items: fresh(), n: 0 }
+    let q = p
+    let b = q.items.set(0, 9)
+    "#{b.to_list()} #{p.items.to_list()}"
+}
+
+fn alias_root_rebound() -> String {
+    let xs = fresh()
+    let a = xs
+    let xs = array.from_list([7])
+    let b = a.push(5)
+    "#{b.to_list()} #{xs.to_list()}"
+}
+
+fn alias_read_original_written() -> String {
+    let xs = fresh()
+    let a = xs
+    let first = a.get(0).unwrap_or(0)
+    let b = xs.set(0, 9)
+    "#{b.to_list()} #{first}"
+}
+
+pub fn main() {
+    io.println("read in the callback #{read_in_the_callback()}")
+    io.println("pushed in the callback #{pushed_in_the_callback()}")
+    io.println("consumed by the init #{consumed_by_the_init()}")
+    io.println("named callback used twice #{named_callback_used_twice()}")
+    io.println("named callback kept in a closure #{named_callback_kept_in_a_closure()}")
+    io.println("alias written, original read #{alias_written_original_read()}")
+    io.println("alias root rebound #{alias_root_rebound()}")
+    io.println("alias read, original written #{alias_read_original_written()}")
+}

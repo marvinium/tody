@@ -1,0 +1,14 @@
+// OUTPUT: 42
+// OUTPUT: -100
+// OUTPUT: 0
+// OUTPUT: The answer is 42
+
+import std/io
+import std/string
+
+pub fn main() {
+    io.println(string.show(42))
+    io.println(string.show(-100))
+    io.println(string.show(0))
+    io.println("The answer is " + string.show(42))
+}

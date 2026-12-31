@@ -1,0 +1,27 @@
+#!/bin/sh
+# pre-push gate: keeps "does not compile / test regression / miscompile" out of the remote.
+#
+# Origin: a commit once reached main in a state that could not build itself, and the next commit carried
+# it along silently. No rebuild verified it at any point, so it broke at the next rebuild. Before push,
+# this gate runs bootstrap + tests + the three-generation fixed point locally; any failure blocks the push.
+#
+# Install:          git config core.hooksPath scripts/hooks
+# Emergency bypass: git push --no-verify
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+echo "pre-push [0/3] zero comments (AGENTS.md)..."
+python3 scripts/no_comments.py
+
+echo "pre-push [1/3] bootstrap build (catches a tree that cannot build itself)..."
+bash build.sh
+
+echo "pre-push [2/3] full test suite (catches functional regressions)..."
+sh scripts/test.sh
+
+echo "pre-push [3/3] three-generation bootstrap fixed point and bootstrap snapshot (catches miscompiles / stale snapshot)..."
+sh scripts/fixpoint.sh
+
+echo "pre-push: ✓ all three gates passed, push allowed."

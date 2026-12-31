@@ -1,0 +1,10 @@
+// ERROR: type 'Pair' expects 1 type argument, got 0
+type Pair(a) = { x: a, y: a }
+
+fn f(x: Pair) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

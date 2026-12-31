@@ -1,0 +1,56 @@
+// OUTPUT: destructured 3 1
+// OUTPUT: through a function value (4, 2)
+// OUTPUT: stored in a record (5, 2)
+// OUTPUT: kept in a list [(6, 3), (7, 3)]
+// OUTPUT: compared true
+// OUTPUT: forwarded 9 4
+// OUTPUT: mutual 10 0
+// OUTPUT: some returns are not literals (8, 0) (1, 1)
+// OUTPUT: ignored component 12
+// OUTPUT: shadowed result 30 7
+import std/io
+import std/list
+
+fn split(n: Int) -> (Int, Int) {
+    if n < 0 { panic("negative") } else { (n, n / 2) }
+}
+
+fn forward(n: Int) -> (Int, Int) {
+    if n > 100 { forward(n - 1) } else { split(n) }
+}
+
+fn even_steps(n: Int, k: Int) -> (Int, Int) {
+    if n == 0 { (k, 0) } else { odd_steps(n - 1, k + 1) }
+}
+
+fn odd_steps(n: Int, k: Int) -> (Int, Int) {
+    if n == 0 { (k, 1) } else { even_steps(n - 1, k + 1) }
+}
+
+fn mixed(n: Int, kept: (Int, Int)) -> (Int, Int) {
+    if n > 5 { (n, 0) } else { kept }
+}
+
+fn apply(f: fn(Int) -> (Int, Int), x: Int) -> (Int, Int) {
+    f(x)
+}
+
+pub fn main() {
+    let (a, b) = split(3)
+    io.println("destructured #{a} #{b}")
+    io.println("through a function value #{apply(split, 4)}")
+    let r = { pair: split(5), n: 0 }
+    io.println("stored in a record #{r.pair}")
+    io.println("kept in a list #{[6, 7].map(split)}")
+    io.println("compared #{split(2) == (2, 1)}")
+    let (c, d) = forward(9)
+    io.println("forwarded #{c} #{d}")
+    let (e, g) = even_steps(10, 0)
+    io.println("mutual #{e} #{g}")
+    io.println("some returns are not literals #{mixed(8, (1, 1))} #{mixed(2, (1, 1))}")
+    let (h, _) = split(12)
+    io.println("ignored component #{h}")
+    let (x, y) = split(14)
+    let (x, z) = (x + y + 9, 7)
+    io.println("shadowed result #{x} #{z}")
+}

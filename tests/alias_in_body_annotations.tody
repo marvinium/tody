@@ -1,0 +1,22 @@
+// OUTPUT: true
+// OUTPUT: 2
+
+import std/dict
+import std/io
+import std/list
+
+type Set = dict.Dict(Int, Bool)
+
+type Pair = (Int, Int)
+
+fn build(xs: [Int]) -> Set {
+    xs.fold(dict.new(), fn(d: Set, x: Int) -> Set { d.insert(x, true) })
+}
+
+pub fn main() {
+    let s: Set = build([1, 2])
+    io.println(s.has_key(2))
+    let p: Pair = (1, 1)
+    let add = fn(q: Pair) -> Int { q.0 + q.1 }
+    io.println(add(p))
+}

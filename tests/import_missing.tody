@@ -1,0 +1,5 @@
+// ERROR: module 'no_such_module' not found
+
+import no_such_module
+
+pub fn main() { }

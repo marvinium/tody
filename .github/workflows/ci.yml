@@ -1,0 +1,64 @@
+# The gate of scripts/hooks/pre-push plus the doc checks, on every supported platform.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    # Debian because Chez Scheme must be 10; macOS runs without a container (an empty image means none).
+    container:
+      image: ${{ matrix.image }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: aarch64 macOS, runner: macos-26, image: "" }
+          - { platform: x86-64 Linux, runner: ubuntu-latest, image: "debian:stable-slim" }
+          - { platform: aarch64 Linux, runner: ubuntu-24.04-arm, image: "debian:stable-slim" }
+    steps:
+      # The package list of scripts/Dockerfile.linux-dev, plus git and ca-certificates for the checkout.
+      - name: Install packages (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates \
+            chezscheme chezscheme-dev gcc binutils libc6-dev \
+            zlib1g-dev liblz4-dev uuid-dev libncurses-dev libsqlite3-0 python3
+
+      - name: Install packages (macOS)
+        if: runner.os == 'macOS'
+        run: brew install chezscheme
+
+      - uses: actions/checkout@v7
+
+      - name: Zero comments and std surface
+        run: |
+          python3 scripts/no_comments.py
+          python3 scripts/check_std_surface.py
+      - name: Build
+        run: bash build.sh
+      - name: Tests
+        run: sh scripts/test.sh --verbose
+      - name: Bootstrap fixpoint
+        run: sh scripts/fixpoint.sh
+      - name: Doc blocks
+        run: bash scripts/check-doc-blocks.sh

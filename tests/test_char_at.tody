@@ -1,0 +1,10 @@
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("Hello".char_at(0))
+    io.println("Hello".char_at(4))
+}
+
+// OUTPUT: Some("H")
+// OUTPUT: Some("o")

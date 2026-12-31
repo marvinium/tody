@@ -1,0 +1,18 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: 2
+// OUTPUT: 4
+// OUTPUT: 6
+
+import std/io
+import std/list
+
+pub fn main() {
+    let xs = [1, 2, 3]
+
+    let _ = xs.fold((), fn(acc, x) { io.println(x) })
+
+    let doubled = xs.map(fn(x) { x * 2 })
+    doubled.fold((), fn(acc, x) { io.println(x) })
+}

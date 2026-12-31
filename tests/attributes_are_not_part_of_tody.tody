@@ -1,0 +1,6 @@
+// ERROR: attributes are not part of Tody; delete it
+
+@derive(Json)
+pub type Point = { x: Int, y: Int }
+
+pub fn main() { () }

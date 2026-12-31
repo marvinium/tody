@@ -1,0 +1,85 @@
+import std/string
+
+pub fn is_ok(r) {
+    case r {
+        Ok(_) -> true
+        Err(_) -> false
+    }
+}
+
+pub fn is_err(r) {
+    case r {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+}
+
+pub fn map(r, f) {
+    case r {
+        Ok(v) -> Ok(f(v))
+        Err(x) -> Err(x)
+    }
+}
+
+pub fn map_err(r, f) {
+    case r {
+        Ok(v) -> Ok(v)
+        Err(x) -> Err(f(x))
+    }
+}
+
+pub fn flat_map(r, f) {
+    case r {
+        Ok(v) -> f(v)
+        Err(x) -> Err(x)
+    }
+}
+
+pub fn unwrap_or(r, default) {
+    case r {
+        Ok(v) -> v
+        Err(_) -> default
+    }
+}
+
+pub fn unwrap(r) {
+    case r {
+        Ok(v) -> v
+        Err(x) -> panic("unwrap called on Err: " + string.show(x))
+    }
+}
+
+pub fn expect(r, msg) {
+    case r {
+        Ok(v) -> v
+        Err(x) -> panic(msg + ": " + string.show(x))
+    }
+}
+
+pub fn fold(r, on_err, on_ok) {
+    case r {
+        Ok(v) -> on_ok(v)
+        Err(x) -> on_err(x)
+    }
+}
+
+pub fn ok(r) {
+    case r {
+        Ok(v) -> Some(v)
+        Err(_) -> None
+    }
+}
+
+pub fn err(r) {
+    case r {
+        Ok(_) -> None
+        Err(x) -> Some(x)
+    }
+}
+
+pub fn context(r, prefix) {
+    case r {
+        Ok(v) -> Ok(v)
+        Err(x) -> Err(prefix + ": " + x)
+    }
+}

@@ -1,0 +1,29 @@
+// OUTPUT: 80
+// OUTPUT: boundary10=55
+// OUTPUT: reuse=110
+
+import std/io
+
+fn apply(f, x) {
+    f(x)
+}
+
+pub fn main() {
+    let a = 1
+    let b = 2
+    let c = 3
+    let d = 4
+    let e = 5
+    let f = 6
+    let g = 7
+    let h = 8
+    let sum_all = fn(x) { x + a + b + c + d + e + f + g + h }
+    io.println(sum_all(44))
+
+    let i = 9
+    let add9 = fn(x) { a + b + c + d + e + f + g + h + i + x }
+    io.print("boundary10=")
+    io.println(apply(add9, 10))
+    io.print("reuse=")
+    io.println(apply(add9, 10) + apply(add9, 10))
+}

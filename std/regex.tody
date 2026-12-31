@@ -1,0 +1,700 @@
+import std/array
+import std/list
+import std/option
+import std/result
+import std/string
+
+type Node {
+    Lit(c: Int)
+    Dot
+    Class(ranges: [(Int, Int)], negated: Bool)
+    Bol
+    Eol
+    BolLine
+    EolLine
+    WordB
+    NotWordB
+    Cat(items: [Node])
+    Alt(left: Node, right: Node)
+    Group(index: Int, name: String, body: Node)
+    Repeat(body: Node, min: Int, max: Int, greedy: Bool)
+}
+
+type Inst {
+    IChar(c: Int)
+    ISet(ranges: [(Int, Int)], negated: Bool)
+    IAny
+    ISplit(first: Int, second: Int)
+    IJmp(to: Int)
+    ISave(slot: Int)
+    IBol
+    IEol
+    IBolLine
+    IEolLine
+    IWordB
+    INotWordB
+    IMatch
+}
+
+pub opaque type Regex {
+    Regex(prog: array.Array(Inst), groups: Int, fold: Bool, names: [(String, Int)])
+}
+
+pub type Match = {
+    text: String,
+    start: Int,
+    end: Int,
+    groups: [Option(String)],
+    named: [(String, Option(String))]
+}
+
+const MAX_REPEAT: Int = 1000
+
+const UNBOUNDED: Int = -1
+
+type Parsed = Result((Node, Int, Int), String)
+
+fn peek(p: array.Array(Int), i: Int) -> Int {
+    p.get(i).unwrap_or(-1)
+}
+
+fn cp(c: String) -> Int {
+    c.to_codepoint()
+}
+
+fn parse_alt(p, i, g) -> Parsed {
+    case parse_cat(p, i, g, []) {
+        Ok((left, i1, g1)) -> if peek(p, i1) == cp("|") {
+            case parse_alt(p, i1 + 1, g1) {
+                Ok((right, i2, g2)) -> Ok((Alt(left, right), i2, g2))
+                Err(e) -> Err(e)
+            }
+        } else {
+            Ok((left, i1, g1))
+        }
+        Err(e) -> Err(e)
+    }
+}
+
+fn parse_cat(p, i, g, acc) -> Parsed {
+    let c = peek(p, i)
+    if c < 0 or c == cp("|") or c == cp(")") {
+        Ok((Cat(acc.reverse()), i, g))
+    } else {
+        case parse_repeat(p, i, g) {
+            Ok((node, i1, g1)) -> parse_cat(p, i1, g1, [node, ..acc])
+            Err(e) -> Err(e)
+        }
+    }
+}
+
+fn is_quantifier(c) {
+    c == cp("*") or c == cp("+") or c == cp("?")
+}
+
+fn parse_repeat(p, i, g) -> Parsed {
+    case parse_atom(p, i, g) {
+        Err(e) -> Err(e)
+        Ok((atom, i1, g1)) -> {
+            let c = peek(p, i1)
+            let bounds = if c == cp("*") {
+                Some((0, UNBOUNDED, i1 + 1))
+            } else if c == cp("+") {
+                Some((1, UNBOUNDED, i1 + 1))
+            } else if c == cp("?") {
+                Some((0, 1, i1 + 1))
+            } else if c == cp("{") {
+                parse_braces(p, i1 + 1)
+            } else {
+                None
+            }
+            case bounds {
+                None -> Ok((atom, i1, g1))
+                Some((min, max, i2)) -> {
+                    let lazy = peek(p, i2) == cp("?")
+                    let i3 = if lazy { i2 + 1 } else { i2 }
+                    if min > MAX_REPEAT or max > MAX_REPEAT {
+                        Err("repetition count above 1000")
+                    } else if max != UNBOUNDED and max < min {
+                        Err("invalid repetition range")
+                    } else if is_quantifier(peek(p, i3)) or
+                        peek(p, i3) == cp("{") and
+                        parse_braces(p, i3 + 1)
+                        .is_some() {
+                        Err("repeated repetition operator at position #{i3}")
+                    } else {
+                        Ok((Repeat(atom, min, max, !lazy), i3, g1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn digits(p, i, acc, seen) {
+    let c = peek(p, i)
+    if c >= 48 and c <= 57 {
+        digits(p, i + 1, acc * 10 + c - 48, true)
+    } else if seen {
+        Some((acc, i))
+    } else {
+        None
+    }
+}
+
+fn parse_braces(p, i) {
+    case digits(p, i, 0, false) {
+        None -> None
+        Some((min, j)) -> if peek(p, j) == cp("}") {
+            Some((min, min, j + 1))
+        } else if peek(p, j) == cp(",") {
+            if peek(p, j + 1) == cp("}") {
+                Some((min, UNBOUNDED, j + 2))
+            } else {
+                case digits(p, j + 1, 0, false) {
+                    Some((max, k)) -> if peek(p, k) == cp("}") {
+                        Some((min, max, k + 1))
+                    } else {
+                        None
+                    }
+                    None -> None
+                }
+            }
+        } else {
+            None
+        }
+    }
+}
+
+fn is_name_char(c: Int, first: Bool) -> Bool {
+    c == cp("_") or
+        c >= cp("a") and
+        c <= cp("z") or
+        c >= cp("A") and
+        c <= cp("Z") or
+        !first and
+        c >= cp("0") and
+        c <= cp("9")
+}
+
+fn name_end(p, i) {
+    if is_name_char(peek(p, i), false) { name_end(p, i + 1) } else { i }
+}
+
+fn group_head(p, i) -> Result((Bool, String, Int), String) {
+    if peek(p, i + 1) != cp("?") {
+        Ok((true, "", i + 1))
+    } else if peek(p, i + 2) == cp(":") {
+        Ok((false, "", i + 3))
+    } else {
+        let open = if peek(p, i + 2) == cp("P") { i + 3 } else { i + 2 }
+        let end = name_end(p, open + 1)
+        if peek(p, open) == cp("<") and
+            is_name_char(peek(p, open + 1), true) and
+            peek(p, end) == cp(">") {
+            let name = list.range(open + 1, end)
+                .map(fn(k) { string.from_codepoint(peek(p, k)) })
+                .join("")
+            Ok((true, name, end + 1))
+        } else {
+            Err("unsupported group syntax at position #{i}")
+        }
+    }
+}
+
+fn parse_atom(p, i, g) -> Parsed {
+    let c = peek(p, i)
+    if c == cp("(") {
+        case group_head(p, i) {
+            Err(e) -> Err(e)
+            Ok((capture, name, start)) -> {
+                let index = g + 1
+                case parse_alt(p, start, if capture { index } else { g }) {
+                    Err(e) -> Err(e)
+                    Ok((body, j, g1)) -> if peek(p, j) != cp(")") {
+                        Err("missing closing )")
+                    } else if capture {
+                        Ok((Group(index, name, body), j + 1, g1))
+                    } else {
+                        Ok((body, j + 1, g1))
+                    }
+                }
+            }
+        }
+    } else if c == cp("[") {
+        case parse_class(p, i + 1) {
+            Ok((node, j)) -> Ok((node, j, g))
+            Err(e) -> Err(e)
+        }
+    } else if c == cp(".") {
+        Ok((Dot, i + 1, g))
+    } else if c == cp("^") {
+        Ok((Bol, i + 1, g))
+    } else if c == cp("$") {
+        Ok((Eol, i + 1, g))
+    } else if c == cp("\\") {
+        case parse_escape(p, i + 1) {
+            Ok(node) -> Ok((node, i + 2, g))
+            Err(e) -> Err(e)
+        }
+    } else if is_quantifier(c) {
+        Err("missing argument to repetition operator at position #{i}")
+    } else {
+        Ok((Lit(c), i + 1, g))
+    }
+}
+
+const DIGIT: [(Int, Int)] = [(48, 57)]
+
+const WORD: [(Int, Int)] = [(48, 57), (65, 90), (95, 95), (97, 122)]
+
+const SPACE: [(Int, Int)] = [(9, 10), (12, 13), (32, 32)]
+
+fn escape_class(c) {
+    if c == cp("d") {
+        Some((DIGIT, false))
+    } else if c == cp("D") {
+        Some((DIGIT, true))
+    } else if c == cp("w") {
+        Some((WORD, false))
+    } else if c == cp("W") {
+        Some((WORD, true))
+    } else if c == cp("s") {
+        Some((SPACE, false))
+    } else if c == cp("S") {
+        Some((SPACE, true))
+    } else {
+        None
+    }
+}
+
+fn escape_char(c) {
+    if c == cp("n") {
+        Ok(10)
+    } else if c == cp("t") {
+        Ok(9)
+    } else if c == cp("r") {
+        Ok(13)
+    } else if c == cp("f") {
+        Ok(12)
+    } else if c == cp("v") {
+        Ok(11)
+    } else if c < 0 {
+        Err("trailing backslash")
+    } else if c < 128 and
+        (string.from_codepoint(c).is_alpha() or string.from_codepoint(c).is_digit()) {
+        Err("invalid escape \\#{string.from_codepoint(c)}")
+    } else {
+        Ok(c)
+    }
+}
+
+fn parse_escape(p, i) {
+    let c = peek(p, i)
+    case escape_class(c) {
+        Some((ranges, negated)) -> Ok(Class(ranges, negated))
+        None -> if c == cp("b") {
+            Ok(WordB)
+        } else if c == cp("B") {
+            Ok(NotWordB)
+        } else {
+            escape_char(c).map(Lit)
+        }
+    }
+}
+
+fn complement(ranges) {
+    let sorted = ranges.sort_by(fn(a, b) { a.0 < b.0 })
+    let (out, next) = sorted.fold(([], 0), fn(acc, r) {
+        let (out, next) = acc
+        let (lo, hi) = r
+        let out2 = if lo > next { [(next, lo - 1), ..out] } else { out }
+        (out2, if hi + 1 > next { hi + 1 } else { next })
+    })
+    (if next <= 1114111 { [(next, 1114111), ..out] } else { out }).reverse()
+}
+
+fn class_item(p, i) {
+    let c = peek(p, i)
+    if c == cp("\\") {
+        let e = peek(p, i + 1)
+        case escape_class(e) {
+            Some((ranges, negated)) -> Ok(
+                (if negated { complement(ranges) } else { ranges }, i + 2, false)
+            )
+            None -> escape_char(e).map(fn(x) { ([(x, x)], i + 2, true) })
+        }
+    } else {
+        Ok(([(c, c)], i + 1, true))
+    }
+}
+
+fn class_items(p, i, acc, first) {
+    let c = peek(p, i)
+    if c < 0 {
+        Err("missing closing ]")
+    } else if c == cp("]") and !first {
+        Ok((acc, i + 1))
+    } else {
+        case class_item(p, i) {
+            Err(e) -> Err(e)
+            Ok((ranges, j, single)) -> if single and
+                peek(p, j) == cp("-") and
+                peek(p, j + 1) != cp("]") and
+                peek(p, j + 1) >= 0 {
+                case class_item(p, j + 1) {
+                    Ok(([(hi, _)], k, true)) -> case ranges {
+                        [(lo, _)] -> if hi < lo {
+                            Err("invalid character class range")
+                        } else {
+                            class_items(p, k, [(lo, hi), ..acc], false)
+                        }
+                        _ -> Err("invalid character class range")
+                    }
+                    Ok(_) -> Err("invalid character class range")
+                    Err(e) -> Err(e)
+                }
+            } else {
+                class_items(p, j, ranges.append(acc), false)
+            }
+        }
+    }
+}
+
+fn parse_class(p, i) {
+    let negated = peek(p, i) == cp("^")
+    let start = if negated { i + 1 } else { i }
+    class_items(p, start, [], true)
+        .map(fn(r) {
+            let (ranges, j) = r
+            (Class(ranges, negated), j)
+        })
+}
+
+fn emit(node, pc) -> [Inst] {
+    case node {
+        Lit(c) -> [IChar(c)]
+        Dot -> [IAny]
+        Class(r, neg) -> [ISet(r, neg)]
+        Bol -> [IBol]
+        Eol -> [IEol]
+        BolLine -> [IBolLine]
+        EolLine -> [IEolLine]
+        WordB -> [IWordB]
+        NotWordB -> [INotWordB]
+        Cat(items) -> {
+            let (parts, _) = items.fold(([], pc), fn(acc, item) {
+                let (parts, at) = acc
+                let code = emit(item, at)
+                ([code, ..parts], at + code.length())
+            })
+            parts.reverse().concat()
+        }
+        Alt(a, b) -> {
+            let ca = emit(a, pc + 1)
+            let jmp_at = pc + 1 + ca.length()
+            let cb = emit(b, jmp_at + 1)
+            [ISplit(pc + 1, jmp_at + 1), ..ca].append([IJmp(jmp_at + 1 + cb.length()), ..cb])
+        }
+        Group(index, _, body) -> [ISave(index * 2), ..emit(body, pc + 1)].append(
+            [ISave(index * 2 + 1)]
+        )
+        Repeat(body, min, max, greedy) -> emit_repeat(body, min, max, greedy, pc)
+    }
+}
+
+fn fork(greedy, body, skip) {
+    if greedy { ISplit(body, skip) } else { ISplit(skip, body) }
+}
+
+fn emit_repeat(body, min, max, greedy, pc) -> [Inst] {
+    if min > 0 {
+        let code = emit(body, pc)
+        let rest_max = if max == UNBOUNDED { UNBOUNDED } else { max - 1 }
+        code.append(emit_repeat(body, min - 1, rest_max, greedy, pc + code.length()))
+    } else if max == UNBOUNDED {
+        let code = emit(body, pc + 1)
+        let end = pc + 2 + code.length()
+        [fork(greedy, pc + 1, end), ..code].append([IJmp(pc)])
+    } else if max == 0 {
+        []
+    } else {
+        let once = emit(body, pc + 1)
+        let code = once.append(emit_repeat(body, 0, max - 1, greedy, pc + 1 + once.length()))
+        [fork(greedy, pc + 1, pc + 1 + code.length()), ..code]
+    }
+}
+
+fn codepoints(s: String) -> [Int] {
+    s.chars().map(cp)
+}
+
+fn with_flags(node: Node, multiline: Bool, dotall: Bool) -> Node {
+    let again = fn(n) { with_flags(n, multiline, dotall) }
+    case node {
+        Dot -> if dotall { Class([(0, 1114111)], false) } else { Dot }
+        Bol -> if multiline { BolLine } else { Bol }
+        Eol -> if multiline { EolLine } else { Eol }
+        Cat(items) -> Cat(items.map(again))
+        Alt(a, b) -> Alt(again(a), again(b))
+        Group(i, name, body) -> Group(i, name, again(body))
+        Repeat(body, min, max, greedy) -> Repeat(again(body), min, max, greedy)
+        other -> other
+    }
+}
+
+fn group_names(node: Node) -> [(String, Int)] {
+    case node {
+        Cat(items) -> items.flat_map(group_names)
+        Alt(a, b) -> group_names(a).append(group_names(b))
+        Group(i, name, body) -> (if name == "" { [] } else { [(name, i)] })
+            .append(group_names(body))
+        Repeat(body, _, _, _) -> group_names(body)
+        _ -> []
+    }
+}
+
+fn leading_flags(pattern: String) -> (String, String) {
+    case pattern.strip_prefix("(?").flat_map(fn(rest) { rest.split_once(")") }) {
+        Some((flags, rest)) -> if flags != "" and
+            flags.chars()
+            .all(fn(f) { f == "i" or f == "m" or f == "s" }) {
+            (flags, rest)
+        } else {
+            ("", pattern)
+        }
+        None -> ("", pattern)
+    }
+}
+
+pub fn compile(pattern: String) -> Result(Regex, String) {
+    let (flags, body) = leading_flags(pattern)
+    let p = array.from_list(codepoints(body))
+    case parse_alt(p, 0, 0) {
+        Err(e) -> Err(e)
+        Ok((parsed, i, groups)) -> if i < p.length() {
+            Err("unexpected ) at position #{i}")
+        } else {
+            let root = with_flags(parsed, flags.contains("m"), flags.contains("s"))
+            let names = group_names(root)
+            case names.find(fn(n) { names.count(fn(m) { m.0 == n.0 }) > 1 }) {
+                Some((dup, _)) -> Err("duplicate group name #{dup}")
+                None -> {
+                    let prog = [ISave(0), ..emit(root, 1)].append([ISave(1), IMatch])
+                    Ok(Regex(array.from_list(prog), groups, flags.contains("i"), names))
+                }
+            }
+        }
+    }
+}
+
+type Input = {
+    text: String,
+    chars: array.Array(Int),
+    lower: array.Array(Int),
+    upper: array.Array(Int),
+    n: Int
+}
+
+fn map_char(c, f) {
+    f(string.from_codepoint(c)).to_codepoint()
+}
+
+fn input(re, s) {
+    let chars = array.from_list(codepoints(s))
+    let fold = case re { Regex(_, _, f, _) -> f }
+    let lower = if fold { chars.map(fn(c) { map_char(c, string.to_lower) }) } else { chars }
+    let upper = if fold { chars.map(fn(c) { map_char(c, string.to_upper) }) } else { chars }
+    { text: s, chars: chars, lower: lower, upper: upper, n: chars.length() }
+}
+
+fn at(a: array.Array(Int), i: Int) -> Int {
+    a.get(i).unwrap_or(-1)
+}
+
+fn in_ranges(c: Int, ranges: [(Int, Int)]) -> Bool {
+    ranges.any(fn(r) { c >= r.0 and c <= r.1 })
+}
+
+fn consumes(inst, inp: Input, i) {
+    let c = at(inp.chars, i)
+    case inst {
+        IChar(x) -> x == c or x == at(inp.lower, i) or x == at(inp.upper, i)
+        ISet(r, neg) -> (
+            in_ranges(c, r) or in_ranges(at(inp.lower, i), r) or in_ranges(at(inp.upper, i), r)
+        ) != neg
+        IAny -> c != 10
+        _ -> false
+    }
+}
+
+fn is_word_at(inp: Input, i) {
+    i >= 0 and i < inp.n and in_ranges(at(inp.chars, i), WORD)
+}
+
+fn at_word_boundary(inp, i) {
+    is_word_at(inp, i - 1) != is_word_at(inp, i)
+}
+
+extern fn make_stamps(n: Int, init: Int) -> Foreign = "make-vector"
+
+extern fn stamp_of(v: Foreign, i: Int) -> Int = "vector-ref"
+
+extern fn set_stamp(v: Foreign, i: Int, x: Int) -> Unit = "vector-set!"
+
+type Vm = { prog: array.Array(Inst), inp: Input, stamps: Foreign }
+
+fn set_slot(caps, slot, v) {
+    caps.enumerate().map(fn(p) { if p.0 == slot { v } else { p.1 } })
+}
+
+fn add_thread(vm: Vm, rev, pc, caps, i, gen) {
+    if stamp_of(vm.stamps, pc) == gen {
+        rev
+    } else {
+        set_stamp(vm.stamps, pc, gen)
+        let follow = fn(cond) { if cond { add_thread(vm, rev, pc + 1, caps, i, gen) } else { rev } }
+        case vm.prog.get(pc) {
+            Some(IJmp(x)) -> add_thread(vm, rev, x, caps, i, gen)
+            Some(ISplit(x, y)) -> add_thread(
+                vm,
+                add_thread(vm, rev, x, caps, i, gen),
+                y,
+                caps,
+                i,
+                gen
+            )
+            Some(ISave(n)) -> add_thread(vm, rev, pc + 1, set_slot(caps, n, i), i, gen)
+            Some(IBol) -> follow(i == 0)
+            Some(IEol) -> follow(i == vm.inp.n)
+            Some(IBolLine) -> follow(i == 0 or at(vm.inp.chars, i - 1) == 10)
+            Some(IEolLine) -> follow(i == vm.inp.n or at(vm.inp.chars, i) == 10)
+            Some(IWordB) -> follow(at_word_boundary(vm.inp, i))
+            Some(INotWordB) -> follow(!at_word_boundary(vm.inp, i))
+            _ -> [(pc, caps), ..rev]
+        }
+    }
+}
+
+fn run_threads(vm: Vm, threads, i, next, matched) {
+    case threads {
+        [] -> (next, matched)
+        [(pc, caps), ..rest] -> case vm.prog.get(pc) {
+            Some(IMatch) -> (next, Some(caps))
+            Some(inst) -> if i < vm.inp.n and consumes(inst, vm.inp, i) {
+                run_threads(vm, rest, i, add_thread(vm, next, pc + 1, caps, i + 1, i + 2), matched)
+            } else {
+                run_threads(vm, rest, i, next, matched)
+            }
+            None -> run_threads(vm, rest, i, next, matched)
+        }
+    }
+}
+
+fn step(vm: Vm, rev, i, empty_caps, matched) {
+    let with_start = case matched {
+        None -> add_thread(vm, rev, 0, empty_caps, i, i + 1)
+        Some(_) -> rev
+    }
+    let (next, m) = run_threads(vm, with_start.reverse(), i, [], matched)
+    if i >= vm.inp.n or next.is_empty() and m.is_some() {
+        m
+    } else {
+        step(vm, next, i + 1, empty_caps, m)
+    }
+}
+
+fn search(re: Regex, inp: Input, from: Int) -> Option([Int]) {
+    case re {
+        Regex(prog, groups, _, _) -> {
+            let vm = { prog: prog, inp: inp, stamps: make_stamps(prog.length(), -1) }
+            step(vm, [], from, list.range(0, groups * 2 + 2).map(fn(_) { -1 }), None)
+        }
+    }
+}
+
+fn names_of(re: Regex) -> [(String, Int)] {
+    case re { Regex(_, _, _, names) -> names }
+}
+
+fn to_match(re: Regex, inp: Input, caps: [Int]) -> Match {
+    let pos = array.from_list(caps)
+    let start = at(pos, 0)
+    let end = at(pos, 1)
+    let groups = list.range(1, caps.length() / 2)
+        .map(fn(g) {
+            let s = at(pos, g * 2)
+            let e = at(pos, g * 2 + 1)
+            if s < 0 or e < 0 { None } else { Some(inp.text.substring(s, e)) }
+        })
+    let named = names_of(re).map(fn(n) { (n.0, groups.drop(n.1 - 1).first().unwrap_or(None)) })
+    { text: inp.text.substring(start, end), start: start, end: end, groups: groups, named: named }
+}
+
+pub fn is_match(re: Regex, s: String) -> Bool {
+    search(re, input(re, s), 0).is_some()
+}
+
+pub fn find(re: Regex, s: String) -> Option(Match) {
+    let inp = input(re, s)
+    search(re, inp, 0).map(fn(caps) { to_match(re, inp, caps) })
+}
+
+fn find_from(re, inp: Input, from, last_end, acc) {
+    if from > inp.n {
+        acc.reverse()
+    } else {
+        case search(re, inp, from) {
+            None -> acc.reverse()
+            Some(caps) -> {
+                let m = to_match(re, inp, caps)
+                if m.start == m.end and m.start == last_end {
+                    find_from(re, inp, from + 1, last_end, acc)
+                } else {
+                    find_from(
+                        re,
+                        inp,
+                        if m.end == m.start { m.end + 1 } else { m.end },
+                        m.end,
+                        [m, ..acc]
+                    )
+                }
+            }
+        }
+    }
+}
+
+pub fn find_all(re: Regex, s: String) -> [Match] {
+    find_from(re, input(re, s), 0, -1, [])
+}
+
+pub fn replace_map(re: Regex, s: String, f: fn(Match) -> String) -> String {
+    let (parts, last) = find_all(re, s)
+        .fold(([], 0), fn(acc, m) {
+            let (parts, prev) = acc
+            ([f(m), s.substring(prev, m.start), ..parts], m.end)
+        })
+    [s.substring(last, s.length()), ..parts].reverse().join("")
+}
+
+pub fn replace(re: Regex, s: String, with: String) -> String {
+    replace_map(re, s, fn(_) { with })
+}
+
+pub fn split(re: Regex, s: String) -> [String] {
+    if s.is_empty() {
+        [""]
+    } else {
+        let (parts, beg, end) = find_all(re, s)
+            .fold(([], 0, 0), fn(acc, m) {
+                let (parts, beg, _) = acc
+                let parts2 = if m.end != 0 { [s.substring(beg, m.start), ..parts] } else { parts }
+                (parts2, m.end, m.start)
+            })
+        (if end != s.length() { [s.substring(beg, s.length()), ..parts] } else { parts }).reverse()
+    }
+}
+
+pub fn group(m: Match, name: String) -> Option(String) {
+    m.named.find(fn(n) { n.0 == name }).flat_map(fn(n) { n.1 })
+}

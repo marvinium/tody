@@ -1,0 +1,12 @@
+// OUTPUT: <a"b>
+// OUTPUT: <x{1}y>
+// OUTPUT: <[{name: "}"}]>
+// OUTPUT: <in { out>
+import std/io
+
+pub fn main() {
+    io.println("<#{`a"b`}>")
+    io.println("<#{"x{#{1}}y"}>")
+    io.println("<#{[{ name: "}" }]}>")
+    io.println("<#{"in #{"#{"{"}"} out"}>")
+}

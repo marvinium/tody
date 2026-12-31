@@ -1,0 +1,13 @@
+// OUTPUT: 3.14
+// OUTPUT: 2.5
+// OUTPUT: 4.5
+// OUTPUT: 0.25
+
+import std/io
+
+pub fn main() {
+    let _ = io.println(3.14)
+    let _ = io.println(5.0 / 2.0)
+    let _ = io.println(3.0 + 1.5)
+    io.println(1.0 / 4.0)
+}

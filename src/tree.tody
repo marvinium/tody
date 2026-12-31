@@ -1,0 +1,217 @@
+import std/list
+import std/string
+import ast
+import lexer
+import buf
+
+pub type Tree {
+    Leaf(tok: lexer.Token)
+    Delim(open: lexer.Token, items: [Tree], close: lexer.Token, closed: Bool)
+    Parsed(expr: ast.Expr, span: ast.Span)
+}
+
+pub fn read(tokens, source) {
+    let r = read_seq(
+        tokens,
+        source,
+        lexer.TK_Eof,
+        [],
+        true,
+        buf.new(),
+        { kind: lexer.TK_Eof, text: "", span: { start: 0, end: 0, expn: 0 }, scopes: [] }
+    )
+    r.items
+}
+
+type Read = { items: [Tree], rest: [lexer.Token], close: lexer.Token, closed: Bool }
+
+fn closer_of(k) {
+    case k {
+        lexer.TK_LParen -> lexer.TK_RParen
+        lexer.TK_LBracket -> lexer.TK_RBracket
+        lexer.TK_LBrace -> lexer.TK_RBrace
+        lexer.TK_Interp_Begin -> lexer.TK_Interp_End
+        lexer.TK_Interp_Hole -> lexer.TK_Interp_Hole_End
+        _ -> lexer.TK_Eof
+    }
+}
+
+fn is_opener(k) {
+    closer_of(k) != lexer.TK_Eof
+}
+
+fn is_closer(k) {
+    k == lexer.TK_RParen or
+        k == lexer.TK_RBracket or
+        k == lexer.TK_RBrace or
+        k == lexer.TK_Interp_End or
+        k == lexer.TK_Interp_Hole_End
+}
+
+fn read_seq(toks, src, opener, outer, lines, acc, last) {
+    case toks {
+        [] -> {
+            items: acc.to_list(),
+            rest: [],
+            close: {
+                kind: lexer.TK_Eof,
+                text: "",
+                span: { start: last.span.end, end: last.span.end, expn: 0 },
+                scopes: []
+            },
+            closed: opener == lexer.TK_Eof
+        }
+        [t, ..rest] -> if t.kind == lexer.TK_Eof {
+            { items: acc.to_list(), rest: toks, close: t, closed: opener == lexer.TK_Eof }
+        } else if is_closer(t.kind) and t.kind == closer_of(opener) {
+            { items: acc.to_list(), rest: rest, close: t, closed: true }
+        } else if is_closer(t.kind) and outer.contains(t.kind) {
+            { items: acc.to_list(), rest: toks, close: t, closed: false }
+        } else if is_opener(t.kind) {
+            let inner_outer = if opener == lexer.TK_Eof {
+                outer
+            } else {
+                [closer_of(opener), ..outer]
+            }
+            let r = read_seq(
+                rest,
+                src,
+                t.kind,
+                inner_outer,
+                t.kind == lexer.TK_LBrace,
+                buf.new(),
+                t
+            )
+            let item = Delim(t, r.items, r.close, r.closed)
+            let end_tok = if r.closed { r.close } else { last_token(item) }
+            read_seq(
+                r.rest,
+                src,
+                opener,
+                outer,
+                lines,
+                push_item(acc, src, lines, last, t, item),
+                end_tok
+            )
+        } else {
+            read_seq(
+                rest,
+                src,
+                opener,
+                outer,
+                lines,
+                push_item(acc, src, lines, last, t, Leaf(t)),
+                t
+            )
+        }
+    }
+}
+
+fn push_item(acc, src, lines, last, first, item) {
+    if lines and
+        !acc.is_empty() and
+        newline_in(src, last.span.end, first.span.start) and
+        !continues_after(last.kind) and
+        !continues_before(first.kind) {
+        let nl = {
+            kind: lexer.TK_Newline,
+            text: "",
+            span: { start: last.span.end, end: last.span.end, expn: 0 },
+            scopes: []
+        }
+        acc.push(Leaf(nl)).push(item)
+    } else {
+        acc.push(item)
+    }
+}
+
+pub fn tokens_of(ts) {
+    ts.flat_map(fn(t) {
+        case t {
+            Leaf(tok) -> [tok]
+            Parsed(_, _) -> []
+            Delim(open, items, close, closed) -> if closed {
+                [open, ..tokens_of(items).append([close])]
+            } else {
+                [open, ..tokens_of(items)]
+            }
+        }
+    })
+}
+
+pub fn last_token(t) {
+    case t {
+        Leaf(tok) -> tok
+        Parsed(_, sp) -> { kind: lexer.TK_Parsed, text: "", span: sp, scopes: [] }
+        Delim(open, items, close, closed) -> if closed {
+            close
+        } else {
+            case items.last() {
+                Some(inner) -> last_token(inner)
+                None -> open
+            }
+        }
+    }
+}
+
+pub fn newline_in(src, from, to) {
+    if from >= to {
+        false
+    } else {
+        case src.substring(from, to).index_of("\n") {
+            Some(_) -> true
+            None -> false
+        }
+    }
+}
+
+fn binary_operator(k) {
+    case k {
+        lexer.TK_Plus -> true
+        lexer.TK_And -> true
+        lexer.TK_Or -> true
+        lexer.TK_Star -> true
+        lexer.TK_Slash -> true
+        lexer.TK_Percent -> true
+        lexer.TK_Eq -> true
+        lexer.TK_NotEq -> true
+        lexer.TK_Less -> true
+        lexer.TK_Greater -> true
+        lexer.TK_LessEq -> true
+        lexer.TK_GreaterEq -> true
+        lexer.TK_Concat -> true
+        lexer.TK_PipeArrow -> true
+        lexer.TK_User_Op -> true
+        _ -> false
+    }
+}
+
+pub fn continues_after(k) {
+    binary_operator(k) or
+        k == lexer.TK_Minus or
+        k == lexer.TK_Assign or
+        k == lexer.TK_Arrow or
+        k == lexer.TK_FatArrow or
+        k == lexer.TK_Comma or
+        k == lexer.TK_Dot or
+        k == lexer.TK_Pipe or
+        k == lexer.TK_Colon or
+        k == lexer.TK_DotDot
+}
+
+pub fn continues_before(k) {
+    binary_operator(k) or
+        k == lexer.TK_Dot or
+        k == lexer.TK_Arrow or
+        k == lexer.TK_FatArrow or
+        k == lexer.TK_Pipe or
+        k == lexer.TK_Assign
+}
+
+pub fn first_token(t) {
+    case t {
+        Leaf(tok) -> tok
+        Delim(open, _, _, _) -> open
+        Parsed(_, sp) -> { kind: lexer.TK_Parsed, text: "", span: sp, scopes: [] }
+    }
+}

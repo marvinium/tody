@@ -1,0 +1,23 @@
+// OUTPUT: 42 -7 3.50 hi
+// OUTPUT: 13
+
+import std/bytes
+import std/io
+
+extern "c" fn snprintf(
+    buf: Bytes,
+    n: Int,
+    fmt: String,
+    ..,
+    a: Int,
+    b: CInt,
+    c: Float,
+    s: String
+) -> CInt
+
+pub fn main() {
+    let buf = bytes.new(64)
+    let n = snprintf(buf, 64, "%ld %d %.2f %s", 42, -7, 3.5, "hi")
+    io.println(bytes.to_string(bytes.slice(buf, 0, n)))
+    io.println(n)
+}

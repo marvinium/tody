@@ -1,0 +1,18 @@
+// OUTPUT: [2, 3, 4]
+// OUTPUT: 5
+import std/io
+import std/list
+
+const XS = [1, 2, 3]
+
+const Y = XS.map(fn(Y) { Y + 1 })
+
+const Z = {
+    let Z = 4
+    Z + 1
+}
+
+pub fn main() {
+    io.println(Y)
+    io.println(Z)
+}

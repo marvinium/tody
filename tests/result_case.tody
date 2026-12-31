@@ -1,0 +1,25 @@
+// OUTPUT: 84
+import std/io
+
+type Result {
+    Ok(value: Int)
+    Err(message: String)
+}
+
+fn get_ok_value() {
+    Ok(42)
+}
+
+fn double_ok(x) {
+    case get_ok_value() {
+        Ok(value) -> Ok(value * 2)
+        Err(message) -> Err(message)
+    }
+}
+
+pub fn main() {
+    case double_ok(10) {
+        Ok(value) -> io.println(value)
+        Err(message) -> io.println(message)
+    }
+}

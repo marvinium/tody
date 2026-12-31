@@ -1,0 +1,12 @@
+// OUTPUT: 3
+// OUTPUT: 7
+// OUTPUT: 4
+
+import std/io
+import std/math
+
+pub fn main() {
+    io.println(math.min(3, 7))
+    io.println(math.max(3, 7))
+    io.println(math.round(3.6))
+}

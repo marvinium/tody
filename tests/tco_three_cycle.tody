@@ -1,0 +1,23 @@
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 2
+
+import std/io
+
+fn a(n) {
+    if n == 0 { 1 } else { b(n - 1) }
+}
+
+fn b(n) {
+    if n == 0 { 2 } else { c(n - 1) }
+}
+
+fn c(n) {
+    if n == 0 { 0 } else { a(n - 1) }
+}
+
+pub fn main() {
+    io.println(a(999999))
+    io.println(a(999998))
+    io.println(a(1000000))
+}

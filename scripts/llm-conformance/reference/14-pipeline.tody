@@ -1,0 +1,9 @@
+import std/io
+import std/list
+import std/string
+
+pub fn main() {
+    "  Hello Big World  ".trim().to_lower().replace(" ", "_").println()
+
+    [1, 2, 3, 4, 5, 6].filter(fn(x) { x % 2 == 0 }).map(fn(x) { x * x }).sum().println()
+}

@@ -1,0 +1,11 @@
+// ERROR: type mismatch
+import std/io
+
+fn adder(x) {
+    fn(y) { x + y }
+}
+
+pub fn main() {
+    let f = adder(10)
+    io.println(f("oops"))
+}

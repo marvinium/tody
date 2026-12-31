@@ -1,0 +1,34 @@
+// OUTPUT: 42
+// OUTPUT: hello world
+// OUTPUT: 100
+// OUTPUT: 110
+// OUTPUT: 200
+// OUTPUT: 5
+
+import std/io
+
+const max_users: Int = 42
+
+const greeting: String = "hello"
+
+const world: String = " world"
+
+const computed: Int = 50 + 50
+
+const base: Int = 100
+
+const result: Int = 10 - 5
+
+pub fn main() {
+    io.println(max_users)
+
+    io.println("#{greeting}#{world}")
+
+    io.println(computed)
+
+    io.println(base + 10)
+
+    io.println(base + computed)
+
+    io.println(result)
+}

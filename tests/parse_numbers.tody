@@ -1,0 +1,13 @@
+// OUTPUT: 42
+// OUTPUT: 0
+// OUTPUT: 1
+
+import std/io
+import std/string
+import std/option
+
+pub fn main() {
+    io.println("42".parse_int().unwrap_or(0))
+    io.println("not_a_number".parse_int().unwrap_or(0))
+    io.println(if "3.14".parse_float().is_some() { 1 } else { 0 })
+}

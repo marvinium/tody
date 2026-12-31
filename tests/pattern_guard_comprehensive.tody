@@ -1,0 +1,43 @@
+// OUTPUT: positive
+// OUTPUT: zero
+// OUTPUT: negative
+// OUTPUT: even positive
+// OUTPUT: odd positive
+// OUTPUT: even zero
+// OUTPUT: negative
+
+import std/io
+
+pub fn main() {
+    classify(5)
+    classify(0)
+    classify(-3)
+
+    classify_detailed(10)
+    classify_detailed(7)
+    classify_detailed(0)
+    classify_detailed(-5)
+}
+
+fn classify(x) {
+    let result = case x {
+        n if n > 0 -> { "positive" }
+        n if n == 0 -> { "zero" }
+        _ -> { "negative" }
+    }
+    io.println(result)
+}
+
+fn classify_detailed(x) {
+    let result = case x {
+        n if n > 0 -> {
+            case n {
+                m if m % 2 == 0 -> { "even positive" }
+                _ -> { "odd positive" }
+            }
+        }
+        n if n == 0 -> { "even zero" }
+        _ -> { "negative" }
+    }
+    io.println(result)
+}

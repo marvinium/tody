@@ -1,0 +1,8 @@
+// ERROR: update of field 'x': expected Int, got String
+type Point = { x: Int, y: Int }
+
+fn f(p: Point) -> Point {
+    { ..p, x: "s" }
+}
+
+pub fn main() { }

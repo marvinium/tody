@@ -1,0 +1,33 @@
+import std/bytes
+import std/crypto/sha1
+import std/crypto/sha256
+import std/list
+
+fn mac(hash: fn(Bytes) -> Bytes, key: Bytes, msg: Bytes) -> Bytes {
+    let k = if key.length() > 64 { hash(key) } else { key }
+    let pad = fn(byte) {
+        let b = bytes.new(64)
+        bytes.fill(b, byte, 0, 64)
+        list.range(0, k.length()).each(fn(i) { b.set(i, xor_byte(k.get(i), byte)) })
+        b
+    }
+    hash(bytes.concat(pad(92), hash(bytes.concat(pad(54), msg))))
+}
+
+extern fn xor_byte(a: Int, b: Int) -> Int = "fxlogxor"
+
+extern fn or_byte(a: Int, b: Int) -> Int = "fxlogor"
+
+pub fn sha256(key: Bytes, msg: Bytes) -> Bytes {
+    mac(sha256.sum, key, msg)
+}
+
+pub fn sha1(key: Bytes, msg: Bytes) -> Bytes {
+    mac(sha1.sum, key, msg)
+}
+
+pub fn equal(a: Bytes, b: Bytes) -> Bool {
+    a.length() == b.length() and
+        list.range(0, a.length())
+        .fold(0, fn(acc, i) { or_byte(acc, xor_byte(a.get(i), b.get(i))) }) == 0
+}

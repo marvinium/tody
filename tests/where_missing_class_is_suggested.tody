@@ -1,0 +1,7 @@
+// ERROR: arithmetic operands must be Int or Float: got 't'; declare it with `where t: Num`
+
+fn twice(x: t) -> t {
+    x * x
+}
+
+pub fn main() { }

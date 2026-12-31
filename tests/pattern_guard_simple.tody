@@ -1,0 +1,12 @@
+// OUTPUT: 999
+
+import std/io
+
+pub fn main() {
+    let x = 5
+    let result = case x {
+        n if n > 0 -> 999
+        _ -> 0
+    }
+    io.println(result)
+}

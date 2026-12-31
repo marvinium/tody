@@ -1,0 +1,63 @@
+import std/array
+
+pub fn fill(a: array.Array(Int), i: Int) -> array.Array(Int) {
+    if i == a.length() { a } else { fill(a.set(i, i), i + 1) }
+}
+
+pub fn kept(n: Int) -> (array.Array(Int), array.Array(Int)) {
+    let a = array.generate(n, fn(_) { 0 })
+    (a.set(0, 1), a)
+}
+
+pub fn shared(a: array.Array(Int)) -> array.Array(Int) {
+    a.push(3)
+}
+
+pub fn start() -> array.Array(Int) {
+    fill(array.generate(4, fn(_) { 0 }), 0)
+}
+
+pub fn renamed(n: Int) -> array.Array(Int) {
+    let a = array.generate(n, fn(_) { 0 })
+    let b = if n > 1 { a.set(0, 1) } else { a }
+    b.push(2)
+}
+
+pub fn fold_state(xs: array.Array(Int)) -> (Int, array.Array(Int)) {
+    xs.fold((0, array.from_list([])), fn(state, x) {
+        let (count, seen) = state
+        (count + 1, seen.push(x))
+    })
+}
+
+pub fn or_pattern(xs: array.Array(Int), c: Option(String)) -> array.Array(Int) {
+    case c {
+        Some("-") | Some("0") | Some("1") | Some("2") | Some("3") | Some("4") | Some("5") -> xs.push(1)
+        Some(_) -> xs
+        None -> xs
+    }
+}
+
+pub fn start_or_pattern() -> array.Array(Int) {
+    or_pattern(array.from_list([0]), Some("3"))
+}
+
+fn fail(message: String) -> a {
+    panic(message)
+}
+
+pub fn grow_or_fail(xs: array.Array(Int), n: Int) -> array.Array(Int) {
+    if n > 0 { xs.push(n) } else { fail("no") }
+}
+
+pub fn grown_after_a_failing_branch() -> array.Array(Int) {
+    grow_or_fail(array.from_list([]), 1).push(2)
+}
+
+fn pair(xs: array.Array(Int)) -> (Int, array.Array(Int)) {
+    (0, xs.push(1))
+}
+
+pub fn grown_after_a_component() -> array.Array(Int) {
+    pair(array.from_list([])).1.push(2)
+}

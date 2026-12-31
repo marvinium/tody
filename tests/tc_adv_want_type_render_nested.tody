@@ -1,0 +1,10 @@
+// ERROR: type mismatch
+import std/process
+
+fn f(xs: [Int]) -> Int {
+    0
+}
+
+pub fn main() {
+    process.exit(f(5))
+}

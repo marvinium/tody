@@ -1,0 +1,667 @@
+import std/dict
+import std/list
+import std/option
+import std/string
+import ast
+import core
+
+const INLINE_BUDGET: Int = 60
+
+const NO_SPAN: ast.Span = { start: 0, end: 0, expn: 0 }
+
+type St = { next: Int }
+
+pub fn flatten_tuple_parameters(mods: [(String, core.Module)]) -> [core.Module] {
+    let (out, _) = mods.fold(([], { next: 0 }), fn(acc, am) {
+        let (done, st) = acc
+        let (alias, cm) = am
+        let (decls, st2) = map_st(cm.decls, st, fn(d, s) { flatten_decl(alias, d, s) })
+        ([{ decls: decls.flat_map(fn(x) { x }) }, ..done], st2)
+    })
+    out.reverse()
+}
+
+fn map_st(xs, st, f) {
+    let (rev, st2) = xs.fold(([], st), fn(acc, x) {
+        let (ys, s) = acc
+        let (y, s2) = f(x, s)
+        ([y, ..ys], s2)
+    })
+    (rev.reverse(), st2)
+}
+
+fn fresh(st: St, base: String) -> (String, St) {
+    ("%f#{st.next}_#{base}", { next: st.next + 1 })
+}
+
+fn fresh_many(st, base, n) {
+    list.range(0, n)
+        .fold(([], st), fn(acc, i) {
+            let (names, s) = acc
+            let (nm, s2) = fresh(s, "#{base}#{i}")
+            (names.append([nm]), s2)
+        })
+}
+
+fn is_tuple_ctor(r) {
+    case r {
+        core.Ctor(m, _, v, _) -> m == "%builtin" and v == "tuple"
+        _ -> false
+    }
+}
+
+fn tuple_lit(e) {
+    case e {
+        core.Call(core.Var(r, _), es, _) if is_tuple_ctor(r) -> Some(es)
+        _ -> None
+    }
+}
+
+fn tuple_of(names, sp) {
+    core.Call(
+        core.Var(core.Ctor("%builtin", "", "tuple", []), sp),
+        names.map(fn(n) { core.Var(core.Local(n), sp) }),
+        sp
+    )
+}
+
+fn size(e) {
+    case e {
+        core.Lambda(_, _, b, _) -> 1 + size(b)
+        core.Call(c, args, _) -> args.fold(1 + size(c), fn(a, x) { a + size(x) })
+        core.Let(_, _, v, b, _) -> 1 + size(v) + size(b)
+        core.Case(s, arms, _) -> arms.fold(1 + size(s), fn(a, arm) { a + size(arm.body) })
+        core.Field(o, _, _, _) -> 1 + size(o)
+        _ -> 1
+    }
+}
+
+fn pat_names(p) {
+    case p {
+        core.Bind(n) -> [n]
+        core.PCtor(_, bs) -> bs
+    }
+}
+
+fn uses(n, e) -> Int {
+    case e {
+        core.Var(core.Local(x), _) -> if x == n { 1 } else { 0 }
+        core.Lambda(_, _, b, _) -> uses(n, b)
+        core.Call(c, args, _) -> args.fold(uses(n, c), fn(acc, a) { acc + uses(n, a) })
+        core.Let(_, _, v, b, _) -> uses(n, v) + uses(n, b)
+        core.Case(s, arms, _) -> arms.fold(uses(n, s), fn(acc, a) { acc + uses(n, a.body) })
+        core.Field(o, _, _, _) -> uses(n, o)
+        _ -> 0
+    }
+}
+
+fn mentions(n, e) {
+    case e {
+        core.Var(core.Local(x), _) -> x == n
+        core.Lambda(_, _, b, _) -> mentions(n, b)
+        core.Call(c, args, _) -> mentions(n, c) or args.any(fn(a) { mentions(n, a) })
+        core.Let(_, _, v, b, _) -> mentions(n, v) or mentions(n, b)
+        core.Case(s, arms, _) -> mentions(n, s) or arms.any(fn(a) { mentions(n, a.body) })
+        core.Field(o, _, _, _) -> mentions(n, o)
+        _ -> false
+    }
+}
+
+fn free_in(n, e) {
+    case e {
+        core.Var(core.Local(x), _) -> x == n
+        core.Lambda(ps, _, b, _) -> !ps.any(fn(p: ast.Param) { p.name == n }) and free_in(n, b)
+        core.Call(c, args, _) -> free_in(n, c) or args.any(fn(a) { free_in(n, a) })
+        core.Let(x, _, v, b, _) -> free_in(n, v) or x != n and free_in(n, b)
+        core.Case(s, arms, _) -> free_in(n, s) or
+            arms.any(fn(a) { !pat_names(a.pat).contains(n) and free_in(n, a.body) })
+        core.Field(o, _, _, _) -> free_in(n, o)
+        _ -> false
+    }
+}
+
+fn binds(p, e) {
+    case e {
+        core.Lambda(ps, _, b, _) -> ps.any(fn(x: ast.Param) { x.name == p }) or binds(p, b)
+        core.Call(c, args, _) -> binds(p, c) or args.any(fn(a) { binds(p, a) })
+        core.Let(n, _, v, b, _) -> n == p or binds(p, v) or binds(p, b)
+        core.Case(s, arms, _) -> binds(p, s) or
+            arms.any(fn(a) { pat_names(a.pat).contains(p) or binds(p, a.body) })
+        core.Field(o, _, _, _) -> binds(p, o)
+        _ -> false
+    }
+}
+
+fn rename(e, from, to) {
+    let go = fn(x) { rename(x, from, to) }
+    case e {
+        core.Var(core.Local(x), sp) -> if x == from { core.Var(core.Local(to), sp) } else { e }
+        core.Lambda(ps, ret, b, sp) -> if ps.any(fn(p: ast.Param) { p.name == from }) {
+            e
+        } else {
+            core.Lambda(ps, ret, go(b), sp)
+        }
+        core.Call(c, args, sp) -> core.Call(go(c), args.map(go), sp)
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, go(v), if n == from { b } else { go(b) }, sp)
+        core.Case(s, arms, sp) -> core.Case(
+            go(s),
+            arms.map(fn(a) {
+                if pat_names(a.pat).contains(from) { a } else { { pat: a.pat, body: go(a.body) } }
+            }),
+            sp
+        )
+        core.Field(o, n, i, sp) -> core.Field(go(o), n, i, sp)
+        _ -> e
+    }
+}
+
+fn flatten_decl(alias, d, st) {
+    case d {
+        core.Def(is_pub, name, ann, core.Lambda(ps, ret, body, lsp), sp) -> {
+            let (body1, st1) = local_pass(body, dict.new(), st)
+            let self_ref = fn(c) {
+                case c {
+                    core.Var(core.Global(m, n), _) -> m == alias and n == name
+                    _ -> false
+                }
+            }
+            let worker = name + "%flat"
+            case flat_positions(ps, body1, self_ref) {
+                [] -> ([core.Def(is_pub, name, ann, core.Lambda(ps, ret, body1, lsp), sp)], st1)
+                positions -> {
+                    let target = core.Var(core.Global(alias, worker), NO_SPAN)
+                    let (wps, wbody, st2) = flatten_fn(ps, body1, positions, self_ref, target, st1)
+                    let (wrapper, st3) = rebuild_call(
+                        target,
+                        ps.map(fn(p: ast.Param) { core.Var(core.Local(p.name), NO_SPAN) }),
+                        positions,
+                        dict.new(),
+                        lsp,
+                        st2
+                    )
+                    (
+                        [
+                            core.Def(false, worker, ann, core.Lambda(wps, ret, wbody, lsp), sp),
+                            core.Def(is_pub, name, ann, core.Lambda(ps, ret, wrapper, lsp), sp)
+                        ],
+                        st3
+                    )
+                }
+            }
+        }
+        core.Def(is_pub, name, ann, value, sp) -> {
+            let (v, st2) = local_pass(value, dict.new(), st)
+            ([core.Def(is_pub, name, ann, v, sp)], st2)
+        }
+        _ -> ([d], st)
+    }
+}
+
+fn flat_positions(ps: [ast.Param], body, self_ref) -> [(Int, Int)] {
+    list.range(0, ps.length())
+        .flat_map(fn(i) {
+            let p = ps.get(i).map(fn(x: ast.Param) { x.name }).unwrap_or("")
+            if p.starts_with("%") or binds(p, body) {
+                []
+            } else {
+                case self_arity(p, i, body, self_ref, -2) {
+                    n if n > 0 -> [(i, n)]
+                    _ -> []
+                }
+            }
+        })
+}
+
+fn tail_arity(e) {
+    case tuple_lit(e) {
+        Some(es) -> es.length()
+        None -> case e {
+            core.Let(_, _, _, b, _) -> tail_arity(b)
+            core.Case(_, arms, _) -> arms.fold(-1, fn(a, arm) {
+                if a > 0 { a } else { tail_arity(arm.body) }
+            })
+            _ -> -1
+        }
+    }
+}
+
+fn self_arity(p, i, e, self_ref, acc) {
+    let go = fn(x, a) { self_arity(p, i, x, self_ref, a) }
+    if acc == -3 {
+        acc
+    } else {
+        case e {
+            core.Call(c, args, _) if self_ref(c) -> {
+                let here = case args.get(i) {
+                    Some(core.Var(core.Local(x), _)) if x == p -> acc
+                    Some(a) -> case tail_arity(a) {
+                        n if n > 0 -> if acc == -2 or acc == n { n } else { -3 }
+                        _ -> acc
+                    }
+                    None -> -3
+                }
+                args.fold(here, fn(a, x) { go(x, a) })
+            }
+            core.Var(_, _) -> if self_ref(e) { -3 } else { acc }
+            core.Lambda(_, _, b, _) -> go(b, acc)
+            core.Call(c, args, _) -> args.fold(go(c, acc), fn(a, x) { go(x, a) })
+            core.Let(_, _, v, b, _) -> go(b, go(v, acc))
+            core.Case(s, arms, _) -> arms.fold(go(s, acc), fn(a, arm) { go(arm.body, a) })
+            core.Field(o, _, _, _) -> go(o, acc)
+            _ -> acc
+        }
+    }
+}
+
+fn flatten_fn(ps: [ast.Param], body, positions: [(Int, Int)], self_ref, target, st) {
+    let (groups, st2) = map_st(positions, st, fn(pn, s) {
+        let (i, n) = pn
+        let p = ps.get(i).map(fn(x: ast.Param) { x.name }).unwrap_or("")
+        let (names, s2) = fresh_many(s, p, n)
+        ((i, p, names), s2)
+    })
+    let groups_by_param = groups.fold(dict.new(), fn(acc, g) {
+        let (_, p, names) = g
+        acc.insert(p, names)
+    })
+    let new_params = list.range(0, ps.length())
+        .flat_map(fn(i) {
+            case groups.find(fn(g) { g.0 == i }) {
+                Some((_, _, names)) -> names.map(fn(n) { { name: n, ann: ast.Unit(NO_SPAN) } })
+                None -> ps.get(i).map(fn(p) { [p] }).unwrap_or([])
+            }
+        })
+    let (b2, st3) = rewrite_body(body, groups_by_param, positions, self_ref, target, st2)
+    (new_params, b2, st3)
+}
+
+fn rewrite_body(e, groups, positions, self_ref, target, st) {
+    let go = fn(x, s) { rewrite_body(x, groups, positions, self_ref, target, s) }
+    case e {
+        core.Case(core.Var(core.Local(x), _), [arm], _) if groups.has_key(x) -> case arm.pat {
+            core.PCtor(r, bs) if is_tuple_ctor(r) -> {
+                let names = groups.get(x).unwrap_or([])
+                let (b2, st2) = go(arm.body, st)
+                (
+                    bs.zip(names)
+                        .reverse()
+                        .fold(b2, fn(acc, bn) {
+                            if bn.0 == "_" {
+                                acc
+                            } else {
+                                core.Let(
+                                    bn.0,
+                                    ast.Unit(NO_SPAN),
+                                    core.Var(core.Local(bn.1), NO_SPAN),
+                                    acc,
+                                    NO_SPAN
+                                )
+                            }
+                        }),
+                    st2
+                )
+            }
+            _ -> {
+                let (b2, st2) = go(arm.body, st)
+                (
+                    core.Case(
+                        tuple_of(groups.get(x).unwrap_or([]), NO_SPAN),
+                        [{ pat: arm.pat, body: b2 }],
+                        NO_SPAN
+                    ),
+                    st2
+                )
+            }
+        }
+        core.Var(core.Local(x), sp) -> case groups.get(x) {
+            Some(names) -> (tuple_of(names, sp), st)
+            None -> (e, st)
+        }
+        core.Call(c, args, sp) if self_ref(c) -> {
+            let (args2, st2) = map_st(args.zip(list.range(0, args.length())), st, fn(ai, s) {
+                case ai.0 {
+                    core.Var(core.Local(x), _) if groups.has_key(x) and
+                        positions.any(fn(pn) { pn.0 == ai.1 }) -> (ai.0, s)
+                    a -> go(a, s)
+                }
+            })
+            rebuild_call(target, args2, positions, groups, sp, st2)
+        }
+        core.Lambda(ps, ret, b, sp) -> {
+            let (b2, st2) = go(b, st)
+            (core.Lambda(ps, ret, b2, sp), st2)
+        }
+        core.Call(c, args, sp) -> {
+            let (c2, st2) = go(c, st)
+            let (args2, st3) = map_st(args, st2, go)
+            (core.Call(c2, args2, sp), st3)
+        }
+        core.Let(n, ann, v, b, sp) -> {
+            let (v2, st2) = go(v, st)
+            let (b2, st3) = go(b, st2)
+            (core.Let(n, ann, v2, b2, sp), st3)
+        }
+        core.Case(s, arms, sp) -> {
+            let (s2, st2) = go(s, st)
+            let (arms2, st3) = map_st(arms, st2, fn(a, s3) {
+                let (b2, s4) = go(a.body, s3)
+                ({ pat: a.pat, body: b2 }, s4)
+            })
+            (core.Case(s2, arms2, sp), st3)
+        }
+        core.Field(o, n, i, sp) -> {
+            let (o2, st2) = go(o, st)
+            (core.Field(o2, n, i, sp), st2)
+        }
+        _ -> (e, st)
+    }
+}
+
+fn is_simple(e) {
+    case e {
+        core.Lit(_, _) | core.Var(_, _) | core.Lambda(_, _, _, _) -> true
+        _ -> false
+    }
+}
+
+fn rebuild_call(target, args, positions: [(Int, Int)], groups, sp, st) {
+    build_args(target, args.zip(list.range(0, args.length())), positions, groups, [], sp, st)
+}
+
+fn build_args(target, rest, positions, groups, done, sp, st) {
+    case rest {
+        [] -> (core.Call(target, done, sp), st)
+        [(a, i), ..more] -> case positions.find(fn(pn) { pn.0 == i }) {
+            None -> if is_simple(a) or more.all(fn(m) { is_simple(m.0) }) {
+                build_args(target, more, positions, groups, done.append([a]), sp, st)
+            } else {
+                let (t, st2) = fresh(st, "arg")
+                let (inner, st3) = build_args(
+                    target,
+                    more,
+                    positions,
+                    groups,
+                    done.append([core.Var(core.Local(t), NO_SPAN)]),
+                    sp,
+                    st2
+                )
+                (core.Let(t, ast.Unit(NO_SPAN), a, inner, NO_SPAN), st3)
+            }
+            Some((_, n)) -> push(a, n, groups, st, fn(parts, s) {
+                build_args(target, more, positions, groups, done.append(parts), sp, s)
+            })
+        }
+    }
+}
+
+fn push(e, n, groups, st, k) {
+    case tuple_lit(e) {
+        Some(es) if es.length() == n -> if es.all(is_simple) {
+            k(es, st)
+        } else {
+            let (names, st2) = fresh_many(st, "c", n)
+            let (inner, st3) = k(names.map(fn(x) { core.Var(core.Local(x), NO_SPAN) }), st2)
+            (
+                names.zip(es)
+                    .reverse()
+                    .fold(inner, fn(acc, ne) {
+                        core.Let(ne.0, ast.Unit(NO_SPAN), ne.1, acc, NO_SPAN)
+                    }),
+                st3
+            )
+        }
+        _ -> case e {
+            core.Var(core.Local(x), _) if groups.has_key(x) -> k(
+                groups.get(x).unwrap_or([]).map(fn(y) { core.Var(core.Local(y), NO_SPAN) }),
+                st
+            )
+            core.Case(subj, arms, sp) if arms.length() <= 2 and
+                arms.all(fn(a) { tail_arity(a.body) == n }) -> {
+                let (arms2, st2) = map_st(arms, st, fn(a, s) {
+                    let (fresh_binds, s2) = map_st(pat_names(a.pat), s, fn(x, s3) {
+                        if x == "_" { (x, s3) } else { fresh(s3, "b") }
+                    })
+                    let renamed = pat_names(a.pat)
+                        .zip(fresh_binds)
+                        .fold(a.body, fn(acc, xy) {
+                            if xy.0 == "_" { acc } else { rename(acc, xy.0, xy.1) }
+                        })
+                    let pat = case a.pat {
+                        core.Bind(_) -> core.Bind(fresh_binds.first().unwrap_or("_"))
+                        core.PCtor(r, _) -> core.PCtor(r, fresh_binds)
+                    }
+                    let (body, s4) = push(renamed, n, groups, s2, k)
+                    ({ pat: pat, body: body }, s4)
+                })
+                (core.Case(subj, arms2, sp), st2)
+            }
+            core.Let(x, _, v, b, _) if tail_arity(b) == n and tuple_lit(v).is_some() -> {
+                let es = tuple_lit(v).unwrap_or([])
+                let (cs, st2) = fresh_many(st, "e", es.length())
+                let never = fn(_) { false }
+                let (b2, st3) = rewrite_body(
+                    b,
+                    dict.new().insert(x, cs),
+                    [],
+                    never,
+                    core.Lit(core.LInt("0"), NO_SPAN),
+                    st2
+                )
+                let (inner, st4) = push(b2, n, groups, st3, k)
+                (
+                    cs.zip(es)
+                        .reverse()
+                        .fold(inner, fn(acc, ce) {
+                            core.Let(ce.0, ast.Unit(NO_SPAN), ce.1, acc, NO_SPAN)
+                        }),
+                    st4
+                )
+            }
+            core.Let(x, ann, v, b, sp) if tail_arity(b) == n -> {
+                let (x2, st2) = fresh(st, "l")
+                let (inner, st3) = push(rename(b, x, x2), n, groups, st2, k)
+                (core.Let(x2, ann, v, inner, sp), st3)
+            }
+            _ -> {
+                let (t, st2) = fresh(st, "t")
+                let (names, st3) = fresh_many(st2, "c", n)
+                let (inner, st4) = k(names.map(fn(x) { core.Var(core.Local(x), NO_SPAN) }), st3)
+                (
+                    core.Let(
+                        t,
+                        ast.Unit(NO_SPAN),
+                        e,
+                        core.Case(
+                            core.Var(core.Local(t), NO_SPAN),
+                            [
+                                {
+                                    pat: core.PCtor(core.Ctor("%builtin", "", "tuple", []), names),
+                                    body: inner
+                                }
+                            ],
+                            NO_SPAN
+                        ),
+                        NO_SPAN
+                    ),
+                    st4
+                )
+            }
+        }
+    }
+}
+
+fn local_pass(e, lams, st) {
+    let go = fn(x, s) { local_pass(x, lams, s) }
+    case e {
+        core.Let(name, ann, core.Lambda(ps, ret, b, lsp), rest, sp) -> {
+            let shadowed = drop_captured(lams, [name, ..ps.map(fn(p: ast.Param) { p.name })])
+            let (b1, st1) = local_pass(b, shadowed, st)
+            let recursive = mentions(name, b1)
+            let self_ref = fn(c) {
+                case c {
+                    core.Var(core.Local(n), _) -> n == name
+                    _ -> false
+                }
+            }
+            let positions = if recursive and !escapes(name, b1) and !escapes(name, rest) {
+                flat_positions(ps, b1, self_ref)
+            } else {
+                []
+            }
+            case positions {
+                [] -> {
+                    let lams2 = if !recursive and (size(b1) <= INLINE_BUDGET or uses(name, rest) == 1) {
+                        drop_captured(lams, [name]).insert(name, (ps, b1))
+                    } else {
+                        drop_captured(lams, [name])
+                    }
+                    let (rest2, st2) = local_pass(rest, lams2, st1)
+                    if mentions(name, rest2) {
+                        (core.Let(name, ann, core.Lambda(ps, ret, b1, lsp), rest2, sp), st2)
+                    } else {
+                        (rest2, st2)
+                    }
+                }
+                _ -> {
+                    let target = core.Var(core.Local(name), NO_SPAN)
+                    let (wps, wbody, st2) = flatten_fn(ps, b1, positions, self_ref, target, st1)
+                    let (rest2, st3) = local_pass(rest, drop_captured(lams, [name]), st2)
+                    let (rest3, st4) = rewrite_external(rest2, name, positions, st3)
+                    (core.Let(name, ann, core.Lambda(wps, ret, wbody, lsp), rest3, sp), st4)
+                }
+            }
+        }
+        core.Call(core.Var(core.Local(f), fsp), args, sp) if lams.has_key(f) -> {
+            let (args2, st2) = map_st(args, st, go)
+            case lams.get(f) {
+                Some((ps, b)) if ps.length() == args2.length() -> inline_call(ps, b, args2, st2)
+                _ -> (core.Call(core.Var(core.Local(f), fsp), args2, sp), st2)
+            }
+        }
+        core.Lambda(ps, ret, b, sp) -> {
+            let (b2, st2) = local_pass(
+                b,
+                drop_captured(lams, ps.map(fn(p: ast.Param) { p.name })),
+                st
+            )
+            (core.Lambda(ps, ret, b2, sp), st2)
+        }
+        core.Call(c, args, sp) -> {
+            let (c2, st2) = go(c, st)
+            let (args2, st3) = map_st(args, st2, go)
+            (core.Call(c2, args2, sp), st3)
+        }
+        core.Let(n, ann, v, b, sp) -> {
+            let (v2, st2) = go(v, st)
+            let (b2, st3) = local_pass(b, drop_captured(lams, [n]), st2)
+            (core.Let(n, ann, v2, b2, sp), st3)
+        }
+        core.Case(s, arms, sp) -> {
+            let (s2, st2) = go(s, st)
+            let (arms2, st3) = map_st(arms, st2, fn(a, s3) {
+                let (b2, s4) = local_pass(a.body, drop_captured(lams, pat_names(a.pat)), s3)
+                ({ pat: a.pat, body: b2 }, s4)
+            })
+            (core.Case(s2, arms2, sp), st3)
+        }
+        core.Field(o, n, i, sp) -> {
+            let (o2, st2) = go(o, st)
+            (core.Field(o2, n, i, sp), st2)
+        }
+        _ -> (e, st)
+    }
+}
+
+fn drop_captured(lams, names: [String]) {
+    lams.filter(fn(k, v) {
+        let (ps, b) = v
+        !names.contains(k) and
+            !names.any(fn(n) { !ps.any(fn(p: ast.Param) { p.name == n }) and free_in(n, b) })
+    })
+}
+
+fn inline_call(ps: [ast.Param], b, args, st) {
+    let (names, st2) = fresh_many(st, "p", ps.length())
+    let body = ps.zip(names).fold(b, fn(acc, pn) { rename(acc, pn.0.name, pn.1) })
+    let (binds_rev, groups, st3) = names.zip(args)
+        .fold(([], dict.new(), st2), fn(acc, na) {
+            let (bs, gs, s) = acc
+            case tuple_lit(na.1) {
+                Some(es) -> {
+                    let (cs, s2) = fresh_many(s, "e", es.length())
+                    (cs.zip(es).reverse().append(bs), gs.insert(na.0, cs), s2)
+                }
+                None -> ([na, ..bs], gs, s)
+            }
+        })
+    let never = fn(_) { false }
+    let (body2, st4) = rewrite_body(body, groups, [], never, core.Lit(core.LInt("0"), NO_SPAN), st3)
+    (
+        binds_rev.fold(body2, fn(acc, na) {
+            core.Let(na.0, ast.Unit(NO_SPAN), na.1, acc, NO_SPAN)
+        }),
+        st4
+    )
+}
+
+fn escapes(name, e) {
+    case e {
+        core.Call(core.Var(core.Local(n), _), args, _) if n == name -> args.any(fn(a) {
+            escapes(name, a)
+        })
+        core.Var(core.Local(n), _) -> n == name
+        core.Lambda(_, _, b, _) -> escapes(name, b)
+        core.Call(c, args, _) -> escapes(name, c) or args.any(fn(a) { escapes(name, a) })
+        core.Let(_, _, v, b, _) -> escapes(name, v) or escapes(name, b)
+        core.Case(s, arms, _) -> escapes(name, s) or arms.any(fn(a) { escapes(name, a.body) })
+        core.Field(o, _, _, _) -> escapes(name, o)
+        _ -> false
+    }
+}
+
+fn rewrite_external(e, name, positions, st) {
+    let go = fn(x, s) { rewrite_external(x, name, positions, s) }
+    case e {
+        core.Call(core.Var(core.Local(n), fsp), args, sp) if n == name -> {
+            let (args2, st2) = map_st(args, st, go)
+            rebuild_call(core.Var(core.Local(n), fsp), args2, positions, dict.new(), sp, st2)
+        }
+        core.Lambda(ps, ret, b, sp) -> if ps.any(fn(p: ast.Param) { p.name == name }) {
+            (e, st)
+        } else {
+            let (b2, st2) = go(b, st)
+            (core.Lambda(ps, ret, b2, sp), st2)
+        }
+        core.Call(c, args, sp) -> {
+            let (c2, st2) = go(c, st)
+            let (args2, st3) = map_st(args, st2, go)
+            (core.Call(c2, args2, sp), st3)
+        }
+        core.Let(n, ann, v, b, sp) -> {
+            let (v2, st2) = go(v, st)
+            if n == name {
+                (core.Let(n, ann, v2, b, sp), st2)
+            } else {
+                let (b2, st3) = go(b, st2)
+                (core.Let(n, ann, v2, b2, sp), st3)
+            }
+        }
+        core.Case(s, arms, sp) -> {
+            let (s2, st2) = go(s, st)
+            let (arms2, st3) = map_st(arms, st2, fn(a, s3) {
+                if pat_names(a.pat).contains(name) {
+                    (a, s3)
+                } else {
+                    let (b2, s4) = go(a.body, s3)
+                    ({ pat: a.pat, body: b2 }, s4)
+                }
+            })
+            (core.Case(s2, arms2, sp), st3)
+        }
+        core.Field(o, n, i, sp) -> {
+            let (o2, st2) = go(o, st)
+            (core.Field(o2, n, i, sp), st2)
+        }
+        _ -> (e, st)
+    }
+}

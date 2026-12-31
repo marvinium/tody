@@ -1,0 +1,8 @@
+// OUTPUT: ab-cd
+import std/io
+import std/string as str
+
+pub fn main() {
+    let joined = "a ".trim() + "b"
+    io.println(joined + "-" + "cd")
+}

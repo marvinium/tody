@@ -1,0 +1,10 @@
+// ERROR: const type annotation may not contain '_'
+// ERROR: type check failed (1 errors)
+import std/io
+
+const E: [_] = []
+
+pub fn main() {
+    io.println([1, ..E])
+    io.println(["a", ..E])
+}

@@ -1,0 +1,191 @@
+import std/array
+import std/io
+import std/math
+import std/option
+
+type Body = { x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float }
+
+const PI: Float = 3.141592653589793
+
+const SOLAR_MASS: Float = 4.0 * PI * PI
+
+const DAYS_PER_YEAR: Float = 365.24
+
+fn new_body(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float) -> Body {
+    {
+        x: x,
+        y: y,
+        z: z,
+        vx: vx * DAYS_PER_YEAR,
+        vy: vy * DAYS_PER_YEAR,
+        vz: vz * DAYS_PER_YEAR,
+        mass: mass * SOLAR_MASS
+    }
+}
+
+fn jupiter() -> Body {
+    new_body(
+        4.84143144246472090e+00,
+        -1.16032004402742839e+00,
+        -1.03622044471123109e-01,
+        1.66007664274403694e-03,
+        7.69901118419740425e-03,
+        -6.90460016972063023e-05,
+        9.54791938424326609e-04
+    )
+}
+
+fn saturn() -> Body {
+    new_body(
+        8.34336671824457987e+00,
+        4.12479856412430479e+00,
+        -4.03523417114321381e-01,
+        -2.76742510726862411e-03,
+        4.99852801234917238e-03,
+        2.30417297573763929e-05,
+        2.85885980666130812e-04
+    )
+}
+
+fn uranus() -> Body {
+    new_body(
+        1.28943695621391310e+01,
+        -1.51111514016986312e+01,
+        -2.23307578892655734e-01,
+        2.96460137564761618e-03,
+        2.37847173959480950e-03,
+        -2.96589568540237556e-05,
+        4.36624404335156298e-05
+    )
+}
+
+fn neptune() -> Body {
+    new_body(
+        1.53796971148509165e+01,
+        -2.59193146099879641e+01,
+        1.79258772950371181e-01,
+        2.68067772490389322e-03,
+        1.62824170038242295e-03,
+        -9.51592254519715870e-05,
+        5.15138902046611451e-05
+    )
+}
+
+fn sun() -> Body {
+    new_body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+}
+
+fn offset_momentum(b: Body, px: Float, py: Float, pz: Float) -> Body {
+    { ..b, vx: 0.0 - px / SOLAR_MASS, vy: 0.0 - py / SOLAR_MASS, vz: 0.0 - pz / SOLAR_MASS }
+}
+
+fn body_at(bodies: array.Array(Body), i: Int) -> Body {
+    bodies.get(i).unwrap()
+}
+
+fn create_bodies() -> array.Array(Body) {
+    let bodies = array.from_list([sun(), jupiter(), saturn(), uranus(), neptune()])
+    let px = bodies.fold(0.0, fn(p, b) { p + b.vx * b.mass })
+    let py = bodies.fold(0.0, fn(p, b) { p + b.vy * b.mass })
+    let pz = bodies.fold(0.0, fn(p, b) { p + b.vz * b.mass })
+    bodies.set(0, offset_momentum(body_at(bodies, 0), px, py, pz))
+}
+
+fn interact(
+    bodies: array.Array(Body),
+    i_body: Body,
+    j: Int,
+    dt: Float
+) -> (array.Array(Body), Body) {
+    if j == bodies.length() {
+        (bodies, i_body)
+    } else {
+        let j_body = body_at(bodies, j)
+        let dx = i_body.x - j_body.x
+        let dy = i_body.y - j_body.y
+        let dz = i_body.z - j_body.z
+        let d_squared = dx * dx + dy * dy + dz * dz
+        let distance = math.sqrt(d_squared)
+        let mag = dt / (d_squared * distance)
+        let pulled_i = {
+            ..i_body,
+            vx: i_body.vx - dx * j_body.mass * mag,
+            vy: i_body.vy - dy * j_body.mass * mag,
+            vz: i_body.vz - dz * j_body.mass * mag
+        }
+        let pulled_j = {
+            ..j_body,
+            vx: j_body.vx + dx * i_body.mass * mag,
+            vy: j_body.vy + dy * i_body.mass * mag,
+            vz: j_body.vz + dz * i_body.mass * mag
+        }
+        interact(bodies.set(j, pulled_j), pulled_i, j + 1, dt)
+    }
+}
+
+fn update_velocities(bodies: array.Array(Body), i: Int, dt: Float) -> array.Array(Body) {
+    if i == bodies.length() {
+        bodies
+    } else {
+        let (pulled_bodies, i_body) = interact(bodies, body_at(bodies, i), i + 1, dt)
+        update_velocities(pulled_bodies.set(i, i_body), i + 1, dt)
+    }
+}
+
+fn update_positions(bodies: array.Array(Body), i: Int, dt: Float) -> array.Array(Body) {
+    if i == bodies.length() {
+        bodies
+    } else {
+        let b = body_at(bodies, i)
+        let moved = { ..b, x: b.x + dt * b.vx, y: b.y + dt * b.vy, z: b.z + dt * b.vz }
+        update_positions(bodies.set(i, moved), i + 1, dt)
+    }
+}
+
+fn advance(bodies: array.Array(Body), dt: Float) -> array.Array(Body) {
+    update_positions(update_velocities(bodies, 0, dt), 0, dt)
+}
+
+fn potential(bodies: array.Array(Body), i_body: Body, j: Int, e: Float) -> Float {
+    if j == bodies.length() {
+        e
+    } else {
+        let j_body = body_at(bodies, j)
+        let dx = i_body.x - j_body.x
+        let dy = i_body.y - j_body.y
+        let dz = i_body.z - j_body.z
+        let distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+        potential(bodies, i_body, j + 1, e - i_body.mass * j_body.mass / distance)
+    }
+}
+
+fn energy(bodies: array.Array(Body), i: Int, e: Float) -> Float {
+    if i == bodies.length() {
+        e
+    } else {
+        let b = body_at(bodies, i)
+        let kinetic = 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+        energy(bodies, i + 1, potential(bodies, b, i + 1, e + kinetic))
+    }
+}
+
+fn advance_times(bodies: array.Array(Body), n: Int) -> array.Array(Body) {
+    if n == 0 { bodies } else { advance_times(advance(bodies, 0.01), n - 1) }
+}
+
+fn verify_result(result: Float, inner: Int) -> Bool {
+    case inner {
+        250000 -> result == -0.1690859889909308
+        1 -> result == -0.16907495402506745
+        _ -> {
+            io.println("No verification result for #{inner} found")
+            io.println("Result is: #{result}")
+            false
+        }
+    }
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    let bodies = create_bodies().advance_times(inner)
+    verify_result(energy(bodies, 0, 0.0), inner)
+}

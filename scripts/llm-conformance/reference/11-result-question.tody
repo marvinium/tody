@@ -1,0 +1,28 @@
+import std/io
+import std/list
+import std/option
+import std/string
+
+fn parse_all(parts: [String], acc: Int) -> Result(Int, String) {
+    case parts {
+        [] -> Ok(acc)
+        [p, ..rest] -> {
+            let t = p.trim()
+            let n = t.parse_int().ok_or("not a number: #{t}")?
+            parse_all(rest, acc + n)
+        }
+    }
+}
+
+fn parse_sum(s: String) -> Result(Int, String) {
+    parse_all(s.split(","), 0)
+}
+
+pub fn main() {
+    ["1, 2, 3", "10,20", "4, x, 6"].each(fn(s) {
+        case parse_sum(s) {
+            Ok(n) -> io.println("sum = #{n}")
+            Err(e) -> io.println("error: #{e}")
+        }
+    })
+}

@@ -1,0 +1,17 @@
+// OUTPUT: yes
+
+import std/io
+
+type Animal {
+    Cat
+    Dog
+}
+
+pub fn main() {
+    let a1 = Cat
+    let msg1 = case a1 {
+        Cat -> "yes"
+        Dog -> "no"
+    }
+    io.println(msg1)
+}

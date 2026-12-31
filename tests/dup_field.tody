@@ -1,0 +1,6 @@
+// ERROR: duplicate field 'x' in constructor 'P'
+type Pt { P(x: Int, x: String) }
+
+pub fn main() {
+    ()
+}

@@ -1,0 +1,20 @@
+// OUTPUT: 10
+// OUTPUT: 20
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+
+import std/io
+
+pub fn main() {
+    let point = (10, 20)
+    let (x, y) = point
+    io.println(x)
+    io.println(y)
+
+    let triple = (1, 2, 3)
+    let (a, b, c) = triple
+    io.println(a)
+    io.println(b)
+    io.println(c)
+}

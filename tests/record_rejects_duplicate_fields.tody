@@ -1,0 +1,5 @@
+// ERROR: field 'a' appears twice in a record
+
+pub fn main() {
+    let _ = { a: 1, a: 2 }
+}

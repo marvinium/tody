@@ -1,0 +1,14 @@
+// ERROR: type mismatch
+import std/io
+
+fn wrap(x) {
+    core(x) + 1
+}
+
+fn core(n) {
+    n * 2
+}
+
+pub fn main() {
+    io.println(wrap("oops"))
+}

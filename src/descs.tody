@@ -1,0 +1,192 @@
+import std/dict
+import std/list
+import std/option
+import std/string
+import ast
+import core
+
+pub fn resolve(mods: [(String, core.Module)]) -> [core.Module] {
+    let arities = mods.fold(dict.new(), fn(acc, am) {
+        let (alias, cm) = am
+        cm.decls.fold(acc, fn(a, d) {
+            case d {
+                core.Def(_, name, _, core.Lambda(ps, _, _, _), _) -> {
+                    let dcount = ps.filter(is_dparam).length()
+                    if dcount == 0 {
+                        a
+                    } else {
+                        a.insert(key(alias, name), (dcount, ps.length() - dcount))
+                    }
+                }
+                _ -> a
+            }
+        })
+    })
+    let facts = mods.flat_map(fn(am) {
+        let (alias, cm) = am
+        cm.decls.flat_map(fn(d) {
+            case d {
+                core.Def(_, name, _, core.Lambda(_, _, body, _), _) if arities.has_key(
+                    key(alias, name)
+                ) -> [(key(alias, name), has_dynamic_desc(body), dynamic_callees(body, []))]
+                _ -> []
+            }
+        })
+    })
+    let direct = facts.fold(dict.new(), fn(acc, f) {
+        let (k, here, _) = f
+        if here { acc.insert(k, true) } else { acc }
+    })
+    let needy = close_needy(facts, direct)
+    mods.map(fn(am) {
+        let (alias, cm) = am
+        { decls: cm.decls.map(fn(d) { rewrite_decl(alias, arities, needy, d) }) }
+    })
+}
+
+fn key(module, name) {
+    "#{module}\t#{name}"
+}
+
+fn is_dparam(p: ast.Param) -> Bool {
+    p.name.starts_with(core.DPARAM)
+}
+
+fn split(name) {
+    case name.index_of(core.TARGS) {
+        None -> None
+        Some(i) -> Some(
+            (
+                name.substring(0, i),
+                name.substring(i + core.TARGS.length(), name.length()).split("|")
+            )
+        )
+    }
+}
+
+fn is_dynamic(template: String) -> Bool {
+    template.contains(",")
+}
+
+fn close_needy(facts, marked) {
+    let grown = facts.fold(marked, fn(acc, f) {
+        let (k, _, callees) = f
+        if !acc.has_key(k) and callees.any(fn(c) { acc.has_key(c) }) {
+            acc.insert(k, true)
+        } else {
+            acc
+        }
+    })
+    if grown.length() == marked.length() { marked } else { close_needy(facts, grown) }
+}
+
+fn has_dynamic_desc(e) {
+    case e {
+        core.Var(core.Prim(p), _) -> p.starts_with(core.DESC) and is_dynamic(p)
+        core.Lambda(_, _, body, _) -> has_dynamic_desc(body)
+        core.Call(callee, args, _) -> has_dynamic_desc(callee) or args.any(has_dynamic_desc)
+        core.Let(_, _, v, b, _) -> has_dynamic_desc(v) or has_dynamic_desc(b)
+        core.Case(subj, arms, _) -> has_dynamic_desc(subj) or
+            arms.any(fn(a) { has_dynamic_desc(a.body) })
+        core.Field(obj, _, _, _) -> has_dynamic_desc(obj)
+        _ -> false
+    }
+}
+
+fn dynamic_callees(e, acc) {
+    let go = fn(x, a) { dynamic_callees(x, a) }
+    case e {
+        core.Var(core.Global(m, n), _) -> case split(n) {
+            Some((base, templates)) if templates.any(is_dynamic) -> [key(m, base), ..acc]
+            _ -> acc
+        }
+        core.Lambda(_, _, body, _) -> go(body, acc)
+        core.Call(callee, args, _) -> args.fold(go(callee, acc), fn(a, x) { go(x, a) })
+        core.Let(_, _, v, b, _) -> go(b, go(v, acc))
+        core.Case(subj, arms, _) -> arms.fold(go(subj, acc), fn(a, arm) { go(arm.body, a) })
+        core.Field(obj, _, _, _) -> go(obj, acc)
+        _ -> acc
+    }
+}
+
+fn rewrite_decl(alias, arities, needy, d) {
+    case d {
+        core.Def(is_pub, name, ann, core.Lambda(ps, ret, body, lsp), sp) -> {
+            let kept = if needy.has_key(key(alias, name)) {
+                ps
+            } else {
+                ps.filter(fn(p) { !is_dparam(p) })
+            }
+            core.Def(
+                is_pub,
+                name,
+                ann,
+                core.Lambda(kept, ret, rewrite(arities, needy, body), lsp),
+                sp
+            )
+        }
+        core.Def(is_pub, name, ann, value, sp) -> core.Def(
+            is_pub,
+            name,
+            ann,
+            rewrite(arities, needy, value),
+            sp
+        )
+        _ -> d
+    }
+}
+
+fn desc_args(templates: [String], sp) {
+    templates.map(fn(t) { core.Var(core.Prim(core.DESC + t), sp) })
+}
+
+fn rewrite(arities, needy, e) {
+    let go = fn(x) { rewrite(arities, needy, x) }
+    case e {
+        core.Call(core.Var(core.Global(m, n), vsp), args, sp) if split(n)
+            .is_some() -> case split(n) {
+            Some((base, templates)) -> {
+                let callee = core.Var(core.Global(m, base), vsp)
+                if needy.has_key(key(m, base)) {
+                    core.Call(callee, desc_args(templates, vsp).append(args.map(go)), sp)
+                } else {
+                    core.Call(callee, args.map(go), sp)
+                }
+            }
+            None -> e
+        }
+        core.Var(core.Global(m, n), sp) -> case split(n) {
+            None -> e
+            Some((base, templates)) -> {
+                let callee = core.Var(core.Global(m, base), sp)
+                case arities.get(key(m, base)) {
+                    Some((_, arity)) if needy.has_key(key(m, base)) -> {
+                        let names = list.range(0, arity).map(fn(i) { "%a#{i}" })
+                        core.Lambda(
+                            names.map(fn(n2) { { name: n2, ann: ast.Unit(sp) } }),
+                            ast.Unit(sp),
+                            core.Call(
+                                callee,
+                                desc_args(templates, sp)
+                                    .append(names.map(fn(n2) { core.Var(core.Local(n2), sp) })),
+                                sp
+                            ),
+                            sp
+                        )
+                    }
+                    _ -> callee
+                }
+            }
+        }
+        core.Field(obj, name, idx, sp) -> core.Field(go(obj), name, idx, sp)
+        core.Lambda(ps, ret, body, sp) -> core.Lambda(ps, ret, go(body), sp)
+        core.Call(callee, args, sp) -> core.Call(go(callee), args.map(go), sp)
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, go(v), go(b), sp)
+        core.Case(subj, arms, sp) -> core.Case(
+            go(subj),
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            sp
+        )
+        _ -> e
+    }
+}

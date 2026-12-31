@@ -1,0 +1,355 @@
+import std/list
+
+extern fn prim_length(s: String) -> Int = "tody_string:length"
+
+extern fn prim_char_at(s: String, index: Int) -> String = "tody_string:char_at"
+
+extern fn prim_codepoint_at(s: String, index: Int) -> Int = "tody_string:codepoint_at"
+
+extern fn prim_substring(s: String, start: Int, end: Int) -> String = "tody_string:substring"
+
+extern fn prim_index_of(s: String, sub: String, from: Int) -> Int = "tody_string:search"
+
+extern fn prim_matches_at(s: String, sub: String, at: Int) -> Bool = "tody_string:matches_at"
+
+extern fn prim_concat_all(parts: [String]) -> String = "tody_string:concat_all"
+
+extern fn prim_digits_to_int(s: String) -> Int = "tody_string:digits_to_int"
+
+extern fn prim_to_float(s: String) -> Float = "tody_string:to_float"
+
+extern fn prim_less(a: String, b: String) -> Bool = "string<?"
+
+extern fn prim_is_alpha(c: String) -> Bool = "tody_string:is_alpha"
+
+extern fn prim_is_digit(c: String) -> Bool = "tody_string:is_digit"
+
+extern fn prim_is_space(c: String) -> Bool = "tody_string:is_space"
+
+extern fn prim_to_base(n: Int, base: Int) -> String = "number->string"
+
+extern fn prim_parse_int_base(s: String, base: Int) -> (Bool, Int) = "tody_string:parse_int_base"
+
+extern fn prim_format_float(x: Float, digits: Int) -> String = "tody_string:format_float"
+
+extern fn prim_from_codepoint(cp: Int) -> String = "tody_string:from_codepoint"
+
+pub fn length(s) {
+    prim_length(s)
+}
+
+pub fn char_at(s, index) {
+    if index < 0 or index >= prim_length(s) { None } else { Some(prim_char_at(s, index)) }
+}
+
+fn chars_loop(s, i, acc) {
+    if i < 0 { acc } else { chars_loop(s, i - 1, [prim_char_at(s, i), ..acc]) }
+}
+
+pub fn chars(s) {
+    chars_loop(s, prim_length(s) - 1, [])
+}
+
+pub extern fn graphemes(s: String) -> [String] = "tody_string:graphemes"
+
+pub fn substring(s, start, end) {
+    let n = prim_length(s)
+    let from = if start < 0 { 0 } else { start }
+    let to = if end > n { n } else { end }
+    if to <= from { "" } else { prim_substring(s, from, to) }
+}
+
+pub fn starts_with(s, prefix) {
+    prim_matches_at(s, prefix, 0)
+}
+
+pub fn ends_with(s, suffix) {
+    prim_matches_at(s, suffix, prim_length(s) - prim_length(suffix))
+}
+
+pub fn contains(s, sub) {
+    prim_index_of(s, sub, 0) >= 0
+}
+
+pub fn index_of(s, sub) {
+    let i = prim_index_of(s, sub, 0)
+    if i < 0 { None } else { Some(i) }
+}
+
+fn is_space_at(s, i) {
+    let c = prim_codepoint_at(s, i)
+    c == 32 or c == 9 or c == 10 or c == 13
+}
+
+fn skip_space(s, i, n) {
+    if i < n and is_space_at(s, i) { skip_space(s, i + 1, n) } else { i }
+}
+
+fn skip_space_back(s, i, start) {
+    if i > start and is_space_at(s, i - 1) { skip_space_back(s, i - 1, start) } else { i }
+}
+
+fn keep(s, start, end) {
+    if start == 0 and end == prim_length(s) { s } else { prim_substring(s, start, end) }
+}
+
+pub fn trim(s) {
+    let n = prim_length(s)
+    let start = skip_space(s, 0, n)
+    keep(s, start, skip_space_back(s, n, start))
+}
+
+pub fn trim_start(s) {
+    let n = prim_length(s)
+    keep(s, skip_space(s, 0, n), n)
+}
+
+pub fn trim_end(s) {
+    keep(s, 0, skip_space_back(s, prim_length(s), 0))
+}
+
+pub extern fn to_upper(s: String) -> String = "string-upcase"
+
+pub extern fn to_lower(s: String) -> String = "string-downcase"
+
+pub extern fn fold_case(s: String) -> String = "string-foldcase"
+
+pub extern fn title_case(s: String) -> String = "string-titlecase"
+
+pub extern fn nfc(s: String) -> String = "string-normalize-nfc"
+
+pub extern fn nfd(s: String) -> String = "string-normalize-nfd"
+
+pub extern fn nfkc(s: String) -> String = "string-normalize-nfkc"
+
+pub extern fn nfkd(s: String) -> String = "string-normalize-nfkd"
+
+pub extern fn eq_ignore_case(a: String, b: String) -> Bool = "string-ci=?"
+
+pub fn is_alpha(c) {
+    prim_is_alpha(c)
+}
+
+pub fn is_digit(c) {
+    prim_is_digit(c)
+}
+
+pub fn is_space(c) {
+    prim_is_space(c)
+}
+
+pub fn is_empty(s) {
+    prim_length(s) == 0
+}
+
+fn split_loop(s, sep, sep_len, n, from, acc) {
+    let i = prim_index_of(s, sep, from)
+    if i < 0 {
+        [prim_substring(s, from, n), ..acc].reverse()
+    } else {
+        split_loop(s, sep, sep_len, n, i + sep_len, [prim_substring(s, from, i), ..acc])
+    }
+}
+
+pub fn split(s, sep) {
+    let sep_len = prim_length(sep)
+    if sep_len == 0 { [s] } else { split_loop(s, sep, sep_len, prim_length(s), 0, []) }
+}
+
+fn interleave(sep, items, acc) {
+    case items {
+        [] -> acc
+        [x, ..rest] -> interleave(sep, rest, [x, sep, ..acc])
+    }
+}
+
+pub fn join(items, sep) {
+    case items {
+        [] -> ""
+        [x, ..rest] -> prim_concat_all(interleave(sep, rest, [x]).reverse())
+    }
+}
+
+pub fn replace(s, from, to) {
+    if prim_length(from) == 0 { s } else { join(split(s, from), to) }
+}
+
+fn repeat_loop(s, times, acc) {
+    if times <= 0 { acc } else { repeat_loop(s, times - 1, [s, ..acc]) }
+}
+
+pub fn repeat(s, times) {
+    prim_concat_all(repeat_loop(s, times, []))
+}
+
+fn is_digit_at(s, i) {
+    let c = prim_codepoint_at(s, i)
+    c >= 48 and c <= 57
+}
+
+fn skip_digits(s, i, n) {
+    if i < n and is_digit_at(s, i) { skip_digits(s, i + 1, n) } else { i }
+}
+
+fn skip_sign(s, i, n) {
+    if i < n {
+        let c = prim_codepoint_at(s, i)
+        if c == 43 or c == 45 { i + 1 } else { i }
+    } else {
+        i
+    }
+}
+
+pub fn parse_int(s) {
+    let n = prim_length(s)
+    let start = skip_sign(s, 0, n)
+    if start >= n or skip_digits(s, start, n) != n { None } else { Some(prim_digits_to_int(s)) }
+}
+
+fn float_mantissa_end(s, i, n) {
+    let int_end = skip_digits(s, i, n)
+    if int_end < n and prim_codepoint_at(s, int_end) == 46 {
+        let frac_end = skip_digits(s, int_end + 1, n)
+        if frac_end == int_end + 1 and int_end == i { -1 } else { frac_end }
+    } else if int_end == i {
+        -1
+    } else {
+        int_end
+    }
+}
+
+fn float_exponent_end(s, i, n) {
+    if i >= n {
+        i
+    } else {
+        let c = prim_codepoint_at(s, i)
+        if c == 101 or c == 69 {
+            let digits_start = skip_sign(s, i + 1, n)
+            let digits_end = skip_digits(s, digits_start, n)
+            if digits_end == digits_start { -1 } else { digits_end }
+        } else {
+            i
+        }
+    }
+}
+
+pub fn parse_float(s) {
+    let n = prim_length(s)
+    let m_end = float_mantissa_end(s, skip_sign(s, 0, n), n)
+    if m_end < 0 {
+        None
+    } else {
+        let e_end = float_exponent_end(s, m_end, n)
+        if e_end == n { Some(prim_to_float(s)) } else { None }
+    }
+}
+
+pub fn show(v) {
+    "#{v}"
+}
+
+pub fn compare(a, b) {
+    if prim_less(a, b) { -1 } else if a == b { 0 } else { 1 }
+}
+
+fn check_base(base, who) {
+    if base < 2 or base > 36 { panic(who + ": base must be 2..36, got " + show(base)) } else { () }
+}
+
+pub fn to_base(n, base) {
+    check_base(base, "string.to_base")
+    to_lower(prim_to_base(n, base))
+}
+
+pub fn parse_int_base(s, base) {
+    check_base(base, "string.parse_int_base")
+    let (ok, n) = prim_parse_int_base(s, base)
+    if ok { Some(n) } else { None }
+}
+
+pub fn format_float(x, digits) {
+    if digits < 0 {
+        panic("string.format_float: negative digits")
+    } else {
+        prim_format_float(x, digits)
+    }
+}
+
+pub fn from_codepoint(cp) {
+    if cp < 0 or cp > 1114111 or (cp >= 55296 and cp <= 57343) {
+        prim_from_codepoint(65533)
+    } else {
+        prim_from_codepoint(cp)
+    }
+}
+
+pub fn to_codepoint(c) {
+    if prim_length(c) == 0 {
+        panic("to_codepoint called on empty string")
+    } else {
+        prim_codepoint_at(c, 0)
+    }
+}
+
+pub fn lines(s) {
+    let parts = split(s, "\n")
+        .map(fn(line) {
+            case strip_suffix(line, "\r") {
+                Some(t) -> t
+                None -> line
+            }
+        })
+    if ends_with(s, "\n") or is_empty(s) { parts.take(parts.length() - 1) } else { parts }
+}
+
+pub fn split_once(s, sep) {
+    let i = prim_index_of(s, sep, 0)
+    if i < 0 {
+        None
+    } else {
+        Some((prim_substring(s, 0, i), prim_substring(s, i + prim_length(sep), prim_length(s))))
+    }
+}
+
+pub fn strip_prefix(s, prefix) {
+    if starts_with(s, prefix) {
+        Some(prim_substring(s, prim_length(prefix), prim_length(s)))
+    } else {
+        None
+    }
+}
+
+pub fn strip_suffix(s, suffix) {
+    if ends_with(s, suffix) {
+        Some(prim_substring(s, 0, prim_length(s) - prim_length(suffix)))
+    } else {
+        None
+    }
+}
+
+fn padding(s, width, pad) {
+    let missing = width - prim_length(s)
+    let plen = prim_length(pad)
+    if missing <= 0 or plen == 0 {
+        ""
+    } else {
+        substring(repeat(pad, missing / plen + 1), 0, missing)
+    }
+}
+
+pub fn pad_left(s, width, pad) {
+    padding(s, width, pad) + s
+}
+
+pub fn pad_right(s, width, pad) {
+    s + padding(s, width, pad)
+}
+
+fn last_index_loop(s, sub, from, found) {
+    let i = prim_index_of(s, sub, from)
+    if i < 0 { found } else { last_index_loop(s, sub, i + 1, Some(i)) }
+}
+
+pub fn last_index_of(s, sub) {
+    if prim_length(sub) == 0 { Some(prim_length(s)) } else { last_index_loop(s, sub, 0, None) }
+}

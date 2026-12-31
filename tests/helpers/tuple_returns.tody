@@ -1,0 +1,16 @@
+import std/io
+
+fn split(n: Int) -> (Int, Int) {
+    if n < 0 { panic("negative") } else { (n, n / 2) }
+}
+
+fn mixed(n: Int, kept: (Int, Int)) -> (Int, Int) {
+    if n > 5 { (n, 0) } else { kept }
+}
+
+pub fn main() {
+    let (a, b) = split(3)
+    let (c, d) = if a > b { (a, b) } else { (b, a) }
+    let (e, f) = mixed(a, (c, d))
+    io.println(a + b + c + d + e + f)
+}

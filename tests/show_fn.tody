@@ -1,0 +1,43 @@
+// OUTPUT: <fn/0>
+// OUTPUT: <fn/1>
+// OUTPUT: <fn/2>
+// OUTPUT: <fn/3>
+// OUTPUT: <fn/1>
+// OUTPUT: [<fn/1>, <fn/1>]
+// OUTPUT: (1, <fn/0>)
+// OUTPUT: Some(<fn/2>)
+// OUTPUT: {run: <fn/1>}
+// OUTPUT: f = <fn/2>
+// OUTPUT: <fn/2>
+
+import std/io
+import std/string
+
+type Box = { run: fn(Int) -> Int }
+
+fn add(a, b) {
+    a + b
+}
+
+fn add3(a, b, c) {
+    a + b + c
+}
+
+fn twice(f) {
+    fn(x) { f(f(x)) }
+}
+
+pub fn main() {
+    io.println(fn() { 1 })
+    io.println(fn(x) { x + 1 })
+    io.println(add)
+    io.println(add3)
+    io.println(fn(x) { add(1, x) })
+    io.println([twice(fn(x) { x }), fn(x) { add(2, x) }])
+    io.println((1, fn() { 2 }))
+    io.println(Some(add))
+    io.println({ run: fn(x) { x * 2 } })
+    let f = add
+    io.println("f = #{f}")
+    io.println(string.show(f))
+}

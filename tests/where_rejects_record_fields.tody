@@ -1,0 +1,4 @@
+// ERROR: a record field is not a `where` constraint
+fn get_v(p: a) -> b where a.v: b { p.v }
+
+pub fn main() { () }

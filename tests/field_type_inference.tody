@@ -1,0 +1,20 @@
+// OUTPUT: 30
+// OUTPUT: 10
+// OUTPUT: 20
+// OUTPUT: 42
+
+import std/io
+
+type Point = { x: Int, y: Int }
+
+type Person = { name: String, age: Int }
+
+pub fn main() {
+    let p = { x: 10, y: 20 }
+    io.println(p.x + p.y)
+    io.println(p.x)
+    io.println(p.y)
+
+    let person = { name: "Alice", age: 42 }
+    io.println(person.age)
+}

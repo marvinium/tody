@@ -1,0 +1,20 @@
+import std/io
+import std/list
+
+fn make_multiplier(k: Int) -> fn(Int) -> Int {
+    fn(x) { x * k }
+}
+
+fn compose(f: fn(Int) -> Int, g: fn(Int) -> Int) -> fn(Int) -> Int {
+    fn(x) { g(f(x)) }
+}
+
+pub fn main() {
+    let triple = make_multiplier(3)
+    let inc = fn(x) { x + 1 }
+    let a = compose(triple, inc)
+    let b = compose(inc, triple)
+    io.println(a(5))
+    io.println(b(5))
+    io.println([1, 2, 3].map(compose(triple, triple)))
+}

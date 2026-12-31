@@ -1,0 +1,6 @@
+// ERROR: comparison operands must be Int, Float or String
+fn f(a: [Int], b: [Int]) -> Bool {
+    a < b
+}
+
+pub fn main() { }

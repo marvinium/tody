@@ -1,0 +1,16 @@
+// OUTPUT: 1
+// OUTPUT: 3
+// OUTPUT: 5
+
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    let arr = [1, 2, 3, 4, 5]
+    io.println(arr.get(0).unwrap_or(0))
+    io.println(arr.get(2).unwrap_or(0))
+    io.println(arr.get(4).unwrap_or(0))
+
+    let empty = []
+}

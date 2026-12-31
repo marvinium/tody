@@ -1,0 +1,9 @@
+// ERROR: expected ')', got '('
+
+fn f(a) { a }
+
+pub fn main() {
+    let t = [f, f]
+    let _ = (t
+        (1, 2))
+}

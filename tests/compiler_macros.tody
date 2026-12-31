@@ -1,0 +1,149 @@
+import std/list
+import std/string
+import std/assert
+import ast
+import lexer
+import unparse
+import driver
+
+fn parse(src) {
+    driver.parse_text(src)
+}
+
+fn expand(body) {
+    let m = parse("fn f() { #{body} }")
+    case m.decls {
+        [ast.Fn(_, _, _, _, _, [e], _)] -> unparse.expr(e, 0).replace("\n", " ")
+        _ -> "<no single expression>"
+    }
+}
+
+fn macro_names(src: String) -> [String] {
+    parse(src).expansions.map(fn(x: ast.Expansion) -> String { x.macro_name })
+}
+
+test "if with else is a case on Bool" {
+    assert.eq(expand("if a { 1 } else { 2 }"), "case a {     true -> { 1 }     false -> { 2 } }")
+}
+
+test "if without else has a unit false arm" {
+    assert.eq(expand("if a { b() }"), "case a {     true -> { b() }     false -> () }")
+}
+
+test "else if nests" {
+    assert.eq(
+        expand("if a { 1 } else if b { 2 } else { 3 }"),
+        "case a {     true -> { 1 }     false -> case b {         true -> { 2 }         false -> { 3 }     } }"
+    )
+}
+
+test "the condition is a whole expression" {
+    assert.eq(
+        expand("if x > 0 and ok(x) { 1 }"),
+        "case case x > 0 {     true -> ok(x)     false -> false } {     true -> { 1 }     false -> () }"
+    )
+}
+
+test "and / or short-circuit as a case on the left operand" {
+    assert.eq(expand("a and b"), "case a {     true -> b     false -> false }")
+    assert.eq(expand("a or b"), "case a {     true -> true     false -> b }")
+}
+
+test "and binds tighter than or, comparisons tighter than both" {
+    assert.eq(
+        expand("a or b and x > 1"),
+        "case a {     true -> true     false -> case b {         true -> x > 1         false -> false     } }"
+    )
+}
+
+test "case with several subjects matches a tuple of them" {
+    assert.eq(
+        expand("case a, b {\n    0, _ -> 1\n    _, 0 | 1, 1 -> 2\n    _, _ -> 3\n}"),
+        "case (a, b) {     (0, _) -> 1     (_, 0) | (1, 1) -> 2     (_, _) -> 3 }"
+    )
+}
+
+test "the rows of a multi-value case keep their guard" {
+    assert.eq(
+        expand("case a, b {\n    x, y if x > y -> x\n    _, _ -> 0\n}"),
+        "case (a, b) {     (x, y) if x > y -> x     (_, _) -> 0 }"
+    )
+}
+
+test "case with one subject is the core case" {
+    assert.eq(macro_names("fn f() { case a { _ -> 1 } }"), [])
+}
+
+test "a row with the wrong number of patterns is a fix-it error" {
+    let src = "fn f() { case a, b {\n    0 | 1, _ -> 1\n} }"
+    let (_, errs) = driver.parse_text_count_errors(src)
+    assert.eq(errs, 1)
+}
+
+test "let with a tuple of names takes the rest of the block" {
+    let m = parse("fn f() {\n    let (a, b) = t\n    g(a)\n    b\n}")
+    case m.decls {
+        [ast.Fn(_, _, _, _, _, [e], _)] -> assert.eq(
+            unparse.expr(e, 0).replace("\n", " "),
+            "case t {     (a, b) -> {         g(a)         b     } }"
+        )
+        _ -> assert.fail("one statement")
+    }
+    assert.eq(macro_names("fn f() { let x = 1 }"), [])
+}
+
+test "let with something other than names is an error" {
+    let src = "fn f() {\n    let (a, 1) = t\n}"
+    let (_, errs) = driver.parse_text_count_errors(src)
+    assert.eq(errs, 1)
+}
+
+test "an interpolated string concatenates its pieces, holes shown by the prelude" {
+    assert.eq(expand("\"a\#{x}b\""), "%prelude:concat_all([\"a\", %prelude:show(x), \"b\"])")
+    assert.eq(expand("\"\#{x}\""), "%prelude:show(x)")
+}
+
+test "a user binding named like a prelude binding is not what the macro means" {
+    let m = parse("fn g(show: Int) -> String { \"\#{show}\" }")
+    case m.decls {
+        [ast.Fn(_, _, _, _, _, [e], _)] -> assert.eq(unparse.expr(e, 0), "%prelude:show(show)")
+        _ -> assert.fail("one expression")
+    }
+}
+
+test "test is a constant holding the name and the body" {
+    let m = parse("test \"adds\" {\n    check(1)\n}")
+    assert.eq(
+        string.join(m.decls.map(unparse.decl), "\n"),
+        "const __test_1: (String, fn() -> Unit) = (\"adds\", fn() -> Unit {\n    check(1)\n    ()\n})"
+    )
+}
+
+test "expansions record the macro and where it was called" {
+    assert.eq(macro_names("fn f() { if a { x and g } }"), ["if", "and"])
+    let m = parse("fn f() {\n    if a { 1 }\n}")
+    case m.expansions {
+        [x] -> {
+            assert.eq(x.call_site.start, 13)
+            assert.eq(x.parent, 0)
+        }
+        _ -> assert.fail("one expansion")
+    }
+}
+
+test "nodes a macro builds carry its expansion; passed-through ones do not" {
+    case parse("fn f() { if a { 1 } }").decls {
+        [ast.Fn(_, _, _, _, _, [ast.Case(ast.Var(_, csp), _, _, _, sp)], _)] -> {
+            assert.eq(sp.expn, 1)
+            assert.eq(csp.expn, 0)
+        }
+        _ -> assert.fail("a case")
+    }
+}
+
+test "a malformed call is a parse error at the offending token" {
+    let (_, errs) = driver.parse_text_count_errors("fn f() { if a 1 }")
+    assert.eq(errs, 1)
+    let (_, errs2) = driver.parse_text_count_errors("test x { }")
+    assert.eq(errs2, 1)
+}

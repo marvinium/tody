@@ -1,0 +1,10 @@
+// OUTPUT: 10
+import std/io
+
+pub fn double(x) {
+    x + x
+}
+
+pub fn main() {
+    io.println(double(5))
+}

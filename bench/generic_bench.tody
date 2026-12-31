@@ -1,0 +1,72 @@
+import std/dict
+import std/io
+import std/list
+import std/option
+import std/time
+
+fn best_of(n: Int, f: fn() -> Int, best: Int, sum: Int) -> (Int, Int) {
+    if n == 0 {
+        (best, sum)
+    } else {
+        let t0 = time.monotonic_ms()
+        let v = f()
+        let dt = time.monotonic_ms() - t0
+        best_of(n - 1, f, if dt < best { dt } else { best }, sum + v)
+    }
+}
+
+fn report(label: String, f: fn() -> Int) -> Unit {
+    let (ms, sum) = best_of(5, f, 1000000, 0)
+    io.println("#{label}: #{ms}ms (check #{sum})")
+}
+
+fn count_equal(xs, x, acc) {
+    case xs {
+        [] -> acc
+        [y, ..rest] -> count_equal(rest, x, if y == x { acc + 1 } else { acc })
+    }
+}
+
+fn largest(xs, best) {
+    case xs {
+        [] -> best
+        [y, ..rest] -> largest(rest, if y > best { y } else { best })
+    }
+}
+
+fn step(st) {
+    { ..st, count: st.count + 1, total: st.total + st.count }
+}
+
+fn run_steps(st, n) {
+    if n == 0 { st.total } else { run_steps(step(st), n - 1) }
+}
+
+fn sum_x(ps, acc) {
+    case ps {
+        [] -> acc
+        [p, ..rest] -> sum_x(rest, acc + p.x)
+    }
+}
+
+pub fn main() {
+    let ints = list.range(0, 3000000)
+    let strs = list.range(0, 1000000).map(fn(i) { "s#{i % 1000}" })
+    let ps = list.range(0, 3000000).map(fn(i) { { x: i, y: i, name: "p" } })
+    let keys = list.range(0, 200000)
+    report("generic == on Int 3M", fn() { count_equal(ints, 500, 0) })
+    report("generic == on String 1M", fn() { count_equal(strs, "s7", 0) })
+    report("generic > on Int 3M", fn() { largest(ints, 0) })
+    report("open record update 3M", fn() {
+        run_steps({ count: 0, total: 0, label: "s", extra: 1 }, 3000000)
+    })
+    report("open record field 3M", fn() { sum_x(ps, 0) })
+    report("dict Int keys insert+get 200k", fn() {
+        let d = keys.fold(dict.new(), fn(acc, k) { acc.insert(k, k) })
+        keys.fold(0, fn(n, k) { n + d.get(k).unwrap_or(0) })
+    })
+    report("list.contains on String 2k x 5k", fn() {
+        let few = strs.take(2000)
+        list.range(0, 5000).fold(0, fn(n, i) { if few.contains("s#{i}") { n + 1 } else { n } })
+    })
+}

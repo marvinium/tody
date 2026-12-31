@@ -1,0 +1,404 @@
+import std/list
+import std/math
+import std/option
+import std/result
+import std/string
+
+pub extern fn now_ms() -> Int = "tody_time:now_ms"
+
+pub extern fn now_s() -> Int = "tody_time:now_s"
+
+pub extern fn monotonic_ms() -> Int = "tody_time:monotonic_ms"
+
+pub extern fn monotonic_us() -> Int = "tody_time:monotonic_us"
+
+pub extern fn sleep_ms(ms: Int) -> Unit = "tody_time:sleep_ms"
+
+pub type Date = {
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int,
+    weekday: Int,
+    yearday: Int
+}
+
+extern fn prim_to_date(
+    unix_s: Int,
+    offset_s: Int
+) -> (Int, Int, Int, Int, Int, Int, Int, Int) = "tody_time:to_date"
+
+extern fn prim_from_date(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int,
+    offset_s: Int
+) -> Int = "tody_time:from_date"
+
+pub extern fn cpu_ms() -> Int = "tody_time:cpu_ms"
+
+pub fn to_date(unix_s, offset_s) {
+    let (year, month, day, hour, minute, second, weekday, yearday) = prim_to_date(unix_s, offset_s)
+    { year, month, day, hour, minute, second, weekday, yearday }
+}
+
+pub fn from_date(d: Date, offset_s) {
+    prim_from_date(d.year, d.month, d.day, d.hour, d.minute, d.second, offset_s)
+}
+
+pub extern fn local_offset() -> Int = "tody_time:local_offset"
+
+const MONTHS: [String] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December"
+]
+
+const WEEKDAYS: [String] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday"
+]
+
+fn nth_name(names: [String], i: Int) -> String {
+    names.drop(i).first().unwrap_or("")
+}
+
+fn pad(n: Int, width: Int) -> String {
+    string.show(n).pad_left(width, "0")
+}
+
+fn zone(offset_s: Int, colon: Bool) -> String {
+    let sign = if offset_s < 0 { "-" } else { "+" }
+    let a = math.abs(offset_s)
+    sign + pad(a / 3600, 2) + (if colon { ":" } else { "" }) + pad(a % 3600 / 60, 2)
+}
+
+fn directive(d: Date, unix_s: Int, offset_s: Int, c: String) -> String {
+    case c {
+        "Y" -> pad(d.year, 4)
+        "y" -> pad(d.year % 100, 2)
+        "m" -> pad(d.month, 2)
+        "d" -> pad(d.day, 2)
+        "e" -> string.show(d.day).pad_left(2, " ")
+        "H" -> pad(d.hour, 2)
+        "I" -> pad(if d.hour % 12 == 0 { 12 } else { d.hour % 12 }, 2)
+        "p" -> if d.hour < 12 { "AM" } else { "PM" }
+        "M" -> pad(d.minute, 2)
+        "S" -> pad(d.second, 2)
+        "j" -> pad(d.yearday + 1, 3)
+        "a" -> nth_name(WEEKDAYS, d.weekday).substring(0, 3)
+        "A" -> nth_name(WEEKDAYS, d.weekday)
+        "b" -> nth_name(MONTHS, d.month - 1).substring(0, 3)
+        "B" -> nth_name(MONTHS, d.month - 1)
+        "z" -> zone(offset_s, false)
+        "s" -> string.show(unix_s)
+        "%" -> "%"
+        _ -> "%" + c
+    }
+}
+
+fn format_loop(d, unix_s, offset_s, cs, acc) {
+    case cs {
+        [] -> acc.reverse().join("")
+        ["%", ":", "z", ..rest] -> format_loop(
+            d,
+            unix_s,
+            offset_s,
+            rest,
+            [zone(offset_s, true), ..acc]
+        )
+        ["%", c, ..rest] -> format_loop(
+            d,
+            unix_s,
+            offset_s,
+            rest,
+            [directive(d, unix_s, offset_s, c), ..acc]
+        )
+        [c, ..rest] -> format_loop(d, unix_s, offset_s, rest, [c, ..acc])
+    }
+}
+
+pub fn format(unix_s: Int, offset_s: Int, pattern: String) -> String {
+    format_loop(to_date(unix_s, offset_s), unix_s, offset_s, pattern.chars(), [])
+}
+
+pub fn rfc3339(unix_s: Int, offset_s: Int) -> String {
+    let base = format(unix_s, offset_s, "%Y-%m-%dT%H:%M:%S")
+    if offset_s == 0 { base + "Z" } else { base + zone(offset_s, true) }
+}
+
+type Fields = {
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int,
+    offset: Int,
+    pm: Option(Bool)
+}
+
+fn take_digits(cs: [String], max: Int, acc: Int, n: Int) -> (Int, Int, [String]) {
+    case cs {
+        [c, ..rest] -> if n < max and c.is_digit() and c.to_codepoint() < 128 {
+            take_digits(rest, max, acc * 10 + c.to_codepoint() - 48, n + 1)
+        } else {
+            (acc, n, cs)
+        }
+        [] -> (acc, n, cs)
+    }
+}
+
+fn number(cs: [String], min_width: Int, max_width: Int) -> Result((Int, [String]), String) {
+    let (v, n, rest) = take_digits(cs, max_width, 0, 0)
+    if n < min_width { Err("expected a number") } else { Ok((v, rest)) }
+}
+
+fn name_index(cs: [String], names: [String], short: Bool) -> Result((Int, [String]), String) {
+    let text = cs.take(9).join("").to_lower()
+    let found = names.enumerate()
+        .find(fn(p) {
+            text.starts_with((if short { p.1.substring(0, 3) } else { p.1 }).to_lower())
+        })
+    case found {
+        Some((i, name)) -> Ok((i, cs.drop(if short { 3 } else { name.length() })))
+        None -> Err("expected a month or weekday name")
+    }
+}
+
+fn parse_zone(cs: [String]) -> Result((Int, [String]), String) {
+    case cs {
+        ["Z", ..rest] -> Ok((0, rest))
+        [sign, ..rest] -> if sign == "+" or sign == "-" {
+            let (hh, n1, r1) = take_digits(rest, 2, 0, 0)
+            let r2 = case r1 {
+                [":", ..r] -> r
+                _ -> r1
+            }
+            let (mm, n2, r3) = take_digits(r2, 2, 0, 0)
+            if n1 != 2 or n2 != 2 {
+                Err("expected a zone offset")
+            } else {
+                let s = hh * 3600 + mm * 60
+                Ok((if sign == "-" { 0 - s } else { s }, r3))
+            }
+        } else {
+            Err("expected a zone offset")
+        }
+        [] -> Err("expected a zone offset")
+    }
+}
+
+fn set_field(f: Fields, c: String, v: Int) -> Fields {
+    case c {
+        "Y" -> { ..f, year: v }
+        "y" -> { ..f, year: if v < 69 { 2000 + v } else { 1900 + v } }
+        "m" | "b" | "B" -> { ..f, month: v }
+        "d" | "e" -> { ..f, day: v }
+        "H" | "I" -> { ..f, hour: v }
+        "M" -> { ..f, minute: v }
+        "S" -> { ..f, second: v }
+        "z" | "Z" -> { ..f, offset: v }
+        _ -> f
+    }
+}
+
+fn parse_directive(c: String, cs: [String]) -> Result((Int, [String]), String) {
+    case c {
+        "Y" -> number(cs, 4, 4)
+        "y" | "m" | "d" | "H" | "I" | "M" | "S" -> number(cs, 1, 2)
+        "e" -> number(cs.drop_while(fn(x) { x == " " }), 1, 2)
+        "b" -> name_index(cs, MONTHS, true).map(fn(r) { (r.0 + 1, r.1) })
+        "B" -> name_index(cs, MONTHS, false).map(fn(r) { (r.0 + 1, r.1) })
+        "a" -> name_index(cs, WEEKDAYS, true)
+        "A" -> name_index(cs, WEEKDAYS, false)
+        "z" -> parse_zone(cs)
+        _ -> Err("unsupported directive %#{c}")
+    }
+}
+
+fn parse_loop(ps: [String], cs: [String], f: Fields) -> Result(Fields, String) {
+    case ps {
+        [] -> if cs.is_empty() { Ok(f) } else { Err("unexpected text \"#{cs.join("")}\"") }
+        ["%", ":", "z", ..rest] -> parse_directive("z", cs)
+            .flat_map(fn(r) { parse_loop(rest, r.1, set_field(f, "z", r.0)) })
+        ["%", "%", ..rest] -> literal(rest, cs, "%", f)
+        ["%", "p", ..rest] -> case cs {
+            [a, m, ..more] -> {
+                let ap = (a + m).to_upper()
+                if ap == "AM" or ap == "PM" {
+                    parse_loop(rest, more, { ..f, pm: Some(ap == "PM") })
+                } else {
+                    Err("expected AM or PM")
+                }
+            }
+            _ -> Err("expected AM or PM")
+        }
+        ["%", c, ..rest] -> parse_directive(c, cs)
+            .flat_map(fn(r) { parse_loop(rest, r.1, set_field(f, c, r.0)) })
+        [p, ..rest] -> literal(rest, cs, p, f)
+    }
+}
+
+fn literal(ps, cs, p, f) {
+    case cs {
+        [c, ..more] -> if c == p { parse_loop(ps, more, f) } else { Err("expected \"#{p}\"") }
+        [] -> Err("expected \"#{p}\"")
+    }
+}
+
+fn is_leap(y: Int) -> Bool {
+    y % 4 == 0 and y % 100 != 0 or y % 400 == 0
+}
+
+fn days_in_month(y: Int, m: Int) -> Int {
+    if m == 2 {
+        if is_leap(y) { 29 } else { 28 }
+    } else if m == 4 or m == 6 or m == 9 or m == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+fn to_unix(f: Fields) -> Result(Int, String) {
+    let hour = case f.pm {
+        Some(pm) -> f.hour % 12 + (if pm { 12 } else { 0 })
+        None -> f.hour
+    }
+    if f.month < 1 or f.month > 12 {
+        Err("month out of range")
+    } else if f.day < 1 or f.day > days_in_month(f.year, f.month) {
+        Err("day out of range")
+    } else if hour > 23 or f.minute > 59 or f.second > 59 {
+        Err("time of day out of range")
+    } else {
+        let d = {
+            year: f.year,
+            month: f.month,
+            day: f.day,
+            hour: hour,
+            minute: f.minute,
+            second: f.second,
+            weekday: 0,
+            yearday: 0
+        }
+        Ok(from_date(d, f.offset))
+    }
+}
+
+pub fn parse(s: String, pattern: String, offset_s: Int) -> Result(Int, String) {
+    let init = {
+        year: 1970,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        offset: offset_s,
+        pm: None
+    }
+    parse_loop(pattern.chars(), s.chars(), init).flat_map(to_unix)
+}
+
+fn drop_fraction(s: String) -> String {
+    case s.index_of(".") {
+        None -> s
+        Some(i) -> {
+            let rest = s.substring(i + 1, s.length()).chars().drop_while(fn(c) { c.is_digit() })
+            s.substring(0, i) + rest.join("")
+        }
+    }
+}
+
+pub fn parse_rfc3339(s: String) -> Result(Int, String) {
+    let normal = drop_fraction(s.replace("t", "T").replace(" ", "T").replace("z", "Z"))
+    parse(normal, "%Y-%m-%dT%H:%M:%S%:z", 0)
+}
+
+fn trim_zeros(s: String) -> String {
+    s.strip_suffix("0").map(trim_zeros).unwrap_or(s)
+}
+
+pub fn format_duration(ms: Int) -> String {
+    if ms < 0 {
+        "-" + format_duration(0 - ms)
+    } else if ms == 0 {
+        "0s"
+    } else if ms < 1000 {
+        "#{ms}ms"
+    } else {
+        let frac = if ms % 1000 == 0 { "" } else { "." + trim_zeros(pad(ms % 1000, 3)) }
+        let secs = "#{ms / 1000 % 60}#{frac}s"
+        let h = ms / 3600000
+        let m = ms / 60000 % 60
+        if h > 0 { "#{h}h#{m}m#{secs}" } else if m > 0 { "#{m}m#{secs}" } else { secs }
+    }
+}
+
+fn unit_ms(u: String) -> Int {
+    case u {
+        "ms" -> 1
+        "s" -> 1000
+        "m" -> 60000
+        "h" -> 3600000
+        _ -> 0
+    }
+}
+
+fn duration_parts(cs: [String], acc: Int) -> Result(Int, String) {
+    case cs {
+        [] -> Ok(acc)
+        _ -> {
+            let (whole, n1, r1) = take_digits(cs, 30, 0, 0)
+            let (frac, n2, r2) = case r1 {
+                [".", ..r] -> take_digits(r, 30, 0, 0)
+                _ -> (0, 0, r1)
+            }
+            let unit = r2.take_while(fn(c) { !c.is_digit() and c != "." }).join("")
+            let factor = unit_ms(unit)
+            if n1 + n2 == 0 {
+                Err("expected a number")
+            } else if factor == 0 {
+                Err("unknown unit \"#{unit}\"")
+            } else {
+                let part = whole * factor + frac * factor / math.pow_int(10, n2)
+                duration_parts(r2.drop(unit.length()), acc + part)
+            }
+        }
+    }
+}
+
+pub fn parse_duration(s: String) -> Result(Int, String) {
+    let (sign, body) = case s.chars() {
+        ["-", ..rest] -> (-1, rest)
+        ["+", ..rest] -> (1, rest)
+        cs -> (1, cs)
+    }
+    if body == ["0"] {
+        Ok(0)
+    } else if body.is_empty() {
+        Err("empty duration")
+    } else {
+        duration_parts(body, 0).map(fn(ms) { sign * ms })
+    }
+}

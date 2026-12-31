@@ -1,0 +1,11 @@
+// OUTPUT: 42
+import std/io
+import std/list
+
+fn map(x) {
+    x + 1
+}
+
+pub fn main() {
+    io.println(map([1].length() + 40))
+}

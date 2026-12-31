@@ -1,0 +1,7 @@
+// ERROR: this alternative has 1 pattern(s) but the case matches 2 values. In a multi-value case `|` separates whole rows: write `A, B | C, D`.
+pub fn f(a: Int, b: Int) -> Int {
+    case a, b {
+        0 | 1, _ -> 0
+        _, _ -> 1
+    }
+}

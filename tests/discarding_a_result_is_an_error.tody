@@ -1,0 +1,12 @@
+// ERROR: unused value of type `Result(Int, String)`: an error in it would go unseen; handle it with `case` or `?`, or discard it with `let _ = ...`
+
+import std/io
+
+fn make() -> Result(Int, String) {
+    Ok(1)
+}
+
+pub fn main() {
+    make()
+    io.println("ok")
+}

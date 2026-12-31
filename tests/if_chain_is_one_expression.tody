@@ -1,0 +1,19 @@
+// OUTPUT: 12
+// OUTPUT: [2, 9]
+// OUTPUT: true
+
+import std/io
+
+fn pick(n) {
+    if n > 5 { 1 } else if n > 2 { 2 } else { 3 }
+}
+
+fn add(a, b) {
+    a + b
+}
+
+pub fn main() {
+    io.println(add(if pick(4) == 2 { 2 } else if true { 0 } else { 1 }, 10))
+    io.println([if false { 1 } else if true { 2 } else { 3 }, 9])
+    io.println(if false { 1 } else if false { 2 } else { 3 } == 3)
+}

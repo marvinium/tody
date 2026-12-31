@@ -1,0 +1,12 @@
+// OUTPUT: panic: array.set: index 5 out of range for an array of length 5
+// EXIT: 1
+import std/array
+import std/io
+
+fn fill(a: array.Array(Int), i: Int) -> array.Array(Int) {
+    if i > 5 { a } else { fill(a.set(i, i), i + 1) }
+}
+
+pub fn main() {
+    io.println(fill(array.generate(5, fn(_) { 0 }), 0).length())
+}

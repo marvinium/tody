@@ -1,0 +1,35 @@
+// OUTPUT: 1000000
+// OUTPUT: 12345
+// OUTPUT: 999999999
+// OUTPUT: 12345
+// OUTPUT: 3141592
+// OUTPUT: 61605
+// OUTPUT: 16711851
+// OUTPUT: 261632
+import std/io
+
+pub fn main() {
+    let million = 1_000_000
+    io.println(million)  // OUTPUT: 1000000
+
+    let price = 12_345
+    io.println(price)  // OUTPUT: 12345
+
+    let big_num = 999_999_999
+    io.println(big_num)  // OUTPUT: 999999999
+
+    let grouped = 1_2_3_4_5
+    io.println(grouped)  // OUTPUT: 12345
+
+    let pi = 3_141_592
+    io.println(pi)  // OUTPUT: 3141592
+
+    let binary = 0b1111_0000_1010_0101
+    io.println(binary)  // OUTPUT: 61605
+
+    let hex = 0xFF_00_AB
+    io.println(hex)  // OUTPUT: 16711851
+
+    let octal = 0o777_000
+    io.println(octal)  // OUTPUT: 261632
+}

@@ -1,0 +1,378 @@
+import std/array
+import std/list
+import std/math
+import std/option
+
+const IDLER = 0
+
+const WORKER = 1
+
+const HANDLER_A = 2
+
+const HANDLER_B = 3
+
+const DEVICE_A = 4
+
+const DEVICE_B = 5
+
+const NUM_TYPES = 6
+
+const DEVICE_PACKET_KIND = 0
+
+const WORK_PACKET_KIND = 1
+
+const DATA_SIZE = 4
+
+type Packet = { identity: Int, kind: Int, datum: Int, data: array.Array(Int) }
+
+type TaskData {
+    IdleTaskData(control: Int, count: Int)
+    WorkerTaskData(destination: Int, count: Int)
+    HandlerTaskData(work_in: [Packet], device_in: [Packet])
+    DeviceTaskData(pending: Option(Packet))
+}
+
+type TaskState = { packet_pending: Bool, task_waiting: Bool, task_holding: Bool }
+
+type TaskControlBlock = {
+    link: Option(Int),
+    identity: Int,
+    priority: Int,
+    input: [Packet],
+    state: TaskState,
+    data: TaskData
+}
+
+type Scheduler = {
+    task_list: Option(Int),
+    current_task: Option(Int),
+    current_task_identity: Int,
+    task_table: array.Array(Option(TaskControlBlock)),
+    queue_packet_count: Int,
+    hold_count: Int
+}
+
+type Step = (Option(Int), Scheduler)
+
+fn create_running() -> TaskState {
+    { packet_pending: false, task_waiting: false, task_holding: false }
+}
+
+fn create_waiting() -> TaskState {
+    { packet_pending: false, task_waiting: true, task_holding: false }
+}
+
+fn create_waiting_with_packet() -> TaskState {
+    { packet_pending: true, task_waiting: true, task_holding: false }
+}
+
+fn packet_pending() -> TaskState {
+    { packet_pending: true, task_waiting: false, task_holding: false }
+}
+
+fn is_task_holding_or_waiting(s: TaskState) -> Bool {
+    s.task_holding or (!s.packet_pending and s.task_waiting)
+}
+
+fn is_waiting_with_packet(s: TaskState) -> Bool {
+    s.packet_pending and s.task_waiting and !s.task_holding
+}
+
+fn append(packet: Packet, queue: [Packet]) -> [Packet] {
+    queue.append([packet])
+}
+
+fn create_packet(link: [Packet], identity: Int, kind: Int) -> [Packet] {
+    [
+        { identity: identity, kind: kind, datum: 0, data: array.generate(DATA_SIZE, fn(_) { 0 }) },
+        ..link
+    ]
+}
+
+fn new_scheduler() -> Scheduler {
+    {
+        task_list: None,
+        current_task: None,
+        current_task_identity: 0,
+        task_table: array.generate(NUM_TYPES, fn(_) { None }),
+        queue_packet_count: 0,
+        hold_count: 0
+    }
+}
+
+fn create_task(
+    s: Scheduler,
+    identity: Int,
+    priority: Int,
+    work: [Packet],
+    state: TaskState,
+    data: TaskData
+) -> Scheduler {
+    let t = {
+        link: s.task_list,
+        identity: identity,
+        priority: priority,
+        input: work,
+        state: state,
+        data: data
+    }
+    { ..s, task_list: Some(identity), task_table: s.task_table.set(identity, Some(t)) }
+}
+
+fn find_task(s: Scheduler, identity: Int) -> TaskControlBlock {
+    case s.task_table.get(identity) {
+        Some(Some(t)) -> t
+        _ -> panic("findTask failed")
+    }
+}
+
+fn store_task(s: Scheduler, t: TaskControlBlock) -> Scheduler {
+    { ..s, task_table: s.task_table.set(t.identity, Some(t)) }
+}
+
+fn current(s: Scheduler) -> TaskControlBlock {
+    case s.current_task {
+        Some(identity) -> find_task(s, identity)
+        None -> panic("no current task")
+    }
+}
+
+fn hold_self(s: Scheduler) -> Step {
+    let t = current(s)
+    let s = store_task(
+        { ..s, hold_count: s.hold_count + 1 },
+        { ..t, state: { ..t.state, task_holding: true } }
+    )
+    (t.link, s)
+}
+
+fn mark_waiting(s: Scheduler) -> Step {
+    let t = current(s)
+    (s.current_task, store_task(s, { ..t, state: { ..t.state, task_waiting: true } }))
+}
+
+fn release(s: Scheduler, identity: Int) -> Step {
+    let t = find_task(s, identity)
+    let s = store_task(s, { ..t, state: { ..t.state, task_holding: false } })
+    if t.priority > current(s).priority { (Some(identity), s) } else { (s.current_task, s) }
+}
+
+fn queue_packet(s: Scheduler, packet: Packet) -> Step {
+    let t = find_task(s, packet.identity)
+    let s = { ..s, queue_packet_count: s.queue_packet_count + 1 }
+    add_input_and_check_priority(s, t, { ..packet, identity: s.current_task_identity }, current(s))
+}
+
+fn add_input_and_check_priority(
+    s: Scheduler,
+    t: TaskControlBlock,
+    packet: Packet,
+    old_task: TaskControlBlock
+) -> Step {
+    case t.input {
+        [] -> {
+            let s = store_task(
+                s,
+                { ..t, input: [packet], state: { ..t.state, packet_pending: true } }
+            )
+            if t.priority > old_task.priority {
+                (Some(t.identity), s)
+            } else {
+                (Some(old_task.identity), s)
+            }
+        }
+        input -> (Some(old_task.identity), store_task(s, { ..t, input: append(packet, input) }))
+    }
+}
+
+fn set_data(s: Scheduler, data: TaskData) -> Scheduler {
+    store_task(s, { ..current(s), data: data })
+}
+
+fn run_task(s: Scheduler, t: TaskControlBlock) -> Step {
+    if is_waiting_with_packet(t.state) {
+        case t.input {
+            [message, ..input] -> {
+                let state = case input {
+                    [] -> create_running()
+                    _ -> packet_pending()
+                }
+                apply(store_task(s, { ..t, input: input, state: state }), Some(message), t.data)
+            }
+            [] -> panic("waiting with packet but no input")
+        }
+    } else {
+        apply(s, None, t.data)
+    }
+}
+
+fn apply(s: Scheduler, work: Option(Packet), data: TaskData) -> Step {
+    case data {
+        IdleTaskData(control, count) -> idle_function(s, control, count)
+        WorkerTaskData(destination, count) -> worker_function(s, work, destination, count)
+        HandlerTaskData(work_in, device_in) -> handler_function(s, work, work_in, device_in)
+        DeviceTaskData(pending) -> device_function(s, work, pending)
+    }
+}
+
+fn idle_function(s: Scheduler, control: Int, count: Int) -> Step {
+    let count = count - 1
+    if 0 == count {
+        hold_self(set_data(s, IdleTaskData(control, count)))
+    } else if 0 == math.bit_and(control, 1) {
+        release(set_data(s, IdleTaskData(control / 2, count)), DEVICE_A)
+    } else {
+        release(set_data(s, IdleTaskData(math.bit_xor(control / 2, 53256), count)), DEVICE_B)
+    }
+}
+
+fn fill_work_data(data: array.Array(Int), count: Int, i: Int) -> (array.Array(Int), Int) {
+    if i >= DATA_SIZE {
+        (data, count)
+    } else {
+        let count = if count + 1 > 26 { 1 } else { count + 1 }
+        fill_work_data(data.set(i, 65 + count - 1), count, i + 1)
+    }
+}
+
+fn worker_function(s: Scheduler, work: Option(Packet), destination: Int, count: Int) -> Step {
+    case work {
+        None -> mark_waiting(s)
+        Some(work) -> {
+            let destination = if HANDLER_A == destination { HANDLER_B } else { HANDLER_A }
+            let (data, count) = fill_work_data(work.data, count, 0)
+            let s = set_data(s, WorkerTaskData(destination, count))
+            queue_packet(s, { ..work, identity: destination, datum: 0, data: data })
+        }
+    }
+}
+
+fn handler_function(
+    s: Scheduler,
+    work: Option(Packet),
+    work_in: [Packet],
+    device_in: [Packet]
+) -> Step {
+    let (work_in, device_in) = case work {
+        None -> (work_in, device_in)
+        Some(packet) -> if WORK_PACKET_KIND == packet.kind {
+            (append(packet, work_in), device_in)
+        } else {
+            (work_in, append(packet, device_in))
+        }
+    }
+    case work_in {
+        [] -> mark_waiting(set_data(s, HandlerTaskData(work_in, device_in)))
+        [work_packet, ..work_rest] -> {
+            let count = work_packet.datum
+            if count >= DATA_SIZE {
+                queue_packet(set_data(s, HandlerTaskData(work_rest, device_in)), work_packet)
+            } else {
+                case device_in {
+                    [] -> mark_waiting(set_data(s, HandlerTaskData(work_in, device_in)))
+                    [device_packet, ..device_rest] -> {
+                        let datum = work_packet.data.get(count).unwrap_or(0)
+                        let work_in = [{ ..work_packet, datum: count + 1 }, ..work_rest]
+                        let s = set_data(s, HandlerTaskData(work_in, device_rest))
+                        queue_packet(s, { ..device_packet, datum: datum })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn device_function(s: Scheduler, work: Option(Packet), pending: Option(Packet)) -> Step {
+    case work, pending {
+        None, None -> mark_waiting(s)
+        None, Some(packet) -> queue_packet(set_data(s, DeviceTaskData(None)), packet)
+        Some(packet), _ -> hold_self(set_data(s, DeviceTaskData(Some(packet))))
+    }
+}
+
+fn schedule(s: Scheduler) -> Scheduler {
+    case s.current_task {
+        None -> s
+        Some(identity) -> {
+            let t = find_task(s, identity)
+            if is_task_holding_or_waiting(t.state) {
+                schedule({ ..s, current_task: t.link })
+            } else {
+                let s = { ..s, current_task_identity: identity }
+                let (next, s) = run_task(s, t)
+                schedule({ ..s, current_task: next })
+            }
+        }
+    }
+}
+
+fn create_device(
+    s: Scheduler,
+    identity: Int,
+    priority: Int,
+    work: [Packet],
+    state: TaskState
+) -> Scheduler {
+    create_task(s, identity, priority, work, state, DeviceTaskData(None))
+}
+
+fn create_handler(
+    s: Scheduler,
+    identity: Int,
+    priority: Int,
+    work: [Packet],
+    state: TaskState
+) -> Scheduler {
+    create_task(s, identity, priority, work, state, HandlerTaskData([], []))
+}
+
+fn create_idler(
+    s: Scheduler,
+    identity: Int,
+    priority: Int,
+    work: [Packet],
+    state: TaskState
+) -> Scheduler {
+    create_task(s, identity, priority, work, state, IdleTaskData(1, 10000))
+}
+
+fn create_worker(
+    s: Scheduler,
+    identity: Int,
+    priority: Int,
+    work: [Packet],
+    state: TaskState
+) -> Scheduler {
+    create_task(s, identity, priority, work, state, WorkerTaskData(HANDLER_A, 0))
+}
+
+fn start(s: Scheduler) -> Bool {
+    let s = create_idler(s, IDLER, 0, [], create_running())
+    let work_q = create_packet([], WORKER, WORK_PACKET_KIND)
+    let work_q = create_packet(work_q, WORKER, WORK_PACKET_KIND)
+    let s = create_worker(s, WORKER, 1000, work_q, create_waiting_with_packet())
+    let work_q = create_packet([], DEVICE_A, DEVICE_PACKET_KIND)
+    let work_q = create_packet(work_q, DEVICE_A, DEVICE_PACKET_KIND)
+    let work_q = create_packet(work_q, DEVICE_A, DEVICE_PACKET_KIND)
+    let s = create_handler(s, HANDLER_A, 2000, work_q, create_waiting_with_packet())
+    let work_q = create_packet([], DEVICE_B, DEVICE_PACKET_KIND)
+    let work_q = create_packet(work_q, DEVICE_B, DEVICE_PACKET_KIND)
+    let work_q = create_packet(work_q, DEVICE_B, DEVICE_PACKET_KIND)
+    let s = create_handler(s, HANDLER_B, 3000, work_q, create_waiting_with_packet())
+    let s = create_device(s, DEVICE_A, 4000, [], create_waiting())
+    let s = create_device(s, DEVICE_B, 5000, [], create_waiting())
+    let s = schedule({ ..s, current_task: s.task_list })
+    s.queue_packet_count == 23246 and s.hold_count == 9297
+}
+
+fn benchmark() -> Bool {
+    start(new_scheduler())
+}
+
+fn verify_result(result: Bool) -> Bool {
+    result
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { verify_result(benchmark()) and inner_benchmark_loop(inner - 1) }
+}

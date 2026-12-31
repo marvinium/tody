@@ -1,0 +1,6 @@
+// ERROR: record {x: Int, y: Int} has no field 'z'
+
+pub fn main() {
+    let p = { x: 1, y: 2 }
+    let _ = p.z
+}

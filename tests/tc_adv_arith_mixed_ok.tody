@@ -1,0 +1,17 @@
+// OUTPUT: 7
+// OUTPUT: 1
+import std/io
+
+fn iadd(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn fmul(a: Float, b: Float) -> Float {
+    a * b
+}
+
+pub fn main() {
+    io.println(iadd(3, 4))
+    let f = fmul(2.5, 2.0)
+    io.println(if f > 4.0 { 1 } else { 0 })
+}

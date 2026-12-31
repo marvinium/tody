@@ -1,0 +1,54 @@
+// OUTPUT: a=fn(Option(t),fn(t)->Option(u))->Option(u)
+// OUTPUT: b=fn(Option(t),fn(t)->Option(u))->Option(u)
+// OUTPUT: c=fn(Option(t),fn(t)->Option(u))->Option(u)
+
+import std/dict
+import std/io
+import std/list
+import std/option
+import std/string
+
+type Ty {
+    TGen(name: String)
+    TFn(params: [Ty], ret: Ty)
+    TNamed(name: String, args: [Ty])
+}
+
+fn show(t) {
+    case t {
+        TGen(n) -> n
+        TFn(ps, r) -> string.join(["fn(", show_list(ps, 0, ps.length(), ""), ")->", show(r)], "")
+        TNamed(nm, args) -> if args.length() == 0 {
+            nm
+        } else {
+            string.join([nm, "(", show_list(args, 0, args.length(), ""), ")"], "")
+        }
+    }
+}
+
+fn show_list(ts, i, n, acc) {
+    if i >= n {
+        acc
+    } else {
+        let s = show(ts.get(i).unwrap_or(TGen("?")))
+        let acc2 = if acc == "" { s } else { string.join([acc, ",", s], "") }
+        show_list(ts, i + 1, n, acc2)
+    }
+}
+
+fn read(d, key) {
+    case dict.get(d, key) {
+        Some(t) -> show(t)
+        None -> "miss"
+    }
+}
+
+pub fn main() {
+    let cb = TFn([TGen("t")], TNamed("Option", [TGen("u")]))
+    let opt_t = TNamed("Option", [TGen("t")])
+    let try_ty = TFn([opt_t, cb], TNamed("Option", [TGen("u")]))
+    let d = dict.new().insert("try", try_ty)
+    io.println("a=#{read(d, "try")}")
+    io.println("b=#{read(d, "try")}")
+    io.println("c=#{read(d, "try")}")
+}

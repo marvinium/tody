@@ -1,0 +1,17 @@
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 2
+// OUTPUT: 4
+
+import std/io
+import std/dict
+import std/option
+
+pub fn main() {
+    let d = dict.new().insert("a", 1).insert("b", 2)
+    io.println(if d.get("a").is_some() { "true" } else { "false" })
+    io.println(if d.get("c").is_some() { "true" } else { "false" })
+    let doubled = d.map_values(fn(v) { v * 2 })
+    io.println(doubled.get("a").unwrap_or(0))
+    io.println(doubled.get("b").unwrap_or(0))
+}

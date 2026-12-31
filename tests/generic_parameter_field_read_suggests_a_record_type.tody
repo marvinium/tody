@@ -1,0 +1,7 @@
+// ERROR: type 'a' has no field 'v'; give it a record type such as `{ v: T, .. }`
+
+fn get_v(p: a) -> Int {
+    p.v
+}
+
+pub fn main() { }

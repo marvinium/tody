@@ -1,0 +1,64 @@
+import std/array
+import std/assert
+import std/list
+import std/option
+
+const SIZES: [Int] = [0, 1, 31, 32, 33, 63, 64, 65, 1024, 1056, 1057, 2000, 33000]
+
+fn pushed(n: Int) -> array.Array(Int) {
+    list.range(0, n).fold(array.from_list([]), fn(a, i) { a.push(i) })
+}
+
+fn all_gets(a: array.Array(Int), n: Int) -> Bool {
+    list.range(0, n).all(fn(i) { a.get(i) == Some(i) })
+}
+
+test "from_list, generate and repeated push give the same array and read back every index" {
+    SIZES.each(fn(n) {
+        let xs = list.range(0, n)
+        let a = array.from_list(xs)
+        assert.eq(a.to_list(), xs)
+        assert.eq(a.length(), n)
+        assert.ok(all_gets(a, n), "get at size #{n}")
+        assert.eq(pushed(n), a)
+        assert.eq(array.generate(n, fn(i) { i }), a)
+        assert.eq((a.get(-1), a.get(n)), (None, None))
+    })
+}
+
+test "pushing onto a built array and setting inside it keep every index in place" {
+    SIZES.each(fn(n) {
+        let more = list.range(n, n + 100)
+            .fold(array.generate(n, fn(i) { i }), fn(b, i) { b.push(i) })
+        assert.ok(all_gets(more, n + 100), "push after build at size #{n}")
+        assert.eq(more.set(n / 2, -1).get(n / 2), Some(-1))
+    })
+}
+
+test "set changes one index anywhere in the tree or tail and leaves the original alone" {
+    SIZES.filter(fn(n) { n > 0 })
+        .each(fn(n) {
+            let a = pushed(n)
+            [0, n / 2, n - 1, n - 33].filter(fn(i) { i >= 0 })
+                .each(fn(i) {
+                    let b = a.set(i, -1)
+                    assert.eq(b.get(i), Some(-1))
+                    assert.eq(
+                        b.to_list(),
+                        list.range(0, n).map(fn(j) { if j == i { -1 } else { j } })
+                    )
+                    assert.ok(all_gets(a, n), "original at size #{n}")
+                })
+        })
+}
+
+test "slice, append and map agree with the list versions" {
+    SIZES.each(fn(n) {
+        let xs = list.range(0, n)
+        let a = array.from_list(xs)
+        assert.eq(a.slice(n / 3, n - n / 3).to_list(), xs.drop(n / 3).take(n - n / 3 - n / 3))
+        assert.eq(a.append(pushed(n)).to_list(), xs.append(xs))
+        assert.eq(a.map(fn(x) { x * 2 }).to_list(), xs.map(fn(x) { x * 2 }))
+        assert.eq(a.fold(0, fn(s, x) { s + x }), xs.sum())
+    })
+}

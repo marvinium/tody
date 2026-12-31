@@ -1,0 +1,11 @@
+// OUTPUT: 2
+import std/io
+
+fn f() {
+    99
+}
+
+pub fn main() {
+    let f = 2
+    io.println(f)
+}

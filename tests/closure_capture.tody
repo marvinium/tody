@@ -1,0 +1,24 @@
+// OUTPUT: 15
+// OUTPUT: 42
+// OUTPUT: 50
+// OUTPUT: 35
+// OUTPUT: 30
+
+import std/io
+
+pub fn main() {
+    let n = 10
+    let add_n = fn(x) { x + n }
+    io.println(add_n(5))
+
+    let base = 42
+    let get_base = fn(x) { x + base }
+    io.println(get_base(0))
+    io.println(get_base(8))
+
+    let a = 10
+    let b = 20
+    let add_ab = fn(x) { x + a + b }
+    io.println(add_ab(5))
+    io.println(add_ab(0))
+}

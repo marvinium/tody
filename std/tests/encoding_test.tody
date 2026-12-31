@@ -1,0 +1,62 @@
+import std/assert
+import std/bytes
+import std/encoding/base64
+import std/encoding/hex
+import std/list
+import std/result
+
+fn str(s) {
+    bytes.from_string(s)
+}
+
+test "base64 encode matches the RFC 4648 vectors with padding" {
+    let cases = [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="),
+        ("foobar", "Zm9vYmFy")
+    ]
+    cases.each(fn(c) { assert.eq(base64.encode(str(c.0)), c.1) })
+    cases.each(fn(c) { assert.eq(base64.decode(c.1), Ok(str(c.0))) })
+}
+
+test "base64 url variant uses dash and underscore and omits padding" {
+    let data = bytes.from_list([251, 255, 191])
+    assert.eq(base64.encode(data), "+/+/")
+    assert.eq(base64.encode_url(data), "-_-_")
+    assert.eq(base64.encode_url(str("f")), "Zg")
+    assert.eq(base64.decode_url("Zg"), Ok(str("f")))
+    assert.eq(base64.decode_url("Zg=="), Ok(str("f")))
+    assert.eq(base64.decode("Zg"), Ok(str("f")))
+}
+
+test "base64 round trips every byte value" {
+    let all = bytes.from_list(list.range(0, 256))
+    list.range(0, 5)
+        .each(fn(cut) {
+            let data = all.slice(cut, 256)
+            assert.eq(base64.decode(base64.encode(data)), Ok(data))
+            assert.eq(base64.decode_url(base64.encode_url(data)), Ok(data))
+        })
+}
+
+test "base64 decode rejects bad characters and lengths" {
+    assert.eq(base64.decode("Zm9v!A"), Err("invalid base64 character at position 4"))
+    assert.eq(base64.decode("Z"), Err("invalid base64 length"))
+    assert.eq(base64.decode("Zg="), Err("invalid base64 length"))
+    assert.ok(base64.decode("-_-_").is_err(), "url symbols in standard")
+}
+
+test "hex encodes lowercase and decodes either case" {
+    assert.eq(hex.encode(bytes.from_list([0, 15, 171, 255])), "000fabff")
+    assert.eq(hex.decode("000FabFF"), Ok(bytes.from_list([0, 15, 171, 255])))
+    assert.eq(hex.encode(bytes.new(0)), "")
+}
+
+test "hex decode rejects odd length and non-digits" {
+    assert.eq(hex.decode("abc"), Err("odd length hex string"))
+    assert.eq(hex.decode("0g"), Err("invalid hex digit at position 1"))
+}

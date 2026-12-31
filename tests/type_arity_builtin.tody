@@ -1,0 +1,15 @@
+// ERROR: type 'dict.Dict' expects 2 type arguments, got 1
+// ERROR: type 'Option' expects 1 type argument, got 2
+import std/dict
+
+fn f(d: dict.Dict(Int)) -> Int {
+    0
+}
+
+fn g(o: Option(Int, String)) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

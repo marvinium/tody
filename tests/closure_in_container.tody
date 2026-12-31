@@ -1,0 +1,28 @@
+// OUTPUT: 11
+// OUTPUT: 37
+// OUTPUT: 6
+// OUTPUT: 16
+
+import std/io
+import std/list
+
+pub fn main() {
+    let fns = [fn(x) { x + 1 }, fn(x) { x * 2 }, fn(x) { x - 4 }]
+
+    case (fns).get(0) {
+        Some(f) -> io.println(f(10))
+        None -> io.println(-1)
+    }
+
+    let outputs = (fns).map(fn(f) { f(10) })
+    io.println(outputs.fold(0, fn(a, b) { a + b }))
+
+    let pair = (fn(x) { x + 1 }, "hello")
+    case pair { (f, _name) -> io.println(f(5)) }
+
+    let maybe_f = Some(fn(x) { x * 2 })
+    case maybe_f {
+        Some(f) -> io.println(f(8))
+        None -> io.println(0)
+    }
+}

@@ -1,0 +1,123 @@
+// OUTPUT: 0
+// OUTPUT: 42
+// OUTPUT: -7
+// OUTPUT: 1152921504606846975
+// OUTPUT: -1152921504606846976
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: ()
+// OUTPUT: 3.14
+// OUTPUT: 1.0
+// OUTPUT: -2.5
+// OUTPUT: 1.0e-5
+// OUTPUT: 100000.0
+// OUTPUT: 1000000.0
+// OUTPUT: 1.0e21
+// OUTPUT: 1.0e-5
+// OUTPUT: 0.0
+// OUTPUT: hello
+// OUTPUT:
+// OUTPUT: n=12345 done
+// OUTPUT: neg=-1
+// OUTPUT: [1, 2, 3]
+// OUTPUT: ["a", "b"]
+// OUTPUT: [[1], [2, 3]]
+// OUTPUT: (1, "x", true)
+// OUTPUT: [(1, 2), (3, 4)]
+// OUTPUT: [1152921504606846975, -1152921504606846976]
+// OUTPUT: Some(1152921504606846975)
+// OUTPUT: Some(5)
+// OUTPUT: None
+// OUTPUT: Ok(1)
+// OUTPUT: Err("bad")
+// OUTPUT: Some(Err(2))
+// OUTPUT: [Some(1), None]
+// OUTPUT: Red
+// OUTPUT: Green(9)
+// OUTPUT: Pair(1, "s")
+// OUTPUT: [Red, Green(0)]
+// OUTPUT: Some(Pair(7, "t"))
+// OUTPUT: bytes.from_list([97, 98, 99])
+// OUTPUT: bytes.from_list([])
+// OUTPUT: <fn/1>
+// OUTPUT: 1000000000000000000
+// OUTPUT: 1000000000000000042
+// OUTPUT: -1000000000000000000
+// OUTPUT: 18446744073709551616
+// OUTPUT: -85070591730234615847396907784232501249
+// OUTPUT: [1, 2]
+// OUTPUT: None
+
+import std/bytes
+import std/io
+import std/string
+
+type Color {
+    Red
+    Green(Int)
+    Pair(Int, String)
+}
+
+pub fn main() {
+    io.println(0)
+    io.println(42)
+    io.println(-7)
+    io.println(1152921504606846975)
+    io.println(0 - 1152921504606846975 - 1)
+
+    io.println(true)
+    io.println(false)
+    io.println(())
+
+    io.println(3.14)
+    io.println(1.0)
+    io.println(0.0 - 2.5)
+    io.println(0.00001)
+    io.println(100000.0)
+    io.println(1000000.0)
+    io.println(1000000000000.0 * 1000000000.0)
+    io.println(1.0 / 100000.0)
+    io.println(0.0 - 0.0)
+
+    io.println("hello")
+    io.println("")
+    let n = 12345
+    io.println("n=#{n} done")
+    io.println("neg=#{0 - 1}")
+
+    io.println([1, 2, 3])
+    io.println(["a", "b"])
+    io.println([[1], [2, 3]])
+    io.println((1, "x", true))
+    io.println([(1, 2), (3, 4)])
+    io.println([1152921504606846975, 0 - 1152921504606846975 - 1])
+    io.println(Some(1152921504606846975))
+
+    io.println(Some(5))
+    io.println(None)
+    io.println(Ok(1))
+    io.println(Err("bad"))
+    io.println(Some(Err(2)))
+    io.println([Some(1), None])
+
+    io.println(Red)
+    io.println(Green(9))
+    io.println(Pair(1, "s"))
+    io.println([Red, Green(0)])
+    io.println(Some(Pair(7, "t")))
+
+    io.println(bytes.from_string("abc"))
+    io.println(bytes.from_string(""))
+
+    let f = fn(x) { x }
+    io.println(f)
+
+    io.println(1000000000 * 1000000000)
+    io.println(1000000000 * 1000000000 + 42)
+    io.println(0 - 1000000000 * 1000000000)
+    io.println(4611686018427387904 * 4)
+    io.println(0 - 9223372036854775807 * 9223372036854775807)
+
+    io.println(string.show([1, 2]))
+    io.println(string.show(None))
+}

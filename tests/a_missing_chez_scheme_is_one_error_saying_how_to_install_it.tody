@@ -1,0 +1,33 @@
+// OUTPUT: build: rc 1, leaves nothing behind true
+// OUTPUT: error: Chez Scheme not found (looked for scheme, chez, chezscheme on PATH; or set TODY_CHEZ)
+// OUTPUT: install it with `brew install chezscheme` (macOS) or `apt install chezscheme` (Debian/Ubuntu)
+// OUTPUT: run: rc 1, leaves nothing behind true
+// OUTPUT: error: Chez Scheme not found (looked for scheme, chez, chezscheme on PATH; or set TODY_CHEZ)
+// OUTPUT: install it with `brew install chezscheme` (macOS) or `apt install chezscheme` (Debian/Ubuntu)
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+
+const PROG: String = "import std/io\npub fn main() { io.println(1) }\n"
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    let dir = "/tmp/tody_missing_chez_#{process.pid()}"
+    let src = "#{dir}/prog.tody"
+    let _ = process.run("mkdir -p '#{dir}'")
+    let _ = file.write(src, PROG)
+    process.set_env("XDG_CACHE_HOME", "#{dir}/cache")
+    [("build", [src, "-o", "#{dir}/prog"]), ("run", [src])].each(fn(c) {
+        let (cmd, args) = c
+        let without_chez = ["/usr/bin/env", "-u", "TODY_CHEZ", "PATH=#{dir}", tody, cmd, ..args]
+        let (rc, out, err) = process.exec_capture(without_chez, "").unwrap_or((-1, "", ""))
+        let clean = file.list_dir(dir) == Ok(["prog.tody"])
+        io.println("#{cmd}: rc #{rc}, leaves nothing behind #{clean}")
+        io.print(out + err)
+    })
+    let _ = process.run("rm -rf '#{dir}'")
+}

@@ -1,0 +1,4 @@
+// ERROR: type 'Option(Bool)' cannot cross the C boundary as an extern parameter
+extern "c" fn take_bool(b: Option(Bool)) -> Int
+
+pub fn main() { }

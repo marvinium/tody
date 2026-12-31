@@ -1,0 +1,6 @@
+// OUTPUT: Simple test
+import std/io as console
+
+pub fn main() {
+    console.println("Simple test")
+}

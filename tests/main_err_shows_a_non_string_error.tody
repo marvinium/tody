@@ -1,0 +1,8 @@
+// OUTPUT: error: Missing("HOME_X")
+// EXIT: 1
+
+type Problem { Missing(name: String) }
+
+pub fn main() -> Result(Unit, Problem) {
+    Err(Missing("HOME_X"))
+}

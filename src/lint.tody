@@ -1,0 +1,606 @@
+import std/io
+import std/list
+import std/string
+import std/dict
+import ast
+import diag
+import parser
+
+pub type Diag = {
+    severity: String,
+    code: String,
+    line: Int,
+    col: Int,
+    end_line: Int,
+    end_col: Int,
+    message: String
+}
+
+pub fn collect_warning_diagnostics(m, source) {
+    warning_diags(m, parser.line_index(source), [])
+}
+
+pub fn print_warnings_src(m, source) {
+    print_warnings_with(m, source, "", [])
+}
+
+pub fn collect_warning_diagnostics_src(m, source) {
+    warning_diags(m, parser.line_index(source), [])
+}
+
+pub fn print_warnings_with(m, source, path, exports) {
+    let ix = parser.line_index(source)
+    warning_diags(m, ix, exports).each(fn(d) { print_diag_stderr_src(d, ix, path) })
+}
+
+pub fn collect_warning_diagnostics_with(m, source, exports) {
+    warning_diags(m, parser.line_index(source), exports)
+}
+
+const METHOD: String = "."
+
+pub fn bare_exports(m) {
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Type(_, _, name, _, vnames, _, _) -> [name, ..vnames]
+            ast.Type_Alias(_, name, _, _, _) -> [name]
+            ast.Fn(true, name, _, _, _, _, _) -> [METHOD + name]
+            ast.Extern_Fn(true, name, _, _, _, _, _, _) -> [METHOD + name]
+            _ -> []
+        }
+    })
+}
+
+fn warning_diags(m, source, exports) {
+    let d2 = unused_import_diags(m, source, exports)
+    let d3 = unused_variable_diags(m, source)
+    let d5 = unused_function_diags(m, source)
+    let d6 = dead_code_after_panic_diags(m, source)
+    let d8 = shadowing_diags(source, m)
+    d2.append(d3.append(d5.append(d6).append(d8)))
+}
+
+fn unused_function_diags(m, source) {
+    let ref_set = m.decls.fold(dict.new(), fn(acc, d) {
+        case d {
+            ast.Fn(_, _, _, _, _, body, _) -> walk_names_in_exprs(body, acc)
+            ast.Const(_, _, _, value, _) -> walk_names_in_expr(value, acc)
+            _ -> acc
+        }
+    })
+    m.decls.fold([], fn(acc, d) {
+        case d {
+            ast.Fn(is_pub, name, _, _, _, _, sp) -> if is_pub or name == "main" {
+                acc
+            } else if ref_set.has_key(name) {
+                acc
+            } else {
+                let (line, col) = if parser.index_is_empty(source) {
+                    (0, 0)
+                } else {
+                    parser.index_line_col(source, sp.start)
+                }
+                acc.append(
+                    [
+                        {
+                            severity: "warning",
+                            code: "unused_function",
+                            line: line,
+                            col: col,
+                            end_line: line,
+                            end_col: col + name.length(),
+                            message: "unused function '#{name}'"
+                        }
+                    ]
+                )
+            }
+            _ -> acc
+        }
+    })
+}
+
+fn fold_expr(e, acc, f) {
+    let acc1 = f(acc, e)
+    case e {
+        ast.Field(obj, _, _) -> fold_expr(obj, acc1, f)
+        ast.Call(c, args, _) -> fold_exprs(args, fold_expr(c, acc1, f), f)
+        ast.Bin(_, l, r, _) -> fold_expr(r, fold_expr(l, acc1, f), f)
+        ast.Unary(_, x, _) -> fold_expr(x, acc1, f)
+        ast.Let(_, _, v, _) -> fold_expr(v, acc1, f)
+        ast.List(es, _) -> fold_exprs(es, acc1, f)
+        ast.ListCons(hs, t, _) -> fold_expr(t, fold_exprs(hs, acc1, f), f)
+        ast.Tuple(es, _) -> fold_exprs(es, acc1, f)
+        ast.Lambda(_, _, body, _) -> fold_exprs(body, acc1, f)
+        ast.Case(s, _, gs, bs, _) -> fold_exprs(bs, fold_exprs(gs, fold_expr(s, acc1, f), f), f)
+        ast.Block(body, _) -> fold_exprs(body, acc1, f)
+        ast.Panic(msg, _) -> fold_exprs(msg, acc1, f)
+        ast.Record_Update(_, src, _, vs, _) -> fold_exprs(vs, fold_expr(src, acc1, f), f)
+        ast.Record_Construct(_, _, vs, _) -> fold_exprs(vs, acc1, f)
+        ast.Try(inner, _) -> fold_expr(inner, acc1, f)
+        _ -> acc1
+    }
+}
+
+fn fold_exprs(es, acc, f) {
+    es.fold(acc, fn(a, e) { fold_expr(e, a, f) })
+}
+
+fn walk_names_in_expr(e, acc) {
+    fold_expr(e, acc, fn(a, x) {
+        case x {
+            ast.Var(n, _) -> a.insert(n, true)
+            ast.Call(ast.Field(_, m, _), _, _) -> a.insert(m, true)
+            _ -> a
+        }
+    })
+}
+
+fn walk_names_in_exprs(es, acc) {
+    es.fold(acc, fn(a, e) { walk_names_in_expr(e, a) })
+}
+
+fn let_expansions(m) {
+    list.range(1, m.expansions.length() + 1)
+        .zip(m.expansions)
+        .fold(dict.new(), fn(d, x) {
+            if x.1.macro_name == "let" { d.insert(x.0, true) } else { d }
+        })
+}
+
+fn flatten_lets(lets, body) {
+    case body.last() {
+        Some(ast.Case(v, [ast.PTuple(binds, _)], _, [ast.Block(rest, _)], sp)) if lets.has_key(
+            sp.expn
+        ) -> {
+            let unit = ast.Tuple([], sp)
+            let names = binds.map(fn(b) {
+                case b {
+                    ast.Bind(n, _) -> n
+                    _ -> "_"
+                }
+            })
+            let bound = names.zip(list.range(0, names.length()))
+                .map(fn(ni) {
+                    ast.Let(ni.0, ast.Named("_", [], sp), if ni.1 == 0 { v } else { unit }, sp)
+                })
+            [body.take(body.length() - 1), bound, flatten_lets(lets, rest)].concat()
+        }
+        _ -> body
+    }
+}
+
+fn dead_code_after_panic_diags(m, source) {
+    let lets = let_expansions(m)
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Fn(_, _, _, _, _, body, _) -> dead_after_panic_in_body(
+                flatten_lets(lets, body),
+                source
+            )
+            _ -> []
+        }
+    })
+}
+
+fn dead_after_panic_in_body(body, source) {
+    let seed = (false, [])
+    let (_, out) = body.fold(seed, fn(st, e) {
+        let (panicked, acc) = st
+        if panicked {
+            if acc.is_empty() {
+                let (l, c) = expr_pos_src(e, source)
+                (
+                    true,
+                    [
+                        {
+                            severity: "warning",
+                            code: "dead_code",
+                            line: l,
+                            col: c,
+                            end_line: l,
+                            end_col: c,
+                            message: "unreachable code after panic"
+                        }
+                    ]
+                )
+            } else {
+                st
+            }
+        } else {
+            case e {
+                ast.Panic(_, _) -> (true, acc)
+                _ -> st
+            }
+        }
+    })
+    out
+}
+
+fn expr_span(e) {
+    case e {
+        ast.Int(_, s) -> s
+        ast.Float(_, s) -> s
+        ast.String(_, s) -> s
+        ast.Bool(_, s) -> s
+        ast.Var(_, s) -> s
+        ast.Field(_, _, s) -> s
+        ast.Call(_, _, s) -> s
+        ast.Bin(_, _, _, s) -> s
+        ast.Unary(_, _, s) -> s
+        ast.Let(_, _, _, s) -> s
+        ast.List(_, s) -> s
+        ast.ListCons(_, _, s) -> s
+        ast.Tuple(_, s) -> s
+        ast.Lambda(_, _, _, s) -> s
+        ast.Case(_, _, _, _, s) -> s
+        ast.Block(_, s) -> s
+        ast.Panic(_, s) -> s
+        ast.Record_Update(_, _, _, _, s) -> s
+        ast.Record_Construct(_, _, _, s) -> s
+        ast.Try(_, s) -> s
+        ast.ErrorExpr(s) -> s
+    }
+}
+
+fn expr_pos_src(e, source) {
+    let sp = expr_span(e)
+    if parser.index_is_empty(source) { (0, 0) } else { parser.index_line_col(source, sp.start) }
+}
+
+fn unused_import_diags(m, source, exports) {
+    let refs = collect_module_refs(m)
+    m.decls.fold([], fn(acc, d) {
+        case d {
+            ast.Import(path, alias_override, sp) -> {
+                let alias = module_alias_of(path, alias_override)
+                let bare_used = exports.any(fn(ex) {
+                    let (ex_path, names) = ex
+                    ex_path == path and
+                        names.any(fn(n) {
+                            refs.bare.has_key(n) or
+                                n.starts_with(METHOD) and
+                                refs.methods.has_key(n.substring(1, n.length()))
+                        })
+                })
+                if alias == "" or refs.qualified.has_key(alias) or bare_used {
+                    acc
+                } else {
+                    let (line, col) = if parser.index_is_empty(source) {
+                        (0, 0)
+                    } else {
+                        parser.index_line_col(source, sp.start)
+                    }
+                    acc.append(
+                        [
+                            {
+                                severity: "warning",
+                                code: "unused_import",
+                                line: line,
+                                col: col,
+                                end_line: line,
+                                end_col: col,
+                                message: "unused import '#{path}'"
+                            }
+                        ]
+                    )
+                }
+            }
+            _ -> acc
+        }
+    })
+}
+
+fn unused_variable_diags(m, source) {
+    let lets = let_expansions(m)
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Fn(_, _, _, _, _, body, _) -> body_unused_var_diags(
+                flatten_lets(lets, body),
+                source
+            )
+            _ -> []
+        }
+    })
+}
+
+fn body_unused_var_diags(body, source) {
+    let seed = (dict.new(), [])
+    let (_, diags) = body.reverse()
+        .fold(seed, fn(st, e) {
+            let (later, acc) = st
+            let names = case e {
+                ast.Let(name, _, _, _) -> [name]
+                _ -> []
+            }
+            let unused = names.filter(fn(nm) {
+                !(starts_with_underscore(nm) or nm == "_") and !later.has_key(nm)
+            })
+            let acc2 = if unused.is_empty() {
+                acc
+            } else {
+                let (line, col) = expr_pos_src(e, source)
+                unused.map(fn(nm) {
+                    {
+                        severity: "warning",
+                        code: "unused_variable",
+                        line: line,
+                        col: col,
+                        end_line: line,
+                        end_col: col + nm.length(),
+                        message: "unused variable '#{nm}'"
+                    }
+                })
+                    .append(acc)
+            }
+            (walk_names_in_expr(e, later), acc2)
+        })
+    diags
+}
+
+fn scope_has(scope, name) {
+    scope.has_key(name)
+}
+
+fn scope_add(scope, name) {
+    scope.insert(name, true)
+}
+
+fn shadowing_diags(source, m) {
+    let lets = let_expansions(m)
+    m.decls.fold([], fn(acc, d) {
+        case d {
+            ast.Fn(_, _, params, _, _, body, _) -> {
+                let scope = params.fold(dict.new(), fn(s, p) { scope_add(s, p.name) })
+                shadow_in_exprs(source, lets, scope, body, acc)
+            }
+            ast.Const(_, _, _, value, _) -> shadow_in_expr(source, lets, dict.new(), value, acc)
+            _ -> acc
+        }
+    })
+}
+
+fn shadow_in_exprs(source, lets, scope, es, acc) {
+    let seed = (scope, acc)
+    let (_, out) = flatten_lets(lets, es)
+        .fold(seed, fn(st, e) {
+            let (sc, a) = st
+            shadow_step(source, lets, sc, e, a)
+        })
+    out
+}
+
+fn shadow_step(source, lets, scope, e, acc) {
+    let acc1 = shadow_in_expr(source, lets, scope, e, acc)
+    case e {
+        ast.Let(name, _, _v, sp) -> {
+            let acc2 = shadow_check_name(source, scope, name, sp, acc1)
+            (scope_add(scope, name), acc2)
+        }
+        _ -> (scope, acc1)
+    }
+}
+
+fn shadow_check_name(source, scope, name, sp, acc) {
+    if starts_with_underscore(name) or name == "_" {
+        acc
+    } else {
+        if scope_has(scope, name) {
+            let (line, col) = if parser.index_is_empty(source) {
+                (0, 0)
+            } else {
+                parser.index_line_col(source, sp.start)
+            }
+            acc.append(
+                [
+                    {
+                        severity: "warning",
+                        code: "shadowed_variable",
+                        line: line,
+                        col: col,
+                        end_line: line,
+                        end_col: col + name.length(),
+                        message: "'#{name}' shadows an outer binding with the same name"
+                    }
+                ]
+            )
+        } else {
+            acc
+        }
+    }
+}
+
+fn shadow_in_expr(source, lets, scope, e, acc) {
+    case e {
+        ast.Let(_, _, v, _) -> shadow_in_expr(source, lets, scope, v, acc)
+        ast.Call(c, args, _) -> shadow_in_exprs(
+            source,
+            lets,
+            scope,
+            args,
+            shadow_in_expr(source, lets, scope, c, acc)
+        )
+        ast.Bin(_, l, r, _) -> shadow_in_expr(
+            source,
+            lets,
+            scope,
+            r,
+            shadow_in_expr(source, lets, scope, l, acc)
+        )
+        ast.Unary(_, x, _) -> shadow_in_expr(source, lets, scope, x, acc)
+        ast.List(es, _) -> shadow_in_exprs(source, lets, scope, es, acc)
+        ast.ListCons(hs, t, _) -> shadow_in_expr(
+            source,
+            lets,
+            scope,
+            t,
+            shadow_in_exprs(source, lets, scope, hs, acc)
+        )
+        ast.Tuple(es, _) -> shadow_in_exprs(source, lets, scope, es, acc)
+        ast.Lambda(ps, _, body, sp) -> {
+            let acc1 = ps.fold(acc, fn(a, p) { shadow_check_name(source, scope, p.name, sp, a) })
+            let inner = ps.fold(scope, fn(s, p) { scope_add(s, p.name) })
+            shadow_in_exprs(source, lets, inner, body, acc1)
+        }
+        ast.Block(body, _) -> shadow_in_exprs(source, lets, scope, body, acc)
+        ast.Panic(msg, _) -> shadow_in_exprs(source, lets, scope, msg, acc)
+        ast.Record_Update(_, rsrc, _, vs, _) -> shadow_in_exprs(
+            source,
+            lets,
+            scope,
+            vs,
+            shadow_in_expr(source, lets, scope, rsrc, acc)
+        )
+        ast.Record_Construct(_, _, vs, _) -> shadow_in_exprs(source, lets, scope, vs, acc)
+        ast.Try(inner, _) -> shadow_in_expr(source, lets, scope, inner, acc)
+        ast.Field(o, _, _) -> shadow_in_expr(source, lets, scope, o, acc)
+        ast.Case(subj, _pats, _guards, bodies, _) -> shadow_in_exprs(
+            source,
+            lets,
+            scope,
+            bodies,
+            shadow_in_expr(source, lets, scope, subj, acc)
+        )
+        _ -> acc
+    }
+}
+
+fn print_diag_stderr_src(d, ix, path) {
+    let text = parser.index_line_text(ix, d.line)
+    diag.eprint(
+        {
+            severity: d.severity,
+            path: path,
+            line: d.line,
+            col: d.col,
+            width: if d.end_line == d.line { d.end_col - d.col } else { text.length() - d.col + 1 },
+            text: text,
+            msg: d.message,
+            help: ""
+        }
+    )
+}
+
+fn starts_with_underscore(s) {
+    case s.char_at(0) {
+        Some(c) -> c == "_"
+        None -> false
+    }
+}
+
+fn module_alias_of(path, override) {
+    if override != "" {
+        override
+    } else {
+        let n = path.length()
+        last_segment_at(path, n - 1, n)
+    }
+}
+
+fn last_segment_at(s, i, n) {
+    if i < 0 {
+        s
+    } else {
+        case s.char_at(i) {
+            Some(c) -> if c == "/" { s.substring(i + 1, n) } else { last_segment_at(s, i - 1, n) }
+            None -> s
+        }
+    }
+}
+
+type Refs = {
+    qualified: dict.Dict(String, Bool),
+    bare: dict.Dict(String, Bool),
+    methods: dict.Dict(String, Bool)
+}
+
+fn collect_module_refs(m) {
+    m.decls.fold(
+        { qualified: dict.new(), bare: dict.new(), methods: dict.new() },
+        fn(r, d) {
+            case d {
+                ast.Fn(_, _, ps, ret, _, body, _) -> refs_in_exprs(
+                    body,
+                    refs_in_ann(ret, refs_in_params(ps, r))
+                )
+                ast.Const(_, _, ann, value, _) -> refs_in_expr(value, refs_in_ann(ann, r))
+                ast.Type(_, _, _, _, _, vfields, _) -> vfields.fold(r, fn(acc, fs) {
+                    refs_in_params(fs, acc)
+                })
+                ast.Type_Alias(_, _, _, target, _) -> refs_in_ann(target, r)
+                ast.Extern_Fn(_, _, ps, ret, _, _, _, _) -> refs_in_ann(ret, refs_in_params(ps, r))
+                _ -> r
+            }
+        }
+    )
+}
+
+fn ref_name(r, name) {
+    case name.index_of(".") {
+        Some(i) -> { ..r, qualified: r.qualified.insert(name.substring(0, i), true) }
+        None -> if is_capitalized(name) { { ..r, bare: r.bare.insert(name, true) } } else { r }
+    }
+}
+
+fn is_capitalized(s) {
+    case s.char_at(0) {
+        Some(c) -> c >= "A" and c <= "Z"
+        None -> false
+    }
+}
+
+fn refs_in_ann(t, r) {
+    case t {
+        ast.Named(n, args, _) -> refs_in_anns(args, ref_name(r, n))
+        ast.Unit(_) -> r
+        ast.FnType(ps, ret, _) -> refs_in_ann(ret, refs_in_anns(ps, r))
+        ast.ListType(elem, _) -> refs_in_ann(elem, r)
+        ast.TupleType(es, _) -> refs_in_anns(es, r)
+        ast.RecordType(fs, _, _) -> refs_in_anns(ast.field_anns(fs), r)
+    }
+}
+
+fn refs_in_anns(ts, r) {
+    ts.fold(r, fn(acc, t) { refs_in_ann(t, acc) })
+}
+
+fn refs_in_params(ps, r) {
+    ps.fold(r, fn(acc, p) { refs_in_ann(p.ann, acc) })
+}
+
+fn refs_in_pattern(pat, r) {
+    case pat {
+        ast.Constructor(tn, vn, fs, _) -> {
+            let r1 = if tn == "" { ref_name(r, vn) } else { ref_name(r, "#{tn}.#{vn}") }
+            refs_in_patterns(fs, r1)
+        }
+        ast.PTuple(ps, _) -> refs_in_patterns(ps, r)
+        ast.PList(heads, _, _) -> refs_in_patterns(heads, r)
+        ast.PRecord(_, ps, _, _) -> refs_in_patterns(ps, r)
+        ast.POr(alts, _) -> refs_in_patterns(alts, r)
+        _ -> r
+    }
+}
+
+fn refs_in_patterns(ps, r) {
+    ps.fold(r, fn(acc, p) { refs_in_pattern(p, acc) })
+}
+
+fn refs_in_expr(e, r) {
+    fold_expr(e, r, fn(acc, x) {
+        case x {
+            ast.Call(ast.Field(_, m, _), _, _) -> { ..acc, methods: acc.methods.insert(m, true) }
+            ast.Var(n, _) -> ref_name(acc, n)
+            ast.Field(ast.Var(n, _), _, _) -> { ..acc, qualified: acc.qualified.insert(n, true) }
+            ast.Let(_, ann, _, _) -> refs_in_ann(ann, acc)
+            ast.Lambda(ps, ret, _, _) -> refs_in_ann(ret, refs_in_params(ps, acc))
+            ast.Case(_, pats, _, _, _) -> refs_in_patterns(pats, acc)
+            ast.Record_Construct(ctor, _, _, _) -> ref_name(acc, ctor)
+            ast.Record_Update(ctor, _, _, _, _) -> ref_name(acc, ctor)
+            _ -> acc
+        }
+    })
+}
+
+fn refs_in_exprs(es, r) {
+    es.fold(r, fn(acc, e) { refs_in_expr(e, acc) })
+}

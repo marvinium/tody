@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Are We Fast Yet</title>
+<style>
+:root {
+  --bg: #fbfbfa;
+  --panel: #ffffff;
+  --fg: #1d2129;
+  --muted: #5d6573;
+  --line: #e3e5e8;
+  --grid: #eceef1;
+  --ref: #8a919c;
+  --tody: #d9622b;
+  --cpp: #2b7bb9;
+  --java: #8a5a2b;
+  --lua: #3f8f5a;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c;
+    --panel: #1e2126;
+    --fg: #e7e9ec;
+    --muted: #9aa2ad;
+    --line: #2f343b;
+    --grid: #282c32;
+    --ref: #7d8590;
+    --tody: #f0844f;
+    --cpp: #5aa7e0;
+    --java: #c99563;
+    --lua: #6cc08a;
+    color-scheme: dark;
+  }
+}
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); }
+main { max-width: 1100px; margin: 0 auto; padding: 32px 20px 48px; display: flex; flex-direction: column; gap: 24px; }
+h1 { font-family: var(--serif); font-weight: 400; font-size: 30px; margin: 0; }
+.takeaway { color: var(--muted); margin: 6px 0 0; max-width: 72ch; }
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; min-width: 0; }
+.figure { display: flex; flex-direction: column; gap: 4px; }
+.figure .label, .note, .meta { font-size: 12px; color: var(--muted); }
+.figure .value { font-family: var(--serif); font-size: 30px; font-variant-numeric: tabular-nums; }
+h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.dir { display: inline-block; font-size: 12px; font-weight: 500; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin-left: 6px; vertical-align: middle; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; }
+.tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.12); padding: 4px 8px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tip b { display: block; font-weight: 400; color: var(--muted); }
+.tablebox { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--muted); font-weight: 500; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">Are We Fast Yet</h1>
+    <p class="takeaway" id="takeaway"></p>
+  </header>
+  <section class="figures" id="figures"></section>
+  <section class="card">
+    <h2>Run time <span class="dir">lower is better</span></h2>
+    <p class="note">Milliseconds per iteration at the standard inner size, the mean of the iterations after warm-up (the first half of each run). Log scale: each gridline is 10× the one below.</p>
+    <div class="legend" id="legend-time"></div>
+    <div class="chart" id="time"></div>
+  </section>
+  <section class="card">
+    <h2>Peak memory <span class="dir">lower is better</span></h2>
+    <p class="note">Peak resident set size of the whole process in MB. Log scale.</p>
+    <div class="legend" id="legend-rss"></div>
+    <div class="chart" id="rss"></div>
+  </section>
+  <section class="card">
+    <h2>Tody time ÷ Java time <span class="dir">lower is better</span></h2>
+    <p class="note">How many times Java's run time each benchmark takes in Tody, Java being the baseline AWFY reports against. The dashed line at 1× is as fast as Java; below it Tody is faster.</p>
+    <div class="chart" id="ratio"></div>
+  </section>
+  <section class="card">
+    <h2>All measurements</h2>
+    <p class="meta" id="meta"></p>
+    <div class="tablebox"><table id="table"></table></div>
+  </section>
+</main>
+<script>
+const REPORT = /*REPORT*/null;
+const LANGS = REPORT.langs;
+const NAMES = { tody: 'Tody', cpp: 'C++', java: 'Java', lua: 'Lua' };
+const COLORS = { tody: 'var(--tody)', cpp: 'var(--cpp)', java: 'var(--java)', lua: 'var(--lua)' };
+const SVG = 'http://www.w3.org/2000/svg';
+const fmtInt = new Intl.NumberFormat('en');
+const fmtMb = new Intl.NumberFormat('en', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const fmtMs = (v) => new Intl.NumberFormat('en', { maximumFractionDigits: v >= 100 ? 0 : v >= 10 ? 1 : 2 }).format(v);
+const times = (x) => `${x.toFixed(2)}×`;
+
+function el(tag, attrs, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function geomean(xs) {
+  return Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length);
+}
+
+function logTicks(lo, hi) {
+  const out = [];
+  for (let p = Math.round(Math.log10(lo)); p <= Math.round(Math.log10(hi)); p++) out.push(Math.pow(10, p));
+  return out;
+}
+
+function legend(id, langs) {
+  const box = document.getElementById(id);
+  langs.forEach((l) => {
+    const s = document.createElement('span');
+    const i = document.createElement('i');
+    i.style.background = COLORS[l];
+    s.append(i, document.createTextNode(NAMES[l]));
+    box.appendChild(s);
+  });
+}
+
+function bars(boxId, groups, series, valueOf, unit, fmt, opts) {
+  const box = document.getElementById(boxId);
+  box.innerHTML = '';
+  const tip = document.createElement('div');
+  tip.className = 'tip';
+  tip.hidden = true;
+  const width = Math.max(320, box.clientWidth);
+  const narrow = width < 640;
+  const svg = el('svg', {});
+  box.append(svg, tip);
+  const probe = el('text', { 'font-size': 12 });
+  svg.appendChild(probe);
+  const textW = (t) => { probe.textContent = t; return probe.getComputedTextLength(); };
+  const values = groups.flatMap((g) => series.map((s) => valueOf(g, s))).filter((v) => v > 0);
+  const present = (g) => series.filter((s) => valueOf(g, s) > 0);
+  const lo = Math.min(opts.floor || Infinity, Math.pow(10, Math.floor(Math.log10(Math.min(...values)))));
+  const hi = Math.pow(10, Math.ceil(Math.log10(Math.max(...values))));
+  const ticks = logTicks(lo, hi);
+  const tickLabel = (t) => `${fmtMs(t)}${unit}`;
+  const left = Math.max(...ticks.map((t) => textW(tickLabel(t)))) + 10;
+  const nameW = Math.max(...groups.map(textW));
+  probe.remove();
+  const rotate = narrow || nameW > (width - left - 8) / groups.length - 8;
+  const top = 18;
+  const plotH = opts.height;
+  const bottom = rotate ? nameW * 0.72 + 16 : 28;
+  const height = top + plotH + bottom;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('height', height);
+  const y = (v) => top + plotH * (1 - (Math.log10(v) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)));
+  const plotW = width - left - 8;
+  const step = plotW / groups.length;
+  const groupW = step * (series.length > 1 ? 0.58 : 0.4);
+  const gap = series.length > 1 ? Math.min(3, groupW * 0.04) : 0;
+  const barW = Math.min(28, (groupW - gap * (series.length - 1)) / series.length);
+  ticks.forEach((t) => {
+    svg.appendChild(el('line', { x1: left, x2: width - 8, y1: y(t), y2: y(t), stroke: 'var(--grid)' }));
+    svg.appendChild(el('text', { x: left - 6, y: y(t), dy: '0.35em', 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 12 }, tickLabel(t)));
+  });
+  const base = opts.base || lo;
+  groups.forEach((g, gi) => {
+    const here = present(g);
+    const hereW = barW * here.length + gap * (here.length - 1);
+    const x0 = left + gi * step + (step - hereW) / 2;
+    here.forEach((s, si) => {
+      const v = valueOf(g, s);
+      const x = x0 + si * (barW + gap);
+      const yTop = Math.min(y(v), y(base));
+      const rect = el('rect', { x, width: barW, y: yTop, height: Math.max(1, Math.abs(y(base) - y(v))), rx: 3, fill: COLORS[s] });
+      rect.addEventListener('mousemove', (ev) => {
+        tip.innerHTML = '';
+        const b = document.createElement('b');
+        b.textContent = series.length > 1 ? `${g} · ${NAMES[s]}` : g;
+        tip.append(b, document.createTextNode(`${fmt(v)}${unit}`));
+        tip.hidden = false;
+        const r = box.getBoundingClientRect();
+        tip.style.left = `${Math.max(0, Math.min(ev.clientX - r.left + 12, r.width - tip.offsetWidth))}px`;
+        tip.style.top = `${Math.max(0, ev.clientY - r.top - 40)}px`;
+      });
+      rect.addEventListener('mouseleave', () => { tip.hidden = true; });
+      svg.appendChild(rect);
+      if (opts.labels) {
+        svg.appendChild(el('text', { x: x + barW / 2, y: v < base ? y(v) + 13 : yTop - 4, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 11 }, fmt(v)));
+      }
+    });
+    const cx = left + gi * step + step / 2;
+    const name = el('text', { fill: 'var(--fg)', 'font-size': 12 }, g);
+    if (rotate) {
+      name.setAttribute('text-anchor', 'end');
+      name.setAttribute('transform', `translate(${cx},${top + plotH + 12}) rotate(-45)`);
+    } else {
+      name.setAttribute('text-anchor', 'middle');
+      name.setAttribute('x', cx);
+      name.setAttribute('y', top + plotH + 18);
+    }
+    svg.appendChild(name);
+  });
+  if (opts.reference) {
+    svg.appendChild(el('line', { x1: left, x2: width - 8, y1: y(opts.reference), y2: y(opts.reference), stroke: 'var(--ref)', 'stroke-dasharray': '4 3', 'stroke-width': 1.5 }));
+  }
+}
+
+function draw() {
+  const rows = REPORT.results;
+  const groups = rows.map((r) => r.benchmark);
+  const by = Object.fromEntries(rows.map((r) => [r.benchmark, r]));
+  const get = (field) => (g, l) => (by[g][l] ? by[g][l][field] : 0);
+  bars('time', groups, LANGS, get('time_ms'), ' ms', fmtMs, { height: 320 });
+  bars('rss', groups, LANGS, get('rss_mb'), ' MB', (v) => fmtMb.format(v), { height: 320 });
+  if (LANGS.includes('java')) {
+    const ratios = rows.map((r) => ({ benchmark: r.benchmark, ratio: r.tody.time_ms / r.java.time_ms }))
+      .sort((a, b) => b.ratio - a.ratio);
+    const rby = Object.fromEntries(ratios.map((r) => [r.benchmark, r.ratio]));
+    bars('ratio', ratios.map((r) => r.benchmark), ['tody'], (g) => rby[g], '×', (v) => v.toFixed(2),
+      { height: 260, base: 1, reference: 1, floor: 0.1, labels: true });
+  }
+}
+
+function summary() {
+  const others = [...new Set(LANGS.filter((l) => l !== 'tody').map((l) => NAMES[l].replace(/ \(.*\)$/, '')))];
+  document.getElementById('title').textContent = others.length
+    ? `Tody vs ${others.length > 1 ? `${others.slice(0, -1).join(', ')} and ${others[others.length - 1]}` : others[0]}`
+    : 'Tody benchmarks';
+  const rows = REPORT.results;
+  const figures = document.getElementById('figures');
+  const fig = (label, value) => {
+    const d = document.createElement('div');
+    d.className = 'card figure';
+    const l = document.createElement('span');
+    l.className = 'label';
+    l.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'value';
+    v.textContent = value;
+    const n = document.createElement('span');
+    n.className = 'label';
+    n.textContent = 'geometric mean · lower is better';
+    d.append(l, v, n);
+    figures.appendChild(d);
+  };
+  if (!LANGS.includes('java')) return;
+  const ratio = (l, f, base) => geomean(rows.map((r) => r[l][f] / r[base || 'java'][f]));
+  fig('Tody time ÷ Java', times(ratio('tody', 'time_ms')));
+  if (LANGS.includes('cpp')) fig('Tody time ÷ C++', times(ratio('tody', 'time_ms', 'cpp')));
+  fig('Tody peak memory ÷ Java', times(ratio('tody', 'rss_mb')));
+  if (LANGS.includes('lua')) fig('Lua time ÷ Java', times(ratio('lua', 'time_ms')));
+  const rs = rows.map((r) => ({ b: r.benchmark, x: r.tody.time_ms / r.java.time_ms }));
+  const wins = rs.filter((r) => r.x < 1).map((r) => r.b);
+  const worst = rs.filter((r) => r.x > 1).sort((a, b) => b.x - a.x).slice(0, 2).map((r) => `${r.b} (${times(r.x)})`);
+  document.getElementById('takeaway').textContent =
+    `Across the ${rows.length} Are We Fast Yet benchmarks Tody takes ${times(ratio('tody', 'time_ms'))} Java's run time on the geometric mean and ${times(ratio('tody', 'rss_mb'))} its peak memory.` +
+    (wins.length ? ` It is faster than Java on ${wins.join(', ')}.` : '') +
+    (worst.length ? ` It is furthest behind on ${worst.join(' and ')}.` : '');
+}
+
+function table() {
+  const t = document.getElementById('table');
+  const head = document.createElement('tr');
+  ['Benchmark', 'Inner', ...LANGS.flatMap((l) => [`${NAMES[l]} ms`, `${NAMES[l]} MB`])].forEach((h) => {
+    const th = document.createElement('th');
+    th.textContent = h;
+    head.appendChild(th);
+  });
+  t.appendChild(head);
+  REPORT.results.forEach((r) => {
+    const tr = document.createElement('tr');
+    [r.benchmark, fmtInt.format(Number(r.inner)), ...LANGS.flatMap((l) => r[l] ? [fmtMs(r[l].time_ms), fmtMb.format(r[l].rss_mb)] : ['—', '—'])].forEach((v) => {
+      const td = document.createElement('td');
+      td.textContent = v;
+      tr.appendChild(td);
+    });
+    t.appendChild(tr);
+  });
+  document.getElementById('meta').textContent =
+    `Measured ${REPORT.date} on ${REPORT.machine} with ${REPORT.versions.join('; ')}. C++, Java and Lua are the official AWFY implementations at commit ${REPORT.commit.slice(0, 7)}. Iterations per run: ${LANGS.map((l) => `${NAMES[l]} ${REPORT.iterations[l]}`).join(', ')}; the first half is warm-up.`;
+}
+
+summary();
+legend('legend-time', LANGS);
+legend('legend-rss', LANGS);
+draw();
+table();
+let pending = 0;
+window.addEventListener('resize', () => {
+  cancelAnimationFrame(pending);
+  pending = requestAnimationFrame(draw);
+});
+</script>
+</body>
+</html>

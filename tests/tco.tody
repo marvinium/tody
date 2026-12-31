@@ -1,0 +1,23 @@
+// OUTPUT: 0
+// OUTPUT: 500000500000
+// OUTPUT: 1
+
+import std/io
+
+fn count_down(n) {
+    if n == 0 { 0 } else { count_down(n - 1) }
+}
+
+fn sum_acc(n, acc) {
+    if n == 0 { acc } else { sum_acc(n - 1, acc + n) }
+}
+
+fn is_even(n) {
+    if n == 0 { 1 } else { is_even(n - 2) }
+}
+
+pub fn main() {
+    io.println(count_down(1000000))
+    io.println(sum_acc(1000000, 0))
+    io.println(is_even(1000000))
+}

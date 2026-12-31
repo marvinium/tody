@@ -1,0 +1,8 @@
+import std/io
+import helpers/unannotated_pub as lib
+
+pub fn main() {
+    io.println(lib.double(21))
+}
+
+// OUTPUT: 42

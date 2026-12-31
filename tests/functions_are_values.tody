@@ -1,0 +1,45 @@
+// OUTPUT: 11
+// OUTPUT: 3
+// OUTPUT: 3
+// OUTPUT: 11
+// OUTPUT: 36
+// OUTPUT: 12
+// OUTPUT: 112233
+
+import std/io
+import std/list
+import std/string
+
+fn add(a, b) {
+    a + b
+}
+
+fn sub(a, b) {
+    a - b
+}
+
+fn mul(a, b) {
+    a * b
+}
+
+pub fn main() {
+    let add10 = fn(x) { add(10, x) }
+    let _ = io.println(add10(1))
+
+    let sub7 = fn(x) { sub(x, 7) }
+    let _ = io.println(sub7(10))
+
+    let add2 = add
+    let _ = io.println(add2(1, 2))
+
+    let _ = io.println(add10(1))
+
+    let added = [1, 2, 3].map(add10)
+    let _ = io.println(added.fold(0, add))
+
+    let doubled = [1, 2, 3].map(fn(x) { mul(2, x) })
+    let _ = io.println(doubled.fold(0, add))
+
+    let strs = [11, 22, 33].map(string.show)
+    io.println(strs.fold("", fn(acc, s) { acc + s }))
+}

@@ -1,0 +1,14 @@
+import std/io
+
+type Pt = { x: Int, y: Int }
+
+fn get_x(p) {
+    p.x
+}
+
+pub fn main() {
+    io.println(get_x("oops"))
+}
+
+// ERROR: expected {x:
+// ERROR: got String

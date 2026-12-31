@@ -1,0 +1,8 @@
+// ERROR: unreachable pattern (covered by an earlier arm)
+pub fn f(a: Bool, b: Bool) -> Int {
+    case a, b {
+        true, _ | false, true -> 0
+        false, false -> 1
+        false, true -> 2
+    }
+}

@@ -1,0 +1,16 @@
+import std/io
+import std/json
+
+pub fn main() {
+    let doc = json.Object(
+        [
+            ("name", json.String("tody")),
+            ("version", json.Int(2)),
+            ("stable", json.Bool(false)),
+            ("tags", json.Array([json.String("small"), json.String("typed")])),
+            ("extra", json.Null)
+        ]
+    )
+    io.println(doc.encode())
+    io.println(doc.get_int("version"))
+}

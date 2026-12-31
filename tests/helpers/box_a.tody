@@ -1,0 +1,17 @@
+pub type Box { Box(n: Int) }
+
+type Hidden { Hidden(n: Int) }
+
+pub type Pair(a) = (a, a)
+
+pub fn make(n: Int) -> Box {
+    Box(n)
+}
+
+pub fn value(b: Box) -> Int {
+    case b { Box(n) -> n }
+}
+
+pub fn hidden(n: Int) -> Int {
+    case Hidden(n) { Hidden(m) -> m }
+}

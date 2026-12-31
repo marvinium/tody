@@ -1,0 +1,99 @@
+import std/string
+import ast
+import core
+
+pub fn builtin(variant) {
+    core.Ctor("%builtin", "", variant, [])
+}
+
+pub fn unit(sp) {
+    core.Var(builtin("unit"), sp)
+}
+
+pub fn nil(sp) {
+    core.Var(builtin("nil"), sp)
+}
+
+pub fn bool(v, sp) {
+    core.Var(builtin(if v { "true" } else { "false" }), sp)
+}
+
+pub fn str(s, sp) {
+    core.Lit(core.LString(s), sp)
+}
+
+pub fn prim(name, args, sp) {
+    core.Call(core.Var(core.Prim(name), sp), args, sp)
+}
+
+pub fn local(name, sp) {
+    core.Var(core.Local(name), sp)
+}
+
+pub fn infer_ann(sp) {
+    ast.Named("_", [], sp)
+}
+
+pub fn let_(name, value, body, sp) {
+    core.Let(name, infer_ann(sp), value, body, sp)
+}
+
+pub fn seq(first, rest, sp) {
+    let_("_", first, rest, sp)
+}
+
+pub fn thunk(body, sp) {
+    core.Lambda([], infer_ann(sp), body, sp)
+}
+
+pub fn if_(c, t, e, sp) {
+    core.Case(
+        c,
+        [
+            { pat: core.PCtor(builtin("true"), []), body: t },
+            { pat: core.PCtor(builtin("false"), []), body: e }
+        ],
+        sp
+    )
+}
+
+pub fn cons(h, t, sp) {
+    core.Call(core.Var(builtin("cons"), sp), [h, t], sp)
+}
+
+pub fn cons_chain(heads, tail, sp) {
+    case heads {
+        [] -> tail
+        [h, ..rest] -> cons(h, cons_chain(rest, tail, sp), sp)
+    }
+}
+
+pub fn tuple(vs, sp) {
+    case vs {
+        [] -> unit(sp)
+        _ -> core.Call(core.Var(builtin("tuple"), sp), vs, sp)
+    }
+}
+
+pub fn is_builtin(r, variant) {
+    case r {
+        core.Ctor(m, _, v, _) -> m == "%builtin" and v == variant
+        _ -> false
+    }
+}
+
+pub fn is_generated(name) {
+    name.starts_with("%")
+}
+
+pub fn span_of(e) {
+    case e {
+        core.Lit(_, sp) -> sp
+        core.Var(_, sp) -> sp
+        core.Lambda(_, _, _, sp) -> sp
+        core.Call(_, _, sp) -> sp
+        core.Let(_, _, _, _, sp) -> sp
+        core.Case(_, _, sp) -> sp
+        core.Field(_, _, _, sp) -> sp
+    }
+}

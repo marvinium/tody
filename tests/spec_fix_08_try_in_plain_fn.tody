@@ -1,0 +1,7 @@
+// ERROR: `?` used in a function returning `Int`; `?` requires the enclosing function to return `Result(_, String)`. Change the return type or handle the value with `case`.
+import std/string
+import std/file
+
+pub fn read_count(path: String) -> Int {
+    string.length(file.read(path)?)
+}

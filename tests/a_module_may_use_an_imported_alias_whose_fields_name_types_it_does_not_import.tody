@@ -1,0 +1,8 @@
+// OUTPUT: 3
+import helpers/counts_names_without_std_array
+import helpers/names_of_std_array
+import std/io
+
+pub fn main() {
+    io.println(counts_names_without_std_array.count(names_of_std_array.of(["a", "b", "c"])))
+}

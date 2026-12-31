@@ -1,0 +1,73 @@
+import std/assert
+import std/list
+import std/string
+import hints
+
+fn inferred(code, signatures) {
+    hints.inferred(hints.annotate(code, signatures))
+}
+
+fn text(pieces) {
+    pieces.map(fn(p) {
+        case p {
+            hints.Typed(t) -> t
+            hints.Inferred(t) -> t
+        }
+    })
+        .join("")
+}
+
+test "bare parameters and the missing return type become hints" {
+    assert.eq(
+        hints.annotate("fn parse(s) {\n    s\n}", "fn parse(s: String) -> Result(Int, String)"),
+        [
+            hints.Typed("fn parse("),
+            hints.Typed("s"),
+            hints.Inferred(": String"),
+            hints.Typed(")"),
+            hints.Inferred(" -> Result(Int, String)"),
+            hints.Typed(" {"),
+            hints.Typed("\n"),
+            hints.Typed("    s"),
+            hints.Typed("\n"),
+            hints.Typed("}")
+        ]
+    )
+}
+
+test "types the author wrote are not repeated as hints" {
+    assert.eq(inferred("fn add(a: Int, b) -> Int {", "fn add(a: Int, b: Int) -> Int"), [": Int"])
+}
+
+test "commas inside record, tuple and function types do not split a parameter" {
+    let sig = "fn go(r: {name: a, ..b}, f: fn(a, Int) -> c, t: (a, c)) -> c"
+    assert.eq(
+        inferred("fn go(r, f, t) {", sig),
+        [": {name: a, ..b}", ": fn(a, Int) -> c", ": (a, c)", " -> c"]
+    )
+}
+
+test "the annotated line reads as the signature followed by the body" {
+    let sig = "pub fn pair(a: x, b: y) -> (x, y)"
+    assert.eq(text(hints.annotate("pub fn pair(a, b) {", sig)), sig + " {")
+}
+
+test "calls, lambdas and functions without a signature are left alone" {
+    let code = "    xs.map(fn(x) { go(x) })\nfn other(a) {"
+    assert.eq(inferred(code, "fn go(x: Int) -> Int"), [])
+    assert.eq(text(hints.annotate(code, "fn go(x: Int) -> Int")), code)
+}
+
+test "hints are escaped, marked up and carry their width" {
+    assert.eq(
+        hints.markup(hints.annotate("fn f() {", "fn f() -> Int")),
+        "<span class=\"line\" style=\"--indent:0\"><span class=\"k\">fn</span> f()<span class=\"hint after\" style=\"--n:6\"><span class=\"nb\">-&gt;</span> Int</span> {</span>"
+    )
+}
+
+test "every source line is wrapped with its newline and its indentation" {
+    assert.eq(
+        hints.markup(hints.annotate("a\n\n    b", "")),
+        "<span class=\"line\" style=\"--indent:0\">a\n</span><span class=\"line\" style=\"--indent:0\">\n</span><span class=\"line\" style=\"--indent:4\">    b</span>"
+    )
+}

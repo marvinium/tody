@@ -1,0 +1,5 @@
+import names_of_std_array
+
+pub fn count(n: names_of_std_array.Names) -> Int {
+    names_of_std_array.size(n.names)
+}

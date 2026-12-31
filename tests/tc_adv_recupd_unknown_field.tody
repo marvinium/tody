@@ -1,0 +1,8 @@
+// ERROR: z
+type Point = { x: Int, y: Int }
+
+fn f(p: Point) -> Point {
+    { ..p, z: 9 }
+}
+
+pub fn main() { }

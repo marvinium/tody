@@ -1,0 +1,5 @@
+// ERROR: let '_x' is annotated Int but its value is String
+
+pub fn main() {
+    let _x: Int = "hello"
+}

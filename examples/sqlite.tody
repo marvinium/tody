@@ -1,0 +1,77 @@
+import std/io
+import std/bytes
+import std/process
+
+extern "sqlite3" fn sqlite3_open(path: String, ppdb: Bytes) -> CInt
+
+extern "sqlite3" fn sqlite3_prepare_v2(
+    db: Ptr,
+    sql: String,
+    nbyte: CInt,
+    ppstmt: Bytes,
+    pztail: Ptr
+) -> CInt
+
+extern "sqlite3" fn sqlite3_step(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_column_int(stmt: Ptr, col: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_column_text(stmt: Ptr, col: CInt) -> String
+
+extern "sqlite3" fn sqlite3_finalize(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_errmsg(db: Ptr) -> String
+
+extern "sqlite3" fn sqlite3_close(db: Ptr) -> CInt
+
+const SQLITE_ROW: Int = 100
+
+fn prepare(db, sql) {
+    let slot = bytes.new(8)
+    if sqlite3_prepare_v2(db, sql, -1, slot, bytes.null()) != 0 {
+        Err(sqlite3_errmsg(db))
+    } else {
+        Ok(bytes.read_ptr(slot, 0))
+    }
+}
+
+fn exec(db, sql) {
+    let stmt = prepare(db, sql)?
+    let _ = sqlite3_step(stmt)
+    let _ = sqlite3_finalize(stmt)
+    Ok(())
+}
+
+fn drain(stmt) {
+    if sqlite3_step(stmt) == SQLITE_ROW {
+        io.println("#{sqlite3_column_int(stmt, 0)} #{sqlite3_column_text(stmt, 1)}")
+        drain(stmt)
+    }
+}
+
+fn run(db) {
+    exec(db, "CREATE TABLE t(n, name)")?
+    exec(db, "INSERT INTO t VALUES (10, 'ten'), (20, 'twenty'), (30, 'thirty')")?
+    let stmt = prepare(db, "SELECT n, name FROM t ORDER BY n")?
+    drain(stmt)
+    let _ = sqlite3_finalize(stmt)
+    Ok(())
+}
+
+pub fn main() {
+    let slot = bytes.new(8)
+    if sqlite3_open(":memory:", slot) != 0 {
+        io.eprintln("sqlite3_open failed")
+        process.exit(1)
+    }
+    let db = bytes.read_ptr(slot, 0)
+    let result = run(db)
+    let _ = sqlite3_close(db)
+    case result {
+        Ok(()) -> ()
+        Err(e) -> {
+            io.eprintln("sqlite: #{e}")
+            process.exit(1)
+        }
+    }
+}

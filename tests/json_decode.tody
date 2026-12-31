@@ -1,0 +1,28 @@
+// OUTPUT: Tech
+// OUTPUT: none
+// OUTPUT: hello world
+
+import std/io
+import std/json
+
+fn lookup(doc, key) {
+    case json.decode(doc) {
+        Ok(v) -> v.get_str(key)
+        Err(_) -> None
+    }
+}
+
+pub fn main() {
+    case lookup("{\"title\":\"Tech\"}", "title") {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+    case lookup("{\"title\":\"Tech\"}", "missing") {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+    case lookup("{\"msg\" : \"hello world\"}", "msg") {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+}

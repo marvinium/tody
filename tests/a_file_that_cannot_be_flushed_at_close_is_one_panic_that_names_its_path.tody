@@ -1,0 +1,61 @@
+// OUTPUT: returns: exit 1, outer cleanup
+// OUTPUT: panic: PATH: File too large
+// OUTPUT: flushes: exit 1, outer cleanup
+// OUTPUT: panic: PATH: File too large
+// OUTPUT: appends: exit 1, outer cleanup
+// OUTPUT: panic: PATH: File too large
+// OUTPUT: exits: exit 1, outer cleanup
+// OUTPUT: panic: PATH: File too large
+// OUTPUT: is interrupted: exit 1, outer cleanup
+// OUTPUT: panic: PATH: File too large
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const FILES_CANNOT_GROW: String = "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""
+
+fn write_and_leave(path, how) {
+    let open = if how == "appends" { file.with_appender } else { file.with_writer }
+    file.with_appender("/dev/stdout", fn(outer) {
+        outer.write_string("outer cleanup")
+        open(path, fn(w) {
+            w.write_string("lost")
+            case how {
+                "flushes" -> w.flush()
+                "exits" -> process.exit(0)
+                "is interrupted" -> {
+                    let _ = process.run("kill -INT #{process.pid()}")
+                    ()
+                }
+                _ -> ()
+            }
+        })
+    })
+}
+
+pub fn main() {
+    case process.args() {
+        [path, how] -> {
+            let _ = write_and_leave(path, how)
+            io.println("not reached")
+        }
+        _ -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let path = "/tmp/tody-close-#{process.pid()}"
+            ["returns", "flushes", "appends", "exits", "is interrupted"].each(fn(how) {
+                let (code, out, err) = process.exec_capture(
+                    ["sh", "-c", FILES_CANNOT_GROW, exe, path, how],
+                    ""
+                )
+                    .unwrap()
+                io.println("#{how}: exit #{code}, #{out}")
+                io.print(err.replace(path, "PATH"))
+            })
+            let _ = file.delete(path)
+        }
+    }
+}

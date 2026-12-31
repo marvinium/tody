@@ -1,0 +1,23 @@
+// OUTPUT: 4
+// OUTPUT: 1
+// OUTPUT: 4
+// OUTPUT: 5
+// OUTPUT: 2
+// OUTPUT: 4
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    let r = list.range(1, 5)
+    io.println(r.length())
+    io.println(r.get(0).unwrap_or(0))
+    io.println(r.get(3).unwrap_or(0))
+
+    let ri = list.range(1, 5 + 1)
+    io.println(ri.length())
+
+    let filtered = [1, 2, 3, 4, 5].filter(fn(x) { x > 3 })
+    io.println(filtered.length())
+    io.println(filtered.get(0).unwrap_or(0))
+}

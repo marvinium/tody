@@ -1,0 +1,5 @@
+// OUTPUT: error: Some(1)
+// EXIT: 1
+pub fn main() -> Result(Unit, Option(Int)) {
+    Err(Some(1))
+}

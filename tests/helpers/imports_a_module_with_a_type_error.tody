@@ -1,0 +1,6 @@
+import has_a_type_error
+import std/io
+
+pub fn main() {
+    io.println(has_a_type_error.wrong())
+}

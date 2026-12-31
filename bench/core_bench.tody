@@ -1,0 +1,56 @@
+import std/dict
+import std/io
+import std/list
+import std/option
+import std/string
+import std/time
+
+type P = { x: Int, y: Int, name: String }
+
+fn best_of(n: Int, f: fn() -> Int, best: Int) -> Int {
+    if n == 0 {
+        best
+    } else {
+        let t0 = time.monotonic_ms()
+        let _ = f()
+        let dt = time.monotonic_ms() - t0
+        best_of(n - 1, f, if dt < best { dt } else { best })
+    }
+}
+
+fn report(label: String, f: fn() -> Int) -> Unit {
+    io.println("#{label}: #{best_of(5, f, 1000000)}ms")
+}
+
+fn fstrings(i: Int, n: Int, acc: Int) -> Int {
+    if i == n { acc } else { fstrings(i + 1, n, acc + "item #{i}: #{acc % 7} ok".length()) }
+}
+
+fn fields(ps: [P], acc: Int) -> Int {
+    case ps {
+        [] -> acc
+        [p, ..rest] -> fields(rest, acc + p.x + p.y + p.name.length())
+    }
+}
+
+pub fn main() {
+    let ps = list.range(0, 1000000).map(fn(i) { { x: i, y: i * 2, name: "p" } })
+    let xs = list.range(0, 1000000)
+    let keys = list.range(0, 100000).map(fn(i) { "key#{i}" })
+    let d = keys.fold(dict.new(), fn(acc, k) { acc.insert(k, 1) })
+    report("fstring 1M", fn() { fstrings(0, 1000000, 0) })
+    report("record fields 1M", fn() { fields(ps, 0) })
+    report("map 1M", fn() { xs.map(fn(x) { x + 1 }).length() })
+    report("filter 1M", fn() { xs.filter(fn(x) { x % 2 == 0 }).length() })
+    report("fold 1M", fn() { xs.fold(0, fn(a, b) { a + b }) })
+    report("range 1M", fn() { list.range(0, 1000000).length() })
+    report("dict get 100k str", fn() { keys.fold(0, fn(a, k) { a + d.get(k).unwrap_or(0) }) })
+    report("dict insert 100k str", fn() {
+        keys.fold(dict.new(), fn(acc, k) { acc.insert(k, 1) }).length()
+    })
+    report("sort 200k", fn() { xs.take(200000).reverse().sort_by(fn(a, b) { a < b }).length() })
+    report("join+split 200k", fn() { keys.join(",").split(",").length() })
+    report("string == 1M", fn() {
+        xs.fold(0, fn(a, i) { if "key5" == "key" + "5" { a + 1 } else { a } })
+    })
+}

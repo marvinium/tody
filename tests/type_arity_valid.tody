@@ -1,0 +1,51 @@
+// OUTPUT: 43
+import std/io
+import std/list
+import std/dict
+
+type Pair(a) = (a, a)
+
+type Box(a) { Box(v: a) }
+
+fn add_pair(p: Pair(Int)) -> Int {
+    let (x, y) = p
+    x + y
+}
+
+fn unwrap(o: Option(Int)) -> Int {
+    case o {
+        Some(v) -> v
+        None -> 0
+    }
+}
+
+fn unbox_all(xs: [Box(Int)]) -> Int {
+    list_sum(xs, 0)
+}
+
+fn list_sum(xs: [Box(Int)], acc: Int) -> Int {
+    case xs {
+        [] -> acc
+        [Box(v), ..t] -> list_sum(t, acc + v)
+    }
+}
+
+fn from_result(r: Result(Int, String)) -> Int {
+    case r {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+}
+
+fn dict_len(d: dict.Dict(String, Int)) -> Int {
+    d.keys().length()
+}
+
+pub fn main() {
+    let p = add_pair((20, 2))
+    let o = unwrap(Some(10))
+    let b = unbox_all([Box(5), Box(3)])
+    let r = from_result(Ok(2))
+    let d = dict_len(dict.new().insert("k", 1))
+    io.println(p + o + b + r + d)
+}

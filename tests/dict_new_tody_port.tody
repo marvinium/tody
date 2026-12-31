@@ -1,0 +1,24 @@
+// OUTPUT: 0
+// OUTPUT: true
+// OUTPUT: 1
+// OUTPUT: false
+// OUTPUT: 0
+// OUTPUT: 42
+// OUTPUT: 0
+
+import std/dict
+import std/io
+import std/option
+
+pub fn main() {
+    let a = dict.new()
+    let b = dict.new()
+    io.println(a.length())
+    io.println(a.is_empty())
+    let a1 = a.insert("x", 42)
+    io.println(a1.length())
+    io.println(a1.is_empty())
+    io.println(b.length())
+    io.println(a1.get("x").unwrap_or(0))
+    io.println(a1.get("y").unwrap_or(0))
+}

@@ -1,0 +1,34 @@
+import std/bytes
+import std/crypto/rand
+import std/encoding/hex
+import std/string
+import std/time
+
+extern fn band(a: Int, b: Int) -> Int = "fxlogand"
+
+extern fn bor(a: Int, b: Int) -> Int = "fxlogor"
+
+fn format(raw: Bytes, version: Int) -> String {
+    raw.set(6, bor(band(raw.get(6), 15), version * 16))
+    raw.set(8, bor(band(raw.get(8), 63), 128))
+    let h = hex.encode(raw)
+    [
+        h.substring(0, 8),
+        h.substring(8, 12),
+        h.substring(12, 16),
+        h.substring(16, 20),
+        h.substring(20, 32)
+    ].join("-")
+}
+
+pub fn v4() -> String {
+    format(rand.bytes(16), 4)
+}
+
+pub fn v7() -> String {
+    let raw = rand.bytes(16)
+    let ms = time.now_ms()
+    raw.write_u32_be(0, ms / 65536)
+    raw.write_u16_be(4, ms % 65536)
+    format(raw, 7)
+}

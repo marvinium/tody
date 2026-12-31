@@ -1,0 +1,5 @@
+import tc_unann_leaf as leaf
+
+pub fn mid(x) {
+    leaf.leaf(x)
+}

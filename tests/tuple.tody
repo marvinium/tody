@@ -1,0 +1,23 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 42
+// OUTPUT: hello
+// OUTPUT: 1
+// OUTPUT: 2
+
+import std/io
+
+pub fn main() {
+    let pair = (1, 2)
+    io.println(pair.0)
+    io.println(pair.1)
+
+    let mixed = (42, "hello")
+    io.println(mixed.0)
+    io.println(mixed.1)
+
+    let nested = ((1, 2), (3, 4))
+    let first = nested.0
+    io.println(first.0)
+    io.println(first.1)
+}

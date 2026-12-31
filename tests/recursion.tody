@@ -1,0 +1,19 @@
+// OUTPUT: 120
+// OUTPUT: 3628800
+// OUTPUT: 55
+
+import std/io
+
+fn factorial(n) {
+    if n <= 1 { 1 } else { n * factorial(n - 1) }
+}
+
+fn fibonacci(n) {
+    if n <= 1 { n } else { fibonacci(n - 1) + fibonacci(n - 2) }
+}
+
+pub fn main() {
+    io.println(factorial(5))
+    io.println(factorial(10))
+    io.println(fibonacci(10))
+}

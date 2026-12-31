@@ -1,0 +1,8 @@
+// ERROR: const type annotation may not contain 'b'
+import std/process
+
+const F: fn(Int) -> [Option(b)] = fn(n: Int) -> [Option(b)] { [] }
+
+pub fn main() {
+    process.exit(0)
+}

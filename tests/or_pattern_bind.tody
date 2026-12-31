@@ -1,0 +1,11 @@
+// ERROR: or-patterns cannot bind variables
+
+import std/process
+
+fn pick(o: Option(Int)) -> Int {
+    case o { Some(x) | None -> 0 }
+}
+
+pub fn main() {
+    process.exit(pick(Some(1)))
+}

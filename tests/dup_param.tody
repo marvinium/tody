@@ -1,0 +1,8 @@
+// ERROR: duplicate parameter 'a'
+fn f(a: Int, a: String) -> Int {
+    a
+}
+
+pub fn main() {
+    ()
+}

@@ -1,0 +1,6 @@
+// ERROR: unary '-' operand must be Int or Float
+fn f(b: Bool) -> Bool {
+    -b
+}
+
+pub fn main() { }

@@ -1,0 +1,7 @@
+fn helper(x: Int) -> Int {
+    x * 2
+}
+
+pub fn answer(x: Int) -> Int {
+    helper(x) + 1
+}

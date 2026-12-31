@@ -1,0 +1,441 @@
+import std/bytes
+import std/dict
+import std/io
+import std/json
+import std/list
+import std/option
+import std/string
+import std/url
+import ast
+import driver
+import format
+import infer
+import lint
+
+extern fn read_bytes(n: Int) -> Option(Bytes) = "tody_io:read_bytes"
+
+const CRLF: String = string.from_codepoint(13) + "\n"
+
+const METHOD_NOT_FOUND: Int = -32601
+
+pub fn run(cfg) {
+    serve(cfg, dict.new())
+}
+
+fn serve(cfg, docs) {
+    case read_message() {
+        None -> 0
+        Some(msg) -> {
+            let method = msg.get_str("method").unwrap_or("")
+            if method == "exit" {
+                0
+            } else {
+                let params = msg.get("params").unwrap_or(json.Null)
+                serve(cfg, handle(cfg, docs, method, msg.get("id"), params))
+            }
+        }
+    }
+}
+
+fn read_message() {
+    case read_header("") {
+        None -> None
+        Some(header) -> {
+            let len = header.split(CRLF)
+                .fold(0, fn(acc, line) {
+                    if line.to_lower().starts_with("content-length:") {
+                        line.substring(15, line.length()).trim().parse_int().unwrap_or(0)
+                    } else {
+                        acc
+                    }
+                })
+            case read_bytes(len) {
+                None -> None
+                Some(body) -> case json.decode(bytes.to_string(body)) {
+                    Ok(j) -> Some(j)
+                    Err(_) -> Some(json.Null)
+                }
+            }
+        }
+    }
+}
+
+fn read_header(acc) {
+    case read_bytes(1) {
+        None -> None
+        Some(b) -> {
+            let s = acc + bytes.to_string(b)
+            if s.ends_with(CRLF + CRLF) { Some(s) } else { read_header(s) }
+        }
+    }
+}
+
+fn send(msg) {
+    let body = json.Object([("jsonrpc", json.String("2.0")), ..msg]).encode()
+    io.print("Content-Length: #{bytes.length(bytes.from_string(body))}#{CRLF}#{CRLF}#{body}")
+}
+
+fn reply(id, result) {
+    case id {
+        Some(i) -> send([("id", i), ("result", result)])
+        None -> ()
+    }
+}
+
+fn notify(method, params) {
+    send([("method", json.String(method)), ("params", params)])
+}
+
+fn handle(cfg, docs, method, id, params) {
+    let uri = params.path_str("textDocument.uri").unwrap_or("")
+    let text = docs.get(uri).unwrap_or("")
+    case method {
+        "initialize" -> {
+            reply(id, capabilities())
+            docs
+        }
+        "shutdown" -> {
+            reply(id, json.Null)
+            docs
+        }
+        "textDocument/didOpen" -> opened(
+            cfg,
+            docs,
+            uri,
+            params.path_str("textDocument.text").unwrap_or("")
+        )
+        "textDocument/didChange" -> {
+            let changes = params.get_array("contentChanges").unwrap_or([])
+            let latest = changes.last().flat_map(fn(c) { c.get_str("text") })
+            opened(cfg, docs, uri, latest.unwrap_or(text))
+        }
+        "textDocument/didSave" -> opened(cfg, docs, uri, text)
+        "textDocument/didClose" -> {
+            notify(
+                "textDocument/publishDiagnostics",
+                json.Object([("uri", json.String(uri)), ("diagnostics", json.Array([]))])
+            )
+            docs.delete(uri)
+        }
+        "textDocument/hover" -> {
+            reply(id, hover(cfg, uri, text, position(params, "position")))
+            docs
+        }
+        "textDocument/inlayHint" -> {
+            reply(
+                id,
+                json.Array(
+                    inlay_hints(
+                        cfg,
+                        uri,
+                        text,
+                        position(params, "range.start"),
+                        position(params, "range.end")
+                    )
+                )
+            )
+            docs
+        }
+        "textDocument/formatting" -> {
+            reply(id, json.Array(formatting(cfg, uri, text)))
+            docs
+        }
+        _ -> {
+            case id {
+                Some(i) -> send(
+                    [
+                        ("id", i),
+                        (
+                            "error",
+                            json.Object(
+                                [
+                                    ("code", json.Int(METHOD_NOT_FOUND)),
+                                    ("message", json.String("unsupported: #{method}"))
+                                ]
+                            )
+                        )
+                    ]
+                )
+                None -> ()
+            }
+            docs
+        }
+    }
+}
+
+fn capabilities() {
+    json.Object(
+        [
+            (
+                "capabilities",
+                json.Object(
+                    [
+                        ("textDocumentSync", json.Int(1)),
+                        ("hoverProvider", json.Bool(true)),
+                        ("inlayHintProvider", json.Bool(true)),
+                        ("documentFormattingProvider", json.Bool(true))
+                    ]
+                )
+            ),
+            ("serverInfo", json.Object([("name", json.String("tody"))]))
+        ]
+    )
+}
+
+fn opened(cfg, docs, uri, text) {
+    let diags = driver.source_diagnostics(cfg, path_of(uri), text)
+    let starts = line_starts(text)
+    notify(
+        "textDocument/publishDiagnostics",
+        json.Object(
+            [
+                ("uri", json.String(uri)),
+                ("diagnostics", json.Array(diags.map(fn(d) { diagnostic(text, starts, d) })))
+            ]
+        )
+    )
+    docs.insert(uri, text)
+}
+
+fn path_of(uri) {
+    if uri.starts_with("file://") { url.decode(uri.substring(7, uri.length())) } else { uri }
+}
+
+fn diagnostic(text, starts, d: lint.Diag) {
+    let start = offset_of(starts, d.line - 1, d.col - 1)
+    let end0 = offset_of(starts, d.end_line - 1, d.end_col - 1)
+    let end = if end0 > start { end0 } else { word_end(text, start) }
+    json.Object(
+        [
+            ("range", range_json(starts, start, end)),
+            ("severity", json.Int(if d.severity == "error" { 1 } else { 2 })),
+            ("code", json.String(d.code)),
+            ("source", json.String("tody")),
+            ("message", json.String(d.message))
+        ]
+    )
+}
+
+fn hover(cfg, uri, text, pos: (_, _)) {
+    case hover_signature(cfg, path_of(uri), text, pos.0, pos.1) {
+        Some(s) -> json.Object(
+            [
+                (
+                    "contents",
+                    json.Object(
+                        [
+                            ("kind", json.String("markdown")),
+                            ("value", json.String("```tody\n#{s}\n```"))
+                        ]
+                    )
+                )
+            ]
+        )
+        None -> json.Null
+    }
+}
+
+pub fn hover_signature(cfg, path, text, line, ch) {
+    let starts = line_starts(text)
+    let word = word_at(text, offset_of(starts, line, ch))
+    if word == "" {
+        None
+    } else {
+        driver.source_view(cfg, path, text)
+            .flat_map(fn(v) {
+                let (_, view, base) = v
+                if word.contains(".") {
+                    infer.imported_signature(base, word)
+                } else {
+                    infer.signatures(view, base)
+                        .find(fn(l) {
+                            l.starts_with("fn #{word}(") or l.starts_with("pub fn #{word}(")
+                        })
+                }
+            })
+    }
+}
+
+fn inlay_hints(cfg, uri, text, from: (_, _), to: (_, _)) {
+    hints(cfg, path_of(uri), text)
+        .filter(fn(h) {
+            let (line, _, _, _) = h
+            line >= from.0 and line <= to.0
+        })
+        .map(fn(h) {
+            let (line, ch, label, pad_right) = h
+            json.Object(
+                [
+                    ("position", pos_json(line, ch)),
+                    ("label", json.String(label)),
+                    ("kind", json.Int(1)),
+                    ("paddingRight", json.Bool(pad_right))
+                ]
+            )
+        })
+}
+
+pub fn hints(cfg, path, text) {
+    let starts = line_starts(text)
+    case driver.source_view(cfg, path, text) {
+        None -> []
+        Some((m, view, base)) -> {
+            let schemes = infer.readable_schemes(view, base)
+            m.decls.flat_map(fn(d) { fn_hints(text, schemes, d) })
+                .map(fn(h) {
+                    let (off, label, pad_right) = h
+                    let (line, ch) = pos_of(starts, off)
+                    (line, ch, label, pad_right)
+                })
+        }
+    }
+}
+
+fn fn_hints(text, schemes, d) {
+    case d {
+        ast.Fn(_, name, params, ret, ws, _, sp) if sp.expn == 0 and
+            name != "main" -> case schemes.get(name) {
+            Some(sch) -> case sch.ty {
+                infer.TFn(ps, r) if ps.length() == params.length() -> {
+                    let param_hints = params.zip(ps)
+                        .flat_map(fn(pt) {
+                            let (p, t) = pt
+                            case p.ann {
+                                ast.Named("_", [], asp) if asp.expn == 0 -> [
+                                    (asp.end, ": #{t.type_text()}", false)
+                                ]
+                                _ -> []
+                            }
+                        })
+                    let close = close_paren(text, sp.start)
+                    let wheres = if ws.is_empty() { infer.where_text(sch) } else { "" }
+                    let tail = case ret {
+                        ast.Named("_", [], _) -> [(close, " -> #{r.type_text()}#{wheres}", false)]
+                        _ if wheres != "" -> [(body_brace(text, close), wheres.trim(), true)]
+                        _ -> []
+                    }
+                    param_hints.append(tail)
+                }
+                _ -> []
+            }
+            None -> []
+        }
+        _ -> []
+    }
+}
+
+fn formatting(cfg, uri, text) {
+    case driver.source_view(cfg, path_of(uri), text) {
+        None -> []
+        Some(_) -> {
+            let out = format.format_source(text)
+            if out == text {
+                []
+            } else {
+                let starts = line_starts(text)
+                [
+                    json.Object(
+                        [
+                            ("range", range_json(starts, 0, text.length())),
+                            ("newText", json.String(out))
+                        ]
+                    )
+                ]
+            }
+        }
+    }
+}
+
+fn position(params, key) {
+    (params.path_int(key + ".line").unwrap_or(0), params.path_int(key + ".character").unwrap_or(0))
+}
+
+fn line_starts(text) {
+    let (_, acc) = text.split("\n")
+        .fold((0, []), fn(st, line) {
+            let (off, acc) = st
+            (off + line.length() + 1, [off, ..acc])
+        })
+    acc.reverse()
+}
+
+fn offset_of(starts, line, ch) {
+    list.get(starts, line).unwrap_or(0) + ch
+}
+
+fn pos_of(starts, off) {
+    let (line, start) = starts.fold((-1, 0), fn(acc, s) {
+        if s <= off { (acc.0 + 1, s) } else { acc }
+    })
+    (if line < 0 { 0 } else { line }, off - start)
+}
+
+fn pos_json(line, ch) {
+    json.Object([("line", json.Int(line)), ("character", json.Int(ch))])
+}
+
+fn range_json(starts, a, b) {
+    let (l1, c1) = pos_of(starts, a)
+    let (l2, c2) = pos_of(starts, b)
+    json.Object([("start", pos_json(l1, c1)), ("end", pos_json(l2, c2))])
+}
+
+fn is_word_char(c) {
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".contains(c) and c != ""
+}
+
+fn word_end(text, i) {
+    case text.char_at(i) {
+        Some(c) if is_word_char(c) -> word_end(text, i + 1)
+        _ -> if i == 0 { 1 } else { i }
+    }
+}
+
+fn word_at(text, off) {
+    let ok = fn(i) {
+        case text.char_at(i) {
+            Some(c) -> is_word_char(c) or c == "."
+            None -> false
+        }
+    }
+    let start = scan_while(off, -1, ok)
+    let end = scan_while(off, 1, ok)
+    if end < start { "" } else { trim_dots(text.substring(start, end + 1)) }
+}
+
+fn scan_while(i, step, ok) {
+    if ok(i + step) { scan_while(i + step, step, ok) } else { i }
+}
+
+fn trim_dots(s) {
+    if s.starts_with(".") {
+        trim_dots(s.substring(1, s.length()))
+    } else if s.ends_with(".") {
+        trim_dots(s.substring(0, s.length() - 1))
+    } else {
+        s
+    }
+}
+
+fn close_paren(text, from) {
+    case text.substring(from, text.length()).index_of("(") {
+        Some(i) -> match_paren(text, from + i + 1, 1)
+        None -> from
+    }
+}
+
+fn match_paren(text, i, depth) {
+    case text.char_at(i) {
+        None -> i
+        Some("(") -> match_paren(text, i + 1, depth + 1)
+        Some(")") -> if depth == 1 { i + 1 } else { match_paren(text, i + 1, depth - 1) }
+        Some(_) -> match_paren(text, i + 1, depth)
+    }
+}
+
+fn body_brace(text, from) {
+    case text.substring(from, text.length()).index_of("{") {
+        Some(i) -> from + i
+        None -> from
+    }
+}

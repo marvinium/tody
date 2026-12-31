@@ -1,0 +1,16 @@
+{
+  "grammars": [
+    {
+      "name": "tody",
+      "camelcase": "Tody",
+      "scope": "source.tody",
+      "path": ".",
+      "file-types": ["tody"]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tody grammar for tree-sitter"
+  }
+}

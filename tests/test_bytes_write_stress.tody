@@ -1,0 +1,28 @@
+// OUTPUT: 6700000
+
+import std/bytes
+import std/io
+import std/string
+
+fn build_response(n) {
+    let buf = bytes.join(
+        [
+            bytes.from_string("HTTP/1.1 "),
+            bytes.from_string("#{200}"),
+            bytes.from_string(" OK\r\n"),
+            bytes.from_string("Connection: keep-alive\r\n"),
+            bytes.from_string("Content-Length: "),
+            bytes.from_string("#{n % 9 / 9 + 5}"),
+            bytes.from_string("\r\n\r\nhello")
+        ]
+    )
+    bytes.to_string(buf)
+}
+
+fn loop(n, acc) {
+    if n <= 0 { acc } else { loop(n - 1, acc + build_response(n).length()) }
+}
+
+pub fn main() {
+    io.println(loop(100000, 0))
+}

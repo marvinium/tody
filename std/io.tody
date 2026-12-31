@@ -1,0 +1,27 @@
+extern fn prim_println(text: String) -> Unit = "tody_io:println"
+
+pub fn println(value: a) -> Unit {
+    prim_println("#{value}")
+}
+
+extern fn prim_print(text: String) -> Unit = "tody_io:print"
+
+pub fn print(value: a) -> Unit {
+    prim_print("#{value}")
+}
+
+extern fn prim_eprintln(text: String) -> Unit = "tody_io:eprintln"
+
+pub fn eprintln(value: a) -> Unit {
+    prim_eprintln("#{value}")
+}
+
+extern fn prim_eprint(text: String) -> Unit = "tody_io:eprint"
+
+pub fn eprint(value: a) -> Unit {
+    prim_eprint("#{value}")
+}
+
+pub extern fn read_line() -> Option(String) = "tody_io:read_line"
+
+pub extern fn read_all() -> String = "tody_io:read_all"

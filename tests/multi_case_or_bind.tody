@@ -1,0 +1,7 @@
+// ERROR: or-patterns cannot bind variables
+pub fn f(a: Int, b: Int) -> Int {
+    case a, b {
+        0, x | 1, x -> x
+        _, _ -> 0
+    }
+}

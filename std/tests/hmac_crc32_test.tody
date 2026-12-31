@@ -1,0 +1,51 @@
+import std/assert
+import std/bytes
+import std/crypto/hmac
+import std/encoding/hex
+import std/hash/crc32
+import std/result
+
+fn str(s) {
+    bytes.from_string(s)
+}
+
+fn unhex(s) {
+    hex.decode(s).unwrap()
+}
+
+test "hmac sha256 and sha1 match the RFC 4231 and RFC 2202 vectors" {
+    let key = unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    assert.eq(
+        hex.encode(hmac.sha256(key, str("Hi There"))),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    )
+    assert.eq(
+        hex.encode(hmac.sha1(key, str("Hi There"))),
+        "b617318655057264e28bc0b6fb378c8ef146be00"
+    )
+    assert.eq(
+        hex.encode(hmac.sha256(str("Jefe"), str("what do ya want for nothing?"))),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    )
+}
+
+test "hmac hashes keys longer than the block first" {
+    let key = bytes.new(131)
+    bytes.fill(key, 170, 0, 131)
+    assert.eq(
+        hex.encode(hmac.sha256(key, str("Test Using Larger Than Block-Size Key - Hash Key First"))),
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    )
+}
+
+test "hmac equal compares content and length" {
+    assert.ok(hmac.equal(str("abc"), str("abc")), "same")
+    assert.ok(!hmac.equal(str("abc"), str("abd")), "differ")
+    assert.ok(!hmac.equal(str("abc"), str("ab")), "length")
+}
+
+test "crc32 matches the IEEE check value and update chains" {
+    assert.eq(crc32.checksum(str("123456789")), 3421780262)
+    assert.eq(crc32.checksum(bytes.new(0)), 0)
+    assert.eq(crc32.update(crc32.checksum(str("12345")), str("6789")), 3421780262)
+}

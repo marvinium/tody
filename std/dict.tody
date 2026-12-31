@@ -1,0 +1,384 @@
+import std/list
+
+extern fn hash(v: a) -> Int = "tody_dict:hash"
+
+extern fn equal(a: k, b: k) -> Bool = "tody_dict:equal"
+
+extern fn popcount(n: Int) -> Int = "fxpopcount32"
+
+extern fn fand(a: Int, b: Int) -> Int = "fxand"
+
+extern fn fior(a: Int, b: Int) -> Int = "fxior"
+
+extern fn fshl(n: Int, bits: Int) -> Int = "fxsll"
+
+extern fn fshr(n: Int, bits: Int) -> Int = "fxsrl"
+
+extern fn mask_of(slots: Foreign) -> Int = "stencil-vector-mask"
+
+extern fn slot_count(slots: Foreign) -> Int = "stencil-vector-length"
+
+extern fn slot(slots: Foreign, i: Int) -> a = "stencil-vector-ref"
+
+extern fn slots0(mask: Int) -> Foreign = "stencil-vector"
+
+extern fn slots1(mask: Int, x: a) -> Foreign = "stencil-vector"
+
+extern fn slots2(mask: Int, x: a, y: a) -> Foreign = "stencil-vector"
+
+extern fn drop_slot(slots: Foreign, remove: Int, add: Int) -> Foreign = "stencil-vector-update"
+
+extern fn put_slot(slots: Foreign, remove: Int, add: Int, x: a) -> Foreign = "stencil-vector-update"
+
+type Node(k, v) {
+    Bitmap(kvs: Foreign, children: Foreign)
+    Collision(hash: Int, pairs: [(k, v)])
+}
+
+pub opaque type Dict(k, v) { Dict(root: Node(k, v), size: Int) }
+
+fn bits_per_level() {
+    5
+}
+
+fn hash_width() {
+    60
+}
+
+fn frag(h, shift) {
+    fand(fshr(h, shift), 31)
+}
+
+fn bit_of(h, shift) {
+    fshl(1, frag(h, shift))
+}
+
+fn has_bit(bitmap, bit) {
+    fand(bitmap, bit) != 0
+}
+
+fn index_of(bitmap, bit) {
+    popcount(fand(bitmap, bit - 1))
+}
+
+fn nth(xs: [a], i) {
+    case xs.get(i) {
+        Some(x) -> x
+        None -> panic("dict: corrupt node")
+    }
+}
+
+fn set_at(xs, i, x) {
+    splice(xs, i, 1, [x])
+}
+
+fn remove_at(xs, i) {
+    splice(xs, i, 1, [])
+}
+
+fn splice(xs, i, count, items) {
+    splice_loop(xs, i, count, items, [])
+}
+
+fn splice_loop(xs, i, count, items, acc) {
+    if i > 0 {
+        case xs {
+            [] -> acc.reverse()
+            [h, ..t] -> splice_loop(t, i - 1, count, items, [h, ..acc])
+        }
+    } else {
+        acc.reverse().append(items.append(xs.drop(count)))
+    }
+}
+
+fn pairs_index(pairs, key, i) {
+    case pairs {
+        [] -> None
+        [(k2, _), ..rest] -> if equal(k2, key) { Some(i) } else { pairs_index(rest, key, i + 1) }
+    }
+}
+
+fn node_get(node, key, h, shift) {
+    case node {
+        Collision(_, pairs) -> {
+            case pairs_index(pairs, key, 0) {
+                Some(i) -> {
+                    let (_, value) = nth(pairs, i)
+                    Some(value)
+                }
+                None -> None
+            }
+        }
+        Bitmap(kvs, children) -> {
+            let bit = bit_of(h, shift)
+            let dm = mask_of(kvs)
+            if has_bit(dm, bit) {
+                let (k2, v2) = slot(kvs, index_of(dm, bit))
+                if equal(k2, key) { Some(v2) } else { None }
+            } else {
+                let nm = mask_of(children)
+                if has_bit(nm, bit) {
+                    node_get(slot(children, index_of(nm, bit)), key, h, shift + bits_per_level())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+fn merge_leaves(k1, v1, h1, k2, v2, h2, shift) {
+    if shift >= hash_width() {
+        Collision(h1, [(k1, v1), (k2, v2)])
+    } else {
+        let f1 = frag(h1, shift)
+        let f2 = frag(h2, shift)
+        if f1 == f2 {
+            let child = merge_leaves(k1, v1, h1, k2, v2, h2, shift + bits_per_level())
+            Bitmap(slots0(0), slots1(fshl(1, f1), child))
+        } else {
+            let dm = fior(fshl(1, f1), fshl(1, f2))
+            if f1 < f2 {
+                Bitmap(slots2(dm, (k1, v1), (k2, v2)), slots0(0))
+            } else {
+                Bitmap(slots2(dm, (k2, v2), (k1, v1)), slots0(0))
+            }
+        }
+    }
+}
+
+fn node_insert(node, key, h, value, shift) {
+    case node {
+        Collision(ch, pairs) -> {
+            case pairs_index(pairs, key, 0) {
+                Some(i) -> Collision(ch, set_at(pairs, i, (key, value)))
+                None -> Collision(ch, [(key, value), ..pairs])
+            }
+        }
+        Bitmap(kvs, children) -> {
+            let bit = bit_of(h, shift)
+            let dm = mask_of(kvs)
+            if has_bit(dm, bit) {
+                let (k2, v2) = slot(kvs, index_of(dm, bit))
+                if equal(k2, key) {
+                    Bitmap(put_slot(kvs, bit, bit, (key, value)), children)
+                } else {
+                    let child = merge_leaves(
+                        k2,
+                        v2,
+                        hash(k2),
+                        key,
+                        value,
+                        h,
+                        shift + bits_per_level()
+                    )
+                    Bitmap(drop_slot(kvs, bit, 0), put_slot(children, 0, bit, child))
+                }
+            } else {
+                let nm = mask_of(children)
+                if has_bit(nm, bit) {
+                    let child = node_insert(
+                        slot(children, index_of(nm, bit)),
+                        key,
+                        h,
+                        value,
+                        shift + bits_per_level()
+                    )
+                    Bitmap(kvs, put_slot(children, bit, bit, child))
+                } else {
+                    Bitmap(put_slot(kvs, 0, bit, (key, value)), children)
+                }
+            }
+        }
+    }
+}
+
+fn is_empty_node(node) {
+    case node {
+        Collision(_, pairs) -> pairs.is_empty()
+        Bitmap(kvs, children) -> mask_of(kvs) == 0 and mask_of(children) == 0
+    }
+}
+
+fn node_delete(node, key, h, shift) {
+    case node {
+        Collision(ch, pairs) -> {
+            case pairs_index(pairs, key, 0) {
+                None -> node
+                Some(i) -> Collision(ch, remove_at(pairs, i))
+            }
+        }
+        Bitmap(kvs, children) -> {
+            let bit = bit_of(h, shift)
+            let dm = mask_of(kvs)
+            let nm = mask_of(children)
+            if has_bit(dm, bit) {
+                Bitmap(drop_slot(kvs, bit, 0), children)
+            } else if has_bit(nm, bit) {
+                let child = node_delete(
+                    slot(children, index_of(nm, bit)),
+                    key,
+                    h,
+                    shift + bits_per_level()
+                )
+                if is_empty_node(child) {
+                    Bitmap(kvs, drop_slot(children, bit, 0))
+                } else {
+                    Bitmap(kvs, put_slot(children, bit, bit, child))
+                }
+            } else {
+                node
+            }
+        }
+    }
+}
+
+fn node_fold(node, acc, f) {
+    case node {
+        Collision(_, pairs) -> pairs_fold(pairs, acc, f)
+        Bitmap(kvs, children) -> children_fold(children, 0, kvs_fold(kvs, 0, acc, f), f)
+    }
+}
+
+fn kvs_fold(kvs, i, acc, f) {
+    if i >= slot_count(kvs) {
+        acc
+    } else {
+        let (key, value) = slot(kvs, i)
+        kvs_fold(kvs, i + 1, f(acc, key, value), f)
+    }
+}
+
+fn children_fold(children, i, acc, f) {
+    if i >= slot_count(children) {
+        acc
+    } else {
+        children_fold(children, i + 1, node_fold(slot(children, i), acc, f), f)
+    }
+}
+
+fn pairs_fold(pairs, acc, f) {
+    case pairs {
+        [] -> acc
+        [(key, value), ..rest] -> pairs_fold(rest, f(acc, key, value), f)
+    }
+}
+
+fn empty_node() {
+    Bitmap(slots0(0), slots0(0))
+}
+
+fn root(d) {
+    case d { Dict(r, _) -> r }
+}
+
+pub fn new() {
+    Dict(empty_node(), 0)
+}
+
+pub fn insert(d, key, value) {
+    let h = hash(key)
+    put(d, key, h, value, node_get(root(d), key, h, 0))
+}
+
+fn put(d, key, h, value, old) {
+    let size = case old {
+        Some(_) -> length(d)
+        None -> length(d) + 1
+    }
+    Dict(node_insert(root(d), key, h, value, 0), size)
+}
+
+pub fn get(d, key) {
+    node_get(root(d), key, hash(key), 0)
+}
+
+pub fn has_key(d, key) {
+    case get(d, key) {
+        Some(_) -> true
+        None -> false
+    }
+}
+
+pub fn delete(d, key) {
+    let h = hash(key)
+    case node_get(root(d), key, h, 0) {
+        None -> d
+        Some(_) -> Dict(node_delete(root(d), key, h, 0), length(d) - 1)
+    }
+}
+
+pub fn length(d) {
+    case d { Dict(_, n) -> n }
+}
+
+pub fn is_empty(d) {
+    length(d) == 0
+}
+
+pub fn keys(d) {
+    node_fold(root(d), [], fn(acc, key, _value) { [key, ..acc] })
+}
+
+pub fn values(d) {
+    node_fold(root(d), [], fn(acc, _key, value) { [value, ..acc] })
+}
+
+pub fn to_list(d) {
+    node_fold(root(d), [], fn(acc, key, value) { [(key, value), ..acc] })
+}
+
+extern fn prim_build(
+    pairs: [(k, v)],
+    bitmap: fn(Foreign, Foreign) -> Node(k, v),
+    collision: fn(Int, [(k, v)]) -> Node(k, v)
+) -> (Node(k, v), Int) = "tody_dict:build"
+
+pub fn from_list(pairs: [(k, v)]) -> Dict(k, v) {
+    let (node, size) = prim_build(
+        pairs,
+        fn(kvs, children) { Bitmap(kvs, children) },
+        fn(h, ps) { Collision(h, ps) }
+    )
+    Dict(node, size)
+}
+
+pub fn merge(a, b) {
+    node_fold(root(b), a, fn(acc, key, value) { insert(acc, key, value) })
+}
+
+pub fn map_values(d, f) {
+    node_fold(root(d), new(), fn(acc, key, value) { insert(acc, key, f(value)) })
+}
+
+pub fn filter(d, pred) {
+    node_fold(root(d), new(), fn(acc, key, value) {
+        if pred(key, value) { insert(acc, key, value) } else { acc }
+    })
+}
+
+pub fn update(d, key, f) {
+    let h = hash(key)
+    let old = node_get(root(d), key, h, 0)
+    put(d, key, h, f(old), old)
+}
+
+pub fn fold(d, init, f) {
+    node_fold(root(d), init, f)
+}
+
+pub fn each(d, f) {
+    node_fold(root(d), (), fn(_acc, key, value) { f(key, value) })
+}
+
+pub fn group_by(xs, key) {
+    xs.reverse()
+        .fold(new(), fn(acc, x) {
+            update(acc, key(x), fn(old) {
+                case old {
+                    None -> [x]
+                    Some(rest) -> [x, ..rest]
+                }
+            })
+        })
+}

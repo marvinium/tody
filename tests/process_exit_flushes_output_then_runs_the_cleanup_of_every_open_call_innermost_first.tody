@@ -1,0 +1,20 @@
+// OUTPUT: printed
+// OUTPUT: inner
+// OUTPUT: outer
+// EXIT: 3
+
+import std/file
+import std/io
+import std/process
+
+pub fn main() {
+    let _ = file.with_appender("/dev/stdout", fn(outer) {
+        outer.write_string("outer\n")
+        file.with_appender("/dev/stdout", fn(inner) {
+            inner.write_string("inner\n")
+            io.print("printed\n")
+            process.exit(259)
+        })
+    })
+    io.println("not reached")
+}

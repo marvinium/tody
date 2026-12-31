@@ -1,0 +1,21 @@
+// OUTPUT: 55
+// OUTPUT: 500000500000
+// OUTPUT: 1
+// OUTPUT: 1
+
+import std/io
+
+pub fn main() {
+    let fib = fn(n, a, b) { if n == 0 { a } else { fib(n - 1, b, a + b) } }
+    io.println(fib(10, 0, 1))
+
+    let sum_to = fn(n, acc) { if n == 0 { acc } else { sum_to(n - 1, acc + n) } }
+    io.println(sum_to(1000000, 0))
+
+    let factor = 1
+    let by_factor = fn(n) { if n <= 0 { 1 } else { by_factor(n - 1) * factor } }
+    io.println(by_factor(20))
+
+    let dec = fn(n) { if n <= 0 { 1 } else { dec(n - 1) } }
+    io.println(dec(1000))
+}

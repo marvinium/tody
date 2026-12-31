@@ -1,0 +1,5 @@
+// ERROR: bindings are immutable; `total = ...` is not an assignment. Shadow it with `let total = ...`, or thread the value through a recursive call.
+pub fn f(total: Int) -> Int {
+    total = total + 1
+    total
+}

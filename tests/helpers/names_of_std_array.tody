@@ -1,0 +1,11 @@
+import std/array
+
+pub type Names = { names: array.Array(String) }
+
+pub fn of(xs: [String]) -> Names {
+    { names: array.from_list(xs) }
+}
+
+pub fn size(names: array.Array(String)) -> Int {
+    names.length()
+}

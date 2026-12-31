@@ -1,0 +1,99 @@
+import std/list
+
+pub opaque type Array(a) { Array(items: Foreign) }
+
+extern fn prim_from_list(xs: [a]) -> Foreign = "tody_array:from_list"
+
+extern fn prim_to_list(v: Foreign) -> [a] = "tody_array:to_list"
+
+extern fn prim_length(v: Foreign) -> Int = "tody_array:length"
+
+extern fn prim_get(v: Foreign, i: Int) -> a = "tody_array:get"
+
+extern fn prim_set(v: Foreign, i: Int, x: a) -> Foreign = "tody_array:set"
+
+extern fn prim_push(v: Foreign, x: a) -> Foreign = "tody_array:push"
+
+extern fn element(x: a) -> Option(a) = "%some"
+
+extern fn set_out_of_range(i: Int, n: Int) -> Array(a) = "tody_array:set_out_of_range"
+
+extern fn prim_generate(n: Int, f: fn(Int) -> a) -> Foreign = "tody_array:generate"
+
+extern fn prim_slice(v: Foreign, from: Int, to: Int) -> Foreign = "tody_array:slice"
+
+extern fn prim_append(a: Foreign, b: Foreign) -> Foreign = "tody_array:append"
+
+extern fn prim_map(v: Foreign, f: fn(a) -> b) -> Foreign = "tody_array:map"
+
+extern fn prim_fold(v: Foreign, init: b, f: fn(b, a) -> b) -> b = "tody_array:fold"
+
+fn items(a) {
+    case a { Array(v) -> v }
+}
+
+pub fn from_list(xs: [a]) -> Array(a) {
+    Array(prim_from_list(xs))
+}
+
+pub fn to_list(a: Array(a)) -> [a] {
+    prim_to_list(items(a))
+}
+
+pub fn generate(n: Int, f: fn(Int) -> a) -> Array(a) {
+    Array(prim_generate(n, f))
+}
+
+pub fn length(a: Array(a)) -> Int {
+    prim_length(items(a))
+}
+
+pub fn is_empty(a: Array(a)) -> Bool {
+    length(a) == 0
+}
+
+pub fn get(a: Array(a), i: Int) -> Option(a) {
+    if i < 0 or i >= length(a) { None } else { element(prim_get(items(a), i)) }
+}
+
+pub fn set(a: Array(a), i: Int, x: a) -> Array(a) {
+    if i < 0 or i >= length(a) {
+        set_out_of_range(i, length(a))
+    } else {
+        Array(prim_set(items(a), i, x))
+    }
+}
+
+pub fn push(a: Array(a), x: a) -> Array(a) {
+    Array(prim_push(items(a), x))
+}
+
+extern fn set_owned(a: Array(a), i: Int, x: a) -> Array(a) = "tody_array:set_owned"
+
+extern fn push_owned(a: Array(a), x: a) -> Array(a) = "tody_array:push_owned"
+
+pub fn slice(a: Array(a), start: Int, end: Int) -> Array(a) {
+    let from = if start < 0 { 0 } else { start }
+    let to = if end > length(a) { length(a) } else { end }
+    Array(prim_slice(items(a), from, to))
+}
+
+pub fn append(a: Array(a), b: Array(a)) -> Array(a) {
+    Array(prim_append(items(a), items(b)))
+}
+
+pub fn map(a: Array(a), f: fn(a) -> b) -> Array(b) {
+    Array(prim_map(items(a), f))
+}
+
+pub fn filter(a: Array(a), pred: fn(a) -> Bool) -> Array(a) {
+    from_list(to_list(a).filter(pred))
+}
+
+pub fn fold(a: Array(a), init: b, f: fn(b, a) -> b) -> b {
+    prim_fold(items(a), init, f)
+}
+
+pub fn each(a: Array(a), f: fn(a) -> Unit) -> Unit {
+    fold(a, (), fn(_acc, x) { f(x) })
+}

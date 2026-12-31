@@ -1,0 +1,13 @@
+// ERROR: unknown variable 'println'. Did you mean 'io.println'?
+// ERROR: unknown type 'Jsn'. Did you mean 'json.Json'?
+
+import std/io
+import std/json
+
+fn show(j: Jsn) -> Unit {
+    io.println(json.encode(j))
+}
+
+pub fn main() {
+    println("hi")
+}

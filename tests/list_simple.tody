@@ -1,0 +1,12 @@
+// OUTPUT: 0
+
+import std/io
+
+pub fn main() {
+    let list = []
+    let result = case list {
+        [] -> 0
+        _ -> 999
+    }
+    io.println(result)
+}

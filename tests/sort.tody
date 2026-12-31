@@ -1,0 +1,13 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 5
+// OUTPUT: 9
+
+import std/io
+import std/list
+
+pub fn main() {
+    let nums = [].append([5]).append([2]).append([9]).append([1])
+    let sorted = nums.sort_by(fn(a, b) { a < b })
+    sorted.each(fn(x) { io.println(x) })
+}

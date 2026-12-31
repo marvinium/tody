@@ -1,0 +1,10 @@
+// ERROR: duplicate definition of 'x'
+const x: Int = 1
+
+fn x() -> Int {
+    2
+}
+
+pub fn main() {
+    ()
+}

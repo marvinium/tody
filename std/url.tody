@@ -1,0 +1,139 @@
+import std/list
+import std/string
+
+pub fn encode(s) {
+    encode_with(s, "+")
+}
+
+pub fn encode_component(s) {
+    encode_with(s, "%20")
+}
+
+pub fn decode(s) {
+    utf8_decode(decode_bytes(s.chars(), []))
+}
+
+pub fn parse_query(q) {
+    let body = if q.starts_with("?") { q.substring(1, q.length()) } else { q }
+    body.split("&")
+        .filter(fn(seg) { seg != "" })
+        .map(fn(seg) {
+            case seg.index_of("=") {
+                Some(i) -> (decode(seg.substring(0, i)), decode(seg.substring(i + 1, seg.length())))
+                None -> (decode(seg), "")
+            }
+        })
+}
+
+pub fn encode_query(pairs) {
+    string.join(pairs.map(fn(p: (String, String)) { encode(p.0) + "=" + encode(p.1) }), "&")
+}
+
+fn encode_with(s, space) {
+    let parts = s.chars()
+        .map(fn(c) {
+            let cp = c.to_codepoint()
+            if cp == 32 {
+                space
+            } else if is_unreserved(cp) {
+                c
+            } else {
+                string.join(utf8_encode(cp).map(pct), "")
+            }
+        })
+    string.join(parts, "")
+}
+
+fn is_unreserved(b) {
+    (b >= 65 and b <= 90) or
+        (b >= 97 and b <= 122) or
+        (b >= 48 and b <= 57) or
+        b == 45 or
+        b == 46 or
+        b == 95 or
+        b == 126
+}
+
+fn pct(b) {
+    "%" + hex_digit(b / 16) + hex_digit(b % 16)
+}
+
+fn hex_digit(n) {
+    "0123456789ABCDEF".substring(n, n + 1)
+}
+
+fn utf8_encode(cp) {
+    if cp < 128 {
+        [cp]
+    } else if cp < 2048 {
+        [192 + cp / 64, 128 + cp % 64]
+    } else if cp < 65536 {
+        [224 + cp / 4096, 128 + cp / 64 % 64, 128 + cp % 64]
+    } else {
+        [240 + cp / 262144, 128 + cp / 4096 % 64, 128 + cp / 64 % 64, 128 + cp % 64]
+    }
+}
+
+fn decode_bytes(cs, acc) {
+    case cs {
+        [] -> acc.reverse()
+        ["+", ..rest] -> decode_bytes(rest, [32, ..acc])
+        ["%", h, l, ..rest] if hex_value(h) >= 0 and
+            hex_value(l) >= 0 -> decode_bytes(rest, [hex_value(h) * 16 + hex_value(l), ..acc])
+        [c, ..rest] -> decode_bytes(rest, utf8_encode(c.to_codepoint()).reverse().append(acc))
+    }
+}
+
+fn hex_value(c) {
+    let cp = c.to_codepoint()
+    if cp >= 48 and cp <= 57 {
+        cp - 48
+    } else if cp >= 65 and cp <= 70 {
+        cp - 55
+    } else if cp >= 97 and cp <= 102 {
+        cp - 87
+    } else {
+        -1
+    }
+}
+
+const REPLACEMENT: Int = 65533
+
+fn utf8_decode(bs) {
+    string.join(decode_cps(bs, []).map(string.from_codepoint), "")
+}
+
+fn is_cont(b) {
+    b >= 128 and b < 192
+}
+
+fn decode_cps(bs, acc) {
+    case bs {
+        [] -> acc.reverse()
+        [b, ..rest] if b < 128 -> decode_cps(rest, [b, ..acc])
+        [b, c, ..rest] if b >= 194 and
+            b < 224 and
+            is_cont(c) -> decode_cps(rest, [(b - 192) * 64 + (c - 128), ..acc])
+        [b, c, d, ..rest] if b >= 224 and b < 240 and is_cont(c) and is_cont(d) -> {
+            let cp = (b - 224) * 4096 + (c - 128) * 64 + (d - 128)
+            if cp < 2048 or (cp >= 55296 and cp < 57344) {
+                decode_cps([c, d, ..rest], [REPLACEMENT, ..acc])
+            } else {
+                decode_cps(rest, [cp, ..acc])
+            }
+        }
+        [b, c, d, e, ..rest] if b >= 240 and
+            b < 245 and
+            is_cont(c) and
+            is_cont(d) and
+            is_cont(e) -> {
+            let cp = (b - 240) * 262144 + (c - 128) * 4096 + (d - 128) * 64 + (e - 128)
+            if cp < 65536 or cp > 1114111 {
+                decode_cps([c, d, e, ..rest], [REPLACEMENT, ..acc])
+            } else {
+                decode_cps(rest, [cp, ..acc])
+            }
+        }
+        [_, ..rest] -> decode_cps(rest, [REPLACEMENT, ..acc])
+    }
+}

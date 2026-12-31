@@ -1,0 +1,84 @@
+import std/assert
+import std/list
+import std/string
+import tour
+
+const SAMPLE_LINES = [
+    "# A Tour",
+    "",
+    "Intro text.",
+    "",
+    "## Basics",
+    "",
+    "### Hello (SPEC §4.2)",
+    "",
+    "Say hi.",
+    "",
+    "```tody",
+    "pub fn main() { () }",
+    "```",
+    "",
+    "```output",
+    "hi",
+    "```",
+    "",
+    "After.",
+    "",
+    "### Calling C (SPEC §8)",
+    "",
+    "```tody",
+    "extern \"c\" fn abs(n: CInt) -> CInt",
+    "```",
+    "",
+    "## What next",
+    "",
+    "Read the spec.",
+    "",
+]
+
+fn sample() -> String {
+    SAMPLE_LINES.join("\n")
+}
+
+test "chapters and lessons come from the second and third heading levels" {
+    let t = tour.parse(sample())
+    assert.eq(t.intro.trim(), "Intro text.")
+    assert.eq(t.chapters.map(fn(c) { c.title }), ["Basics"])
+    assert.eq(tour.lessons(t).map(fn(l) { l.slug }), ["hello", "calling-c"])
+    assert.eq(t.outro_title, "What next")
+    assert.eq(t.outro.trim(), "Read the spec.")
+}
+
+test "a lesson keeps its prose and takes out its program and output" {
+    let hello = tour.lessons(tour.parse(sample())).first().unwrap_or_fail()
+    assert.eq(hello.title, "Hello")
+    assert.eq(hello.spec, "SPEC §4.2")
+    assert.eq(hello.code, "pub fn main() { () }")
+    assert.eq(hello.output, "hi")
+    assert.eq(hello.prose.trim(), "Say hi.\n\n\n\nAfter.")
+    assert.ok(hello.runnable, "a plain program runs in the browser")
+}
+
+test "lessons that call C are not runnable in the browser" {
+    let c = tour.lessons(tour.parse(sample())).last().unwrap_or_fail()
+    assert.ok(!c.runnable, "extern needs a C library")
+    assert.eq(c.output, "")
+}
+
+test "titles without a SPEC reference keep their whole text" {
+    assert.eq(tour.split_title("ratio"), ("ratio", ""))
+    assert.eq(tour.split_title("Tuples (SPEC §2.1)"), ("Tuples", "SPEC §2.1"))
+}
+
+fn unwrap_or_fail(o: Option(a)) -> a {
+    case o {
+        Some(x) -> x
+        None -> assert.fail("expected a lesson")
+    }
+}
+
+test "lessons with a line wider than the editor are named" {
+    let ls = tour.lessons(tour.parse(sample()))
+    assert.eq(tour.wider_than(ls, 19), ["Hello", "Calling C"])
+    assert.eq(tour.wider_than(ls, 40), [])
+}

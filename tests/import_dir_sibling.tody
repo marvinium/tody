@@ -1,0 +1,9 @@
+import std/assert
+
+pub fn tag() {
+    "sibling"
+}
+
+test "tag" {
+    assert.eq(tag(), "sibling")
+}

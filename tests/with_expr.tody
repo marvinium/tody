@@ -1,0 +1,51 @@
+// OUTPUT: 42
+// OUTPUT: hello HELLO
+// OUTPUT: none
+// OUTPUT: 10
+
+import std/io
+import std/result
+import std/string
+import std/list
+
+fn safe_add(a, b) {
+    if b < 0 { Err("negative") } else { Ok(a + b) }
+}
+
+fn chained_add() {
+    let x = safe_add(10, 20)?
+    let y = safe_add(x, 12)?
+    Ok(y)
+}
+
+fn upper_trimmed(s) {
+    let trimmed = Ok(s.trim())?
+    let upper = Ok(trimmed.to_upper())?
+    Ok(upper)
+}
+
+fn first_doubled(items) {
+    let x = items.first()?
+    Some(x * 2)
+}
+
+fn apply(value, f) {
+    f(value)
+}
+
+pub fn main() {
+    let r1 = chained_add()
+    let _ = io.println(r1.unwrap())
+
+    let r2 = upper_trimmed("  hello  ")
+    let _ = io.println("hello " + r2.unwrap())
+
+    let o1 = first_doubled([])
+    let _ = case o1 {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+
+    let r3 = apply(5, fn(x) { x * 2 })
+    io.println(r3)
+}

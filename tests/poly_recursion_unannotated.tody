@@ -1,0 +1,15 @@
+// ERROR: polymorphic recursion requires a type annotation on 'depth'
+import std/process
+
+type Nest(a) { NNil, NCons(v: a, rest: Nest((a, a))) }
+
+fn depth(n) {
+    case n {
+        NNil -> 0
+        NCons(_, r) -> 1 + depth(r)
+    }
+}
+
+pub fn main() {
+    process.exit(depth(NNil))
+}

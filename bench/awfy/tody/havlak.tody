@@ -1,0 +1,196 @@
+import std/array
+import std/io
+import std/option
+import havlak_cfg
+import havlak_finder
+import havlak_lsg
+
+type LoopTesterApp = { cfg: havlak_cfg.ControlFlowGraph, lsg: havlak_lsg.LoopStructureGraph }
+
+fn new_app() -> LoopTesterApp {
+    let (cfg, _) = havlak_cfg.create_node(havlak_cfg.new(), 0)
+    { cfg: cfg, lsg: havlak_lsg.new() }
+}
+
+fn create_node(app: LoopTesterApp, name: Int) -> LoopTesterApp {
+    let (cfg, _) = havlak_cfg.create_node(app.cfg, name)
+    { ..app, cfg: cfg }
+}
+
+fn new_edge(app: LoopTesterApp, from_name: Int, to_name: Int) -> LoopTesterApp {
+    { ..app, cfg: havlak_cfg.basic_block_edge(app.cfg, from_name, to_name) }
+}
+
+fn build_diamond(app: LoopTesterApp, start: Int) -> (LoopTesterApp, Int) {
+    let bb0 = start
+    let app = new_edge(app, bb0, bb0 + 1)
+    let app = new_edge(app, bb0, bb0 + 2)
+    let app = new_edge(app, bb0 + 1, bb0 + 3)
+    let app = new_edge(app, bb0 + 2, bb0 + 3)
+    (app, bb0 + 3)
+}
+
+fn build_connect(app: LoopTesterApp, start: Int, end: Int) -> LoopTesterApp {
+    new_edge(app, start, end)
+}
+
+fn build_straight(app: LoopTesterApp, start: Int, n: Int) -> (LoopTesterApp, Int) {
+    (build_straight_from(app, start, n, 0), start + n)
+}
+
+fn build_straight_from(app: LoopTesterApp, start: Int, n: Int, i: Int) -> LoopTesterApp {
+    if i < n {
+        build_straight_from(build_connect(app, start + i, start + i + 1), start, n, i + 1)
+    } else {
+        app
+    }
+}
+
+fn build_base_loop(app: LoopTesterApp, from: Int) -> (LoopTesterApp, Int) {
+    let (app, header) = build_straight(app, from, 1)
+    let (app, diamond1) = build_diamond(app, header)
+    let (app, d11) = build_straight(app, diamond1, 1)
+    let (app, diamond2) = build_diamond(app, d11)
+    let (app, footer) = build_straight(app, diamond2, 1)
+    let app = build_connect(app, diamond2, d11)
+    let app = build_connect(app, diamond1, header)
+    let app = build_connect(app, footer, from)
+    build_straight(app, footer, 1)
+}
+
+fn main(
+    app: LoopTesterApp,
+    num_dummy_loops: Int,
+    find_loop_iterations: Int,
+    par_loops: Int,
+    ppar_loops: Int,
+    pppar_loops: Int
+) -> array.Array(Int) {
+    let app = construct_simple_cfg(app)
+    let app = add_dummy_loops(app, num_dummy_loops)
+    let app = construct_cfg(app, par_loops, ppar_loops, pppar_loops)
+    let app = { ..app, lsg: find_loops(app, app.lsg) }
+    find_loops_in_fresh_graphs(app, 0, find_loop_iterations)
+    let app = { ..app, lsg: havlak_lsg.calculate_nesting_level(app.lsg) }
+    array.from_list([havlak_lsg.num_loops(app.lsg), havlak_cfg.num_nodes(app.cfg)])
+}
+
+fn find_loops_in_fresh_graphs(app: LoopTesterApp, i: Int, find_loop_iterations: Int) -> Unit {
+    if i < find_loop_iterations {
+        let _ = find_loops(app, havlak_lsg.new())
+        find_loops_in_fresh_graphs(app, i + 1, find_loop_iterations)
+    }
+}
+
+fn construct_cfg(
+    app: LoopTesterApp,
+    par_loops: Int,
+    ppar_loops: Int,
+    pppar_loops: Int
+) -> LoopTesterApp {
+    par_loop_trees(app, 2, 0, par_loops, ppar_loops, pppar_loops)
+}
+
+fn par_loop_trees(
+    app: LoopTesterApp,
+    n: Int,
+    parlooptrees: Int,
+    par_loops: Int,
+    ppar_loops: Int,
+    pppar_loops: Int
+) -> LoopTesterApp {
+    if parlooptrees < par_loops {
+        let app = create_node(app, n + 1)
+        let app = build_connect(app, 2, n + 1)
+        let n = n + 1
+        let (app, n) = ppar_loop_chain(app, n, 0, ppar_loops, pppar_loops)
+        let app = build_connect(app, n, 1)
+        par_loop_trees(app, n, parlooptrees + 1, par_loops, ppar_loops, pppar_loops)
+    } else {
+        app
+    }
+}
+
+fn ppar_loop_chain(
+    app: LoopTesterApp,
+    n: Int,
+    i: Int,
+    ppar_loops: Int,
+    pppar_loops: Int
+) -> (LoopTesterApp, Int) {
+    if i < ppar_loops {
+        let top = n
+        let (app, n) = build_straight(app, n, 1)
+        let (app, n) = base_loop_chain(app, n, 0, pppar_loops)
+        let (app, bottom) = build_straight(app, n, 1)
+        let app = build_connect(app, n, top)
+        ppar_loop_chain(app, bottom, i + 1, ppar_loops, pppar_loops)
+    } else {
+        (app, n)
+    }
+}
+
+fn base_loop_chain(app: LoopTesterApp, n: Int, j: Int, pppar_loops: Int) -> (LoopTesterApp, Int) {
+    if j < pppar_loops {
+        let (app, n) = build_base_loop(app, n)
+        base_loop_chain(app, n, j + 1, pppar_loops)
+    } else {
+        (app, n)
+    }
+}
+
+fn add_dummy_loops(app: LoopTesterApp, num_dummy_loops: Int) -> LoopTesterApp {
+    add_dummy_loops_from(app, 0, num_dummy_loops)
+}
+
+fn add_dummy_loops_from(app: LoopTesterApp, dummyloop: Int, num_dummy_loops: Int) -> LoopTesterApp {
+    if dummyloop < num_dummy_loops {
+        add_dummy_loops_from(
+            { ..app, lsg: find_loops(app, app.lsg) },
+            dummyloop + 1,
+            num_dummy_loops
+        )
+    } else {
+        app
+    }
+}
+
+fn find_loops(
+    app: LoopTesterApp,
+    loop_structure: havlak_lsg.LoopStructureGraph
+) -> havlak_lsg.LoopStructureGraph {
+    let finder = havlak_finder.new(app.cfg, loop_structure)
+    havlak_finder.find_loops(finder).lsg
+}
+
+fn construct_simple_cfg(app: LoopTesterApp) -> LoopTesterApp {
+    let app = create_node(app, 0)
+    let (app, _) = build_base_loop(app, 0)
+    let app = create_node(app, 1)
+    new_edge(app, 0, 2)
+}
+
+fn result_at(r: array.Array(Int), i: Int) -> Int {
+    r.get(i).unwrap_or(0)
+}
+
+fn verify_result(r: array.Array(Int), inner_iterations: Int) -> Bool {
+    let loops = result_at(r, 0)
+    let nodes = result_at(r, 1)
+    case inner_iterations {
+        15000 -> loops == 46602 and nodes == 5213
+        1500 -> loops == 6102 and nodes == 5213
+        150 -> loops == 2052 and nodes == 5213
+        15 -> loops == 1647 and nodes == 5213
+        1 -> loops == 1605 and nodes == 5213
+        _ -> {
+            io.println("No verification result for #{inner_iterations} found")
+            io.println("Result is: #{loops}, #{nodes}")
+            false
+        }
+    }
+}
+
+pub fn inner_benchmark_loop(inner_iterations: Int) -> Bool {
+    verify_result(main(new_app(), inner_iterations, 50, 10, 10, 5), inner_iterations)
+}

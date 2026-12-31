@@ -1,0 +1,36 @@
+// OUTPUT: 20
+// OUTPUT: 2
+
+import std/io
+import std/dict
+import std/list
+
+type TI = { name: String, n: Int }
+
+type Env = {
+    schemes: dict.Dict(String, Int),
+    types: dict.Dict(String, TI),
+    locals: dict.Dict(String, Int)
+}
+
+fn count_vals(env) {
+    env.types.values().length()
+}
+
+fn probe(env, i) {
+    if i >= 5 {
+        0
+    } else {
+        let n = env.types.values().length()
+        n + count_vals(env) + probe(env, i + 1)
+    }
+}
+
+pub fn main() {
+    let t = dict.new()
+        .insert("Option", { name: "Option", n: 2 })
+        .insert("Result", { name: "Result", n: 2 })
+    let env = { schemes: dict.new(), types: t, locals: dict.new() }
+    io.println(probe(env, 0))
+    io.println(count_vals(env))
+}

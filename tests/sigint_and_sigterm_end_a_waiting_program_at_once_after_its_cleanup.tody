@@ -1,0 +1,68 @@
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+import std/time
+
+fn wait_in(place: String) -> Unit {
+    case place {
+        "sleep" -> time.sleep_ms(30000)
+        "stdin" -> {
+            let _ = io.read_line()
+            ()
+        }
+        "child" -> {
+            let _ = process.run_capture("sleep 30")
+            ()
+        }
+        _ -> spin(0)
+    }
+}
+
+fn spin(n: Int) -> Unit {
+    spin(n + 1)
+}
+
+fn child(place: String, signal: String) -> Unit {
+    let kill = "(sleep 0.5; kill -#{signal} #{process.pid()}) >/dev/null 2>&1 &"
+    let _ = file.with_appender("/dev/stdout", fn(w) {
+        w.write_string("cleanup ")
+        let _ = process.run(kill)
+        wait_in(place)
+        io.println("not reached")
+    })
+    io.println("not reached")
+}
+
+fn status_of(place: String, signal: String) -> String {
+    let script = "mkfifo \"$1.in\"; exec 3<>\"$1.in\"; \"$0\" <&3 >\"$1.out\" 2>&1; status=$?; cat \"$1.out\"; echo $status; rm -f \"$1.in\" \"$1.out\""
+    let scratch = "/tmp/tody-signal-#{process.pid()}"
+    process.set_env("TODY_WAIT_IN", place)
+    process.set_env("TODY_WAIT_SIGNAL", signal)
+    let exe = process.env("TODY_EXE").unwrap_or("")
+    let started = time.monotonic_ms()
+    let (_, out, _) = process.exec_capture(["bash", "-c", script, exe, scratch], "").unwrap()
+    if time.monotonic_ms() - started > 20000 { "too late" } else { out.trim() }
+}
+
+// OUTPUT: spin INT: cleanup 130
+// OUTPUT: spin TERM: cleanup 143
+// OUTPUT: sleep INT: cleanup 130
+// OUTPUT: sleep TERM: cleanup 143
+// OUTPUT: stdin INT: cleanup 130
+// OUTPUT: stdin TERM: cleanup 143
+// OUTPUT: child INT: cleanup 130
+// OUTPUT: child TERM: cleanup 143
+pub fn main() {
+    case process.env("TODY_WAIT_IN") {
+        Some(place) -> child(place, process.env("TODY_WAIT_SIGNAL").unwrap_or(""))
+        None -> ["spin", "sleep", "stdin", "child"].each(fn(place) {
+            ["INT", "TERM"].each(fn(signal) {
+                io.println("#{place} #{signal}: #{status_of(place, signal)}")
+            })
+        })
+    }
+}

@@ -1,0 +1,9 @@
+// ERROR: type mismatch: expected Int, got String
+import std/io
+import std/string
+
+pub fn main() {
+    let id = fn(x) { x }
+    io.println(string.show(id(7)))
+    io.println(id("hi") + "!")
+}

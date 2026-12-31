@@ -1,0 +1,849 @@
+import std/list
+import std/string
+import ast
+import buf
+
+pub type Token_Kind {
+    TK_Int
+    TK_Float
+    TK_String
+    TK_Ident
+
+    TK_Fn
+    TK_Pub
+    TK_Let
+    TK_Const
+    TK_Type
+    TK_Import
+    TK_Extern
+    TK_Case
+    TK_True
+    TK_False
+    TK_Panic
+    TK_Test
+    TK_If
+    TK_Else
+    TK_And
+    TK_Or
+
+    TK_LParen
+    TK_RParen
+    TK_LBrace
+    TK_RBrace
+    TK_LBracket
+    TK_RBracket
+    TK_Comma
+    TK_Semicolon
+    TK_Colon
+    TK_Dot
+    TK_Pipe
+    TK_At
+
+    TK_Plus
+    TK_Minus
+    TK_Star
+    TK_Slash
+    TK_Percent
+    TK_Assign
+    TK_Eq
+    TK_NotEq
+    TK_Less
+    TK_Greater
+    TK_LessEq
+    TK_GreaterEq
+    TK_Concat
+    TK_Arrow
+    TK_FatArrow
+    TK_PipeArrow
+    TK_DotDot
+    TK_Bang
+    TK_Question
+    TK_User_Op
+
+    TK_Interp_Begin
+    TK_Interp_Lit
+    TK_Interp_Hole
+    TK_Interp_Hole_End
+    TK_Interp_End
+
+    TK_Doc_Comment
+
+    TK_Unknown
+    TK_Error
+    TK_Eof
+
+    TK_Newline
+    TK_Parsed
+}
+
+pub type Token = { kind: Token_Kind, text: String, span: ast.Span, scopes: [Int] }
+
+fn is_alpha_char(ch: String) -> Bool {
+    ch == "" or ch >= "a" and ch <= "z" or ch >= "A" and ch <= "Z" or ch == "_"
+}
+
+fn is_digit_char(ch: String) -> Bool {
+    ch == "" or ch >= "0" and ch <= "9"
+}
+
+fn is_alnum_char(ch) {
+    is_alpha_char(ch) or is_digit_char(ch)
+}
+
+fn peek_at(src, pos) {
+    case src.char_at(pos) {
+        Some(ch) -> ch
+        None -> ""
+    }
+}
+
+fn keyword_kind(text) {
+    case text {
+        "fn" -> TK_Fn
+        "pub" -> TK_Pub
+        "let" -> TK_Let
+        "const" -> TK_Const
+        "type" -> TK_Type
+        "import" -> TK_Import
+        "extern" -> TK_Extern
+        "case" -> TK_Case
+        "true" -> TK_True
+        "false" -> TK_False
+        "panic" -> TK_Panic
+        "test" -> TK_Test
+        "if" -> TK_If
+        "else" -> TK_Else
+        "and" -> TK_And
+        "or" -> TK_Or
+        _ -> TK_Ident
+    }
+}
+
+fn token_kind_name(k) {
+    case k {
+        TK_Int -> "INT"
+        TK_Float -> "FLOAT"
+        TK_String -> "STRING"
+        TK_Ident -> "IDENT"
+        TK_Fn -> "FN"
+        TK_Pub -> "PUB"
+        TK_Let -> "LET"
+        TK_Const -> "CONST"
+        TK_Type -> "TYPE"
+        TK_Import -> "IMPORT"
+        TK_Extern -> "EXTERN"
+        TK_Case -> "CASE"
+        TK_True -> "TRUE"
+        TK_False -> "FALSE"
+        TK_Panic -> "PANIC"
+        TK_Test -> "TEST"
+        TK_If -> "IF"
+        TK_Else -> "ELSE"
+        TK_And -> "AND"
+        TK_Or -> "OR"
+        TK_LParen -> "LPAREN"
+        TK_RParen -> "RPAREN"
+        TK_LBrace -> "LBRACE"
+        TK_RBrace -> "RBRACE"
+        TK_LBracket -> "LBRACKET"
+        TK_RBracket -> "RBRACKET"
+        TK_Comma -> "COMMA"
+        TK_Semicolon -> "SEMI"
+        TK_Colon -> "COLON"
+        TK_Dot -> "DOT"
+        TK_Pipe -> "PIPE"
+        TK_At -> "AT"
+        TK_Plus -> "PLUS"
+        TK_Minus -> "MINUS"
+        TK_Star -> "STAR"
+        TK_Slash -> "SLASH"
+        TK_Percent -> "PERCENT"
+        TK_Assign -> "ASSIGN"
+        TK_Eq -> "EQ"
+        TK_NotEq -> "NEQ"
+        TK_Less -> "LT"
+        TK_Greater -> "GT"
+        TK_LessEq -> "LEQ"
+        TK_GreaterEq -> "GEQ"
+        TK_Concat -> "CONCAT"
+        TK_Arrow -> "ARROW"
+        TK_FatArrow -> "FATARROW"
+        TK_PipeArrow -> "PIPEARROW"
+        TK_DotDot -> "DOTDOT"
+        TK_Bang -> "BANG"
+        TK_Question -> "QUESTION"
+        TK_User_Op -> "USER_OP"
+        TK_Interp_Begin -> "INTERP_BEGIN"
+        TK_Interp_Lit -> "INTERP_LIT"
+        TK_Interp_Hole -> "INTERP_HOLE"
+        TK_Interp_Hole_End -> "INTERP_HOLE_END"
+        TK_Interp_End -> "INTERP_END"
+        TK_Doc_Comment -> "DOC"
+        TK_Unknown -> "UNKNOWN"
+        TK_Error -> "ERROR"
+        TK_Eof -> "EOF"
+        TK_Newline -> "newline"
+        TK_Parsed -> "parsed"
+    }
+}
+
+pub fn token_show(t) {
+    let head = "#{token_kind_name(t.kind)}("
+    let body = "#{head}#{t.text}"
+    "#{body})"
+}
+
+fn skip_to_eol(src, pos, src_len) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(ch) -> if ch == "\n" { pos } else { skip_to_eol(src, pos + 1, src_len) }
+        }
+    }
+}
+
+fn skip_trivia(src, pos, src_len) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(ch) -> if ch == "\n" {
+                skip_trivia(src, pos + 1, src_len)
+            } else if ch == " " or ch == "\t" or ch == "\r" {
+                skip_trivia(src, pos + 1, src_len)
+            } else if ch == "/" and peek_at(src, pos + 1) == "/" and peek_at(src, pos + 2) != "/" {
+                skip_trivia(src, skip_to_eol(src, pos + 2, src_len), src_len)
+            } else {
+                pos
+            }
+        }
+    }
+}
+
+fn scan_ident_end(src, pos, src_len) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(ch) -> if is_alnum_char(ch) { scan_ident_end(src, pos + 1, src_len) } else { pos }
+        }
+    }
+}
+
+fn scan_int_end(src, pos, src_len) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(ch) -> if is_digit_char(ch) {
+                scan_int_end(src, pos + 1, src_len)
+            } else if ch == "_" {
+                scan_int_end(src, pos + 1, src_len)
+            } else {
+                pos
+            }
+        }
+    }
+}
+
+fn is_hex_char(ch) {
+    is_digit_char(ch) or
+        ch == "a" or
+        ch == "b" or
+        ch == "c" or
+        ch == "d" or
+        ch == "e" or
+        ch == "f" or
+        ch == "A" or
+        ch == "B" or
+        ch == "C" or
+        ch == "D" or
+        ch == "E" or
+        ch == "F"
+}
+
+fn is_bin_char(ch) {
+    ch == "0" or ch == "1"
+}
+
+fn is_oct_char(ch) {
+    ch == "0" or
+        ch == "1" or
+        ch == "2" or
+        ch == "3" or
+        ch == "4" or
+        ch == "5" or
+        ch == "6" or
+        ch == "7"
+}
+
+fn scan_radix_end(src, pos, src_len, pred) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(ch) -> if pred(ch) or ch == "_" {
+                scan_radix_end(src, pos + 1, src_len, pred)
+            } else {
+                pos
+            }
+        }
+    }
+}
+
+fn scan_number(src, pos, src_len) {
+    let c0 = peek_at(src, pos)
+    let c1 = peek_at(src, pos + 1)
+    if c0 == "0" and (c1 == "x" or c1 == "X") {
+        let end = scan_radix_end(src, pos + 2, src_len, fn(ch) { is_hex_char(ch) })
+        let kind = if end > pos + 2 { TK_Int } else { TK_Error }
+        (kind, end - pos)
+    } else if c0 == "0" and (c1 == "b" or c1 == "B") {
+        let end = scan_radix_end(src, pos + 2, src_len, fn(ch) { is_bin_char(ch) })
+        let kind = if end > pos + 2 { TK_Int } else { TK_Error }
+        (kind, end - pos)
+    } else if c0 == "0" and (c1 == "o" or c1 == "O") {
+        let end = scan_radix_end(src, pos + 2, src_len, fn(ch) { is_oct_char(ch) })
+        let kind = if end > pos + 2 { TK_Int } else { TK_Error }
+        (kind, end - pos)
+    } else {
+        let int_end = scan_int_end(src, pos, src_len)
+        let dot = peek_at(src, int_end)
+        let after_dot = peek_at(src, int_end + 1)
+        if dot == "." and is_digit_char(after_dot) {
+            let frac_end = scan_int_end(src, int_end + 1, src_len)
+            let exp_ch = peek_at(src, frac_end)
+            let after_exp = if exp_ch == "e" or exp_ch == "E" {
+                let sign_ch = peek_at(src, frac_end + 1)
+                let digits_start = if sign_ch == "+" or sign_ch == "-" {
+                    frac_end + 2
+                } else {
+                    frac_end + 1
+                }
+                if is_digit_char(peek_at(src, digits_start)) {
+                    scan_int_end(src, digits_start, src_len)
+                } else {
+                    frac_end
+                }
+            } else {
+                frac_end
+            }
+            (TK_Float, after_exp - pos)
+        } else {
+            (TK_Int, int_end - pos)
+        }
+    }
+}
+
+fn has_leading_zero(digits) {
+    digits.length() > 1 and digits.starts_with("0") and is_digit_char(digits.substring(1, 2))
+}
+
+fn without_leading_zeros(digits) {
+    if digits.length() > 1 and digits.starts_with("0") {
+        without_leading_zeros(digits.substring(1, digits.length()))
+    } else {
+        digits
+    }
+}
+
+fn scan_string_end(src, pos, src_len) {
+    if pos >= src_len {
+        (pos, false)
+    } else {
+        case src.char_at(pos) {
+            None -> (pos, false)
+            Some(ch) -> if ch == "\\" {
+                scan_string_end(src, pos + 2, src_len)
+            } else if ch == "\"" {
+                (pos, true)
+            } else {
+                scan_string_end(src, pos + 1, src_len)
+            }
+        }
+    }
+}
+
+fn scan_backtick_end(src, pos, src_len) {
+    if pos >= src_len {
+        (pos, false)
+    } else {
+        case src.char_at(pos) {
+            None -> (pos, false)
+            Some(ch) -> if ch == "`" {
+                (pos, true)
+            } else {
+                scan_backtick_end(src, pos + 1, src_len)
+            }
+        }
+    }
+}
+
+fn scan_to_eol(src, pos, src_len) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(ch) -> if ch == "\n" { pos } else { scan_to_eol(src, pos + 1, src_len) }
+        }
+    }
+}
+
+fn punct_kind_and_len(src, pos) {
+    let ch = peek_at(src, pos)
+    case ch {
+        "(" -> (TK_LParen, 1)
+        ")" -> (TK_RParen, 1)
+        "{" -> (TK_LBrace, 1)
+        "}" -> (TK_RBrace, 1)
+        "[" -> (TK_LBracket, 1)
+        "]" -> (TK_RBracket, 1)
+        "," -> (TK_Comma, 1)
+        ";" -> (TK_Semicolon, 1)
+        ":" -> (TK_Colon, 1)
+        "." -> if peek_at(src, pos + 1) == "." { (TK_DotDot, 2) } else { (TK_Dot, 1) }
+        _ -> if is_op_char(ch) {
+            let next = peek_at(src, pos + 1)
+            if next == " " or !(is_op_char(next) or next == ".") {
+                (op_kind(ch), 1)
+            } else {
+                let len = op_run_end(src, pos + 1) - pos
+                (op_kind(src.substring(pos, pos + len)), len)
+            }
+        } else {
+            (TK_Unknown, 1)
+        }
+    }
+}
+
+pub fn is_op_char(c) {
+    case c {
+        "=" -> true
+        "-" -> true
+        ">" -> true
+        "+" -> true
+        "|" -> true
+        "<" -> true
+        "!" -> true
+        "*" -> true
+        "?" -> true
+        "/" -> true
+        "%" -> true
+        "&" -> true
+        "@" -> true
+        "^" -> true
+        "~" -> true
+        _ -> false
+    }
+}
+
+fn op_run_end(src, pos) {
+    let c = peek_at(src, pos)
+    if c == " " {
+        pos
+    } else if is_op_char(c) and !(c == "/" and peek_at(src, pos + 1) == "/") {
+        op_run_end(src, pos + 1)
+    } else if c == "." {
+        let after = dots_end(src, pos)
+        let d = peek_at(src, after)
+        if is_op_char(d) and !(d == "/" and peek_at(src, after + 1) == "/") {
+            op_run_end(src, after)
+        } else {
+            pos
+        }
+    } else {
+        pos
+    }
+}
+
+fn dots_end(src, pos) {
+    if peek_at(src, pos) == "." { dots_end(src, pos + 1) } else { pos }
+}
+
+pub fn op_kind(run) {
+    case run {
+        "=" -> TK_Assign
+        "->" -> TK_Arrow
+        "+" -> TK_Plus
+        "-" -> TK_Minus
+        "==" -> TK_Eq
+        "|" -> TK_Pipe
+        "|>" -> TK_PipeArrow
+        "!" -> TK_Bang
+        "<" -> TK_Less
+        ">" -> TK_Greater
+        "*" -> TK_Star
+        "!=" -> TK_NotEq
+        "?" -> TK_Question
+        "=>" -> TK_FatArrow
+        "/" -> TK_Slash
+        "%" -> TK_Percent
+        "<=" -> TK_LessEq
+        ">=" -> TK_GreaterEq
+        "@" -> TK_At
+        "&&" -> TK_And
+        "||" -> TK_Or
+        "<>" -> TK_Concat
+        _ -> TK_User_Op
+    }
+}
+
+fn lex_one(src, pos, src_len) {
+    if pos >= src_len {
+        ({ kind: TK_Eof, text: "", span: { start: pos, end: pos, expn: 0 }, scopes: [] }, pos)
+    } else {
+        case src.char_at(pos) {
+            None -> (
+                { kind: TK_Eof, text: "", span: { start: pos, end: pos, expn: 0 }, scopes: [] },
+                pos
+            )
+            Some(ch) -> if is_digit_char(ch) {
+                let (kind, len) = scan_number(src, pos, src_len)
+                let end = pos + len
+                let raw = src.substring(pos, pos + len)
+                let no_under = raw.replace("_", "")
+                let radix_empty = case kind {
+                    TK_Error -> true
+                    _ -> false
+                }
+                if radix_empty {
+                    (
+                        {
+                            kind: TK_Error,
+                            text: "integer literal has no digits after the base prefix: #{raw}",
+                            span: { start: pos, end: end, expn: 0 },
+                            scopes: []
+                        },
+                        end
+                    )
+                } else if kind == TK_Int and has_leading_zero(no_under) {
+                    let digits = without_leading_zeros(no_under)
+                    (
+                        {
+                            kind: TK_Error,
+                            text: "an integer literal cannot start with 0: write 0o#{digits} for octal or #{digits} for decimal",
+                            span: { start: pos, end: end, expn: 0 },
+                            scopes: []
+                        },
+                        end
+                    )
+                } else {
+                    (
+                        {
+                            kind: kind,
+                            text: no_under,
+                            span: { start: pos, end: end, expn: 0 },
+                            scopes: []
+                        },
+                        end
+                    )
+                }
+            } else if is_alpha_char(ch) {
+                let end = scan_ident_end(src, pos, src_len)
+                let text = src.substring(pos, end)
+                let kind = keyword_kind(text)
+                (
+                    { kind: kind, text: text, span: { start: pos, end: end, expn: 0 }, scopes: [] },
+                    end
+                )
+            } else if ch == "\"" {
+                let (end, ok) = scan_string_end(src, pos + 1, src_len)
+                let body = src.substring(pos + 1, end)
+                if ok {
+                    let after = end + 1
+                    (
+                        {
+                            kind: TK_String,
+                            text: body,
+                            span: { start: pos, end: after, expn: 0 },
+                            scopes: []
+                        },
+                        after
+                    )
+                } else {
+                    (
+                        {
+                            kind: TK_Error,
+                            text: "unterminated string",
+                            span: { start: pos, end: end, expn: 0 },
+                            scopes: []
+                        },
+                        end
+                    )
+                }
+            } else if ch == "`" {
+                let (end, ok) = scan_backtick_end(src, pos + 1, src_len)
+                let body = src.substring(pos + 1, end)
+                if ok {
+                    let after = end + 1
+                    (
+                        {
+                            kind: TK_String,
+                            text: body,
+                            span: { start: pos, end: after, expn: 0 },
+                            scopes: []
+                        },
+                        after
+                    )
+                } else {
+                    (
+                        {
+                            kind: TK_Error,
+                            text: "unterminated backtick string",
+                            span: { start: pos, end: end, expn: 0 },
+                            scopes: []
+                        },
+                        end
+                    )
+                }
+            } else if ch == "/" and peek_at(src, pos + 1) == "/" and peek_at(src, pos + 2) == "/" {
+                let end = scan_to_eol(src, pos + 3, src_len)
+                let body = src.substring(pos + 3, end)
+                (
+                    {
+                        kind: TK_Doc_Comment,
+                        text: body,
+                        span: { start: pos, end: end, expn: 0 },
+                        scopes: []
+                    },
+                    end
+                )
+            } else {
+                let (kind, len) = punct_kind_and_len(src, pos)
+                let text = src.substring(pos, pos + len)
+                (
+                    {
+                        kind: kind,
+                        text: text,
+                        span: { start: pos, end: pos + len, expn: 0 },
+                        scopes: []
+                    },
+                    pos + len
+                )
+            }
+        }
+    }
+}
+
+fn find_close_brace(src, pos, src_len, depth) {
+    if pos >= src_len {
+        pos
+    } else if depth == 0 {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(c) -> if c == "{" {
+                find_close_brace(src, pos + 1, src_len, depth + 1)
+            } else if c == "}" {
+                find_close_brace(src, pos + 1, src_len, depth - 1)
+            } else if c == "\"" or c == "`" {
+                find_close_brace(src, skip_str_literal(src, pos + 1, src_len, c), src_len, depth)
+            } else {
+                find_close_brace(src, pos + 1, src_len, depth)
+            }
+        }
+    }
+}
+
+fn skip_str_literal(src, pos, src_len, quote) {
+    if pos >= src_len {
+        pos
+    } else {
+        case src.char_at(pos) {
+            None -> pos
+            Some(c) -> if c == quote {
+                pos + 1
+            } else if c == "\\" and !(quote == "`" and peek_at(src, pos + 1) == "`") {
+                skip_str_literal(src, pos + 2, src_len, quote)
+            } else if c == "#" and peek_at(src, pos + 1) == "{" {
+                skip_str_literal(src, find_close_brace(src, pos + 2, src_len, 1), src_len, quote)
+            } else {
+                skip_str_literal(src, pos + 1, src_len, quote)
+            }
+        }
+    }
+}
+
+fn shift_spans(toks, off) {
+    toks.map(fn(t) {
+        { ..t, span: { start: t.span.start + off, end: t.span.end + off, expn: 0 }, scopes: [] }
+    })
+}
+
+fn drop_eof(toks) {
+    toks.filter(fn(t) { t.kind != TK_Eof })
+}
+
+fn flush_lit(toks, bp, lit) {
+    let s = string.join(lit.to_list(), "")
+    if s.length() > 0 {
+        toks.push({ kind: TK_Interp_Lit, text: s, span: { start: bp, end: bp, expn: 0 }, scopes: [] })
+    } else {
+        toks
+    }
+}
+
+fn lex_interp(src, pos, src_len, fpos, toks, quote) {
+    let t = toks.push(
+        {
+            kind: TK_Interp_Begin,
+            text: src.substring(fpos, pos),
+            span: { start: fpos, end: pos, expn: 0 },
+            scopes: []
+        }
+    )
+    lex_interp_at(src, pos, src_len, fpos, t, buf.new(), quote)
+}
+
+fn has_interp_hole(src, pos, src_len, quote) {
+    if pos >= src_len {
+        false
+    } else {
+        let c = peek_at(src, pos)
+        if c == quote {
+            false
+        } else if c == "\\" and !(quote == "`" and peek_at(src, pos + 1) == "`") {
+            has_interp_hole(src, pos + 2, src_len, quote)
+        } else if c == "#" and peek_at(src, pos + 1) == "{" {
+            true
+        } else {
+            has_interp_hole(src, pos + 1, src_len, quote)
+        }
+    }
+}
+
+fn lex_interp_at(src, pos, src_len, bp, toks, lit, quote) {
+    if pos >= src_len {
+        (
+            toks.push(
+                {
+                    kind: TK_Error,
+                    text: "unterminated string",
+                    span: { start: bp, end: bp, expn: 0 },
+                    scopes: []
+                }
+            ),
+            pos
+        )
+    } else {
+        case src.char_at(pos) {
+            None -> (
+                toks.push(
+                    {
+                        kind: TK_Error,
+                        text: "unterminated string",
+                        span: { start: bp, end: bp, expn: 0 },
+                        scopes: []
+                    }
+                ),
+                pos
+            )
+            Some(ch) -> if ch == quote {
+                let t1 = flush_lit(toks, bp, lit)
+                (
+                    t1.push(
+                        {
+                            kind: TK_Interp_End,
+                            text: quote,
+                            span: { start: pos, end: pos + 1, expn: 0 },
+                            scopes: []
+                        }
+                    ),
+                    pos + 1
+                )
+            } else if ch == "#" and peek_at(src, pos + 1) == "{" {
+                let t1 = flush_lit(toks, bp, lit)
+                let open_end = pos + 2
+                let expr_close = find_close_brace(src, open_end, src_len, 1)
+                let expr_len = expr_close - open_end - 1
+                let expr_text = if expr_len > 0 {
+                    src.substring(open_end, open_end + expr_len)
+                } else {
+                    ""
+                }
+                let expr_toks = expr_text.lex().shift_spans(open_end).drop_eof()
+                let t2 = t1.push(
+                    {
+                        kind: TK_Interp_Hole,
+                        text: src.substring(pos, open_end),
+                        span: { start: pos, end: open_end, expn: 0 },
+                        scopes: []
+                    }
+                )
+                let t3 = t2.push_all(expr_toks)
+                let close_at = if expr_close > open_end { expr_close - 1 } else { open_end }
+                let t4 = t3.push(
+                    {
+                        kind: TK_Interp_Hole_End,
+                        text: "}",
+                        span: { start: close_at, end: close_at + 1, expn: 0 },
+                        scopes: []
+                    }
+                )
+                lex_interp_at(src, expr_close, src_len, bp, t4, buf.new(), quote)
+            } else if ch == "\\" and quote == "`" and peek_at(src, pos + 1) == "`" {
+                lex_interp_at(src, pos + 1, src_len, bp, toks, lit.push(ch), quote)
+            } else if ch == "\\" {
+                case src.char_at(pos + 1) {
+                    None -> (
+                        toks.push(
+                            {
+                                kind: TK_Error,
+                                text: "unterminated escape",
+                                span: { start: bp, end: bp, expn: 0 },
+                                scopes: []
+                            }
+                        ),
+                        pos + 1
+                    )
+                    Some(next) -> {
+                        lex_interp_at(src, pos + 2, src_len, bp, toks, lit.push("\\#{next}"), quote)
+                    }
+                }
+            } else {
+                lex_interp_at(src, pos + 1, src_len, bp, toks, lit.push(ch), quote)
+            }
+        }
+    }
+}
+
+fn follows_word(src, pos) {
+    pos > 0 and is_alnum_char(peek_at(src, pos - 1))
+}
+
+fn lex_loop(src, pos, src_len, acc) {
+    let pos2 = skip_trivia(src, pos, src_len)
+    if pos2 >= src_len {
+        acc
+    } else {
+        let c0 = peek_at(src, pos2)
+        if c0 == "f" and peek_at(src, pos2 + 1) == "\"" and !follows_word(src, pos2) {
+            let err = {
+                kind: TK_Error,
+                text: "strings take no `f` prefix: every string interpolates, write `\"x = \#{x}\"`",
+                span: { start: pos2, end: pos2 + 1, expn: 0 },
+                scopes: []
+            }
+            lex_loop(src, skip_str_literal(src, pos2 + 2, src_len, "\""), src_len, acc.push(err))
+        } else if (c0 == "\"" or c0 == "`") and has_interp_hole(src, pos2 + 1, src_len, c0) {
+            let (acc2, np) = lex_interp(src, pos2 + 1, src_len, pos2, acc, c0)
+            lex_loop(src, np, src_len, acc2)
+        } else {
+            let (tok, new_pos) = lex_one(src, pos2, src_len)
+            lex_loop(src, new_pos, src_len, acc.push(tok))
+        }
+    }
+}
+
+pub fn lex(source) {
+    let len = source.length()
+    lex_loop(source, 0, len, buf.new()).to_list()
+}

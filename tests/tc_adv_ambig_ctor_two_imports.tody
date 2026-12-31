@@ -1,0 +1,9 @@
+// ERROR: ambiguous constructor
+import std/io
+import helpers/ambig_ctor_mod
+import helpers/tc_ambig_b
+
+pub fn main() {
+    let x = Lit(1)
+    io.println("unreached")
+}

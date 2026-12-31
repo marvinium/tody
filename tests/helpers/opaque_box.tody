@@ -1,0 +1,15 @@
+pub opaque type Box(a) { Box(secret: a, tag: String) }
+
+pub type Open { Open(tag: String) }
+
+pub fn box(v) {
+    Box(v, "box")
+}
+
+pub fn unbox(b) {
+    case b { Box(secret, _) -> secret }
+}
+
+pub fn tag_of(x) {
+    case x { Open(tag) -> tag }
+}

@@ -1,0 +1,7 @@
+// ERROR: opaque_box.Box
+
+import helpers/opaque_box
+
+pub fn main() {
+    let _ = opaque_box.Box(1, "x")
+}

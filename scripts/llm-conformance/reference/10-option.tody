@@ -1,0 +1,18 @@
+import std/io
+
+fn safe_div(a: Int, b: Int) -> Option(Int) {
+    if b == 0 { None } else { Some(a / b) }
+}
+
+fn half_then_div(a: Int, b: Int) -> Option(Int) {
+    let h = safe_div(a, 2)?
+    let r = safe_div(h, b)?
+    Some(r)
+}
+
+pub fn main() {
+    io.println(safe_div(10, 2))
+    io.println(safe_div(7, 0))
+    io.println(half_then_div(40, 5))
+    io.println(half_then_div(40, 0))
+}

@@ -1,0 +1,7 @@
+// ERROR: expected ')'
+import std/io
+
+pub fn main() {
+    let elf = "x"
+    io.println(elf"hi")
+}

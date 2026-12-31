@@ -1,0 +1,27 @@
+import std/assert
+import std/list
+import std/string
+
+fn is_palindrome(s: String) -> Bool {
+    let cs = s.chars()
+    cs == cs.reverse()
+}
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+test "palindrome yes" {
+    assert.ok(is_palindrome("racecar"), "racecar")
+    assert.ok(is_palindrome(""), "empty")
+}
+
+test "palindrome no" {
+    assert.ok(!is_palindrome("tody"), "tody")
+}
+
+test "clamp bounds" {
+    assert.eq(clamp(-5, 0, 10), 0)
+    assert.eq(clamp(50, 0, 10), 10)
+    assert.eq(clamp(7, 0, 10), 7)
+}

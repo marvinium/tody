@@ -1,0 +1,11 @@
+pub type Shape {
+    Circle(r: Int)
+    Square(s: Int)
+}
+
+pub fn area(sh: Shape) -> Int {
+    case sh {
+        Circle(r) -> 3 * r * r
+        Square(s) -> s * s
+    }
+}

@@ -1,0 +1,8 @@
+// ERROR: 'opaque_box.Box' is a variant type, so `.secret` cannot read it
+
+import helpers/opaque_box
+
+pub fn main() {
+    let b = opaque_box.box(1)
+    let _ = b.secret
+}

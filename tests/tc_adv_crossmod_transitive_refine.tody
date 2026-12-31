@@ -1,0 +1,7 @@
+// ERROR: type mismatch
+import std/io
+import helpers/tc_unann_mid as mid
+
+pub fn main() {
+    io.println(mid.mid("oops"))
+}

@@ -1,0 +1,260 @@
+import std/list
+import std/option
+import ast
+import core
+import core_build as cb
+
+pub type Arm_In = { pat: ast.Pattern, guard: Option(core.Expr), body: core.Expr }
+
+pub fn compile_case(resolve, subj, arms, sp) {
+    case flat_arms(resolve, arms, []) {
+        Some(flat) -> core.Case(subj, flat, sp)
+        None -> {
+            let s = "%s#{sp.start}"
+            cb.let_(s, subj, compile_arms(resolve, s, arms, 0, sp), sp)
+        }
+    }
+}
+
+fn flat_arms(resolve, arms, acc) {
+    case arms {
+        [] -> if acc.is_empty() { None } else { Some(acc) }
+        [a, ..rest] -> case a.guard {
+            Some(_) -> None
+            None -> case flat_pattern(resolve, a.pat) {
+                None -> None
+                Some(cp) -> {
+                    let acc2 = acc.append([{ pat: cp, body: a.body }])
+                    case cp {
+                        core.Bind(_) -> Some(acc2)
+                        _ -> flat_arms(resolve, rest, acc2)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn binder(p) {
+    case p {
+        ast.Wildcard(_) -> Some("_")
+        ast.Bind(n, _) -> Some(n)
+        ast.PTuple([], _) -> Some("_")
+        _ -> None
+    }
+}
+
+fn binders(ps) {
+    case ps {
+        [] -> Some([])
+        [p, ..rest] -> case binder(p) {
+            None -> None
+            Some(n) -> binders(rest).map(fn(ns) { [n, ..ns] })
+        }
+    }
+}
+
+fn ctor_fields(r) {
+    case r {
+        core.Ctor(_, _, _, fs) -> fs
+        _ -> []
+    }
+}
+
+fn pad_binds(r, bs) {
+    let missing = ctor_fields(r).length() - bs.length()
+    if missing > 0 { bs.append(list.range(0, missing).map(fn(_i) { "_" })) } else { bs }
+}
+
+fn pad_pats(r, ps) {
+    let missing = ctor_fields(r).length() - ps.length()
+    if missing > 0 {
+        ps.append(
+            list.range(0, missing).map(fn(_i) { ast.Wildcard({ start: 0, end: 0, expn: 0 }) })
+        )
+    } else {
+        ps
+    }
+}
+
+fn flat_pattern(resolve, p) {
+    case p {
+        ast.Wildcard(_) -> Some(core.Bind("_"))
+        ast.Bind(n, _) -> Some(core.Bind(n))
+        ast.PBool(v, _) -> Some(core.PCtor(cb.builtin(if v { "true" } else { "false" }), []))
+        ast.Constructor(tn, vn, fs, _) -> {
+            let r = resolve(tn, vn)
+            binders(fs).map(fn(bs) { core.PCtor(r, pad_binds(r, bs)) })
+        }
+        ast.PTuple([], _) -> Some(core.Bind("_"))
+        ast.PTuple(ps, _) -> binders(ps).map(fn(bs) { core.PCtor(cb.builtin("tuple"), bs) })
+        ast.PList([], "", _) -> Some(core.PCtor(cb.builtin("nil"), []))
+        ast.PList([h], tail, _) -> if tail == "" {
+            None
+        } else {
+            binder(h).map(fn(b) { core.PCtor(cb.builtin("cons"), [b, tail]) })
+        }
+        _ -> None
+    }
+}
+
+fn compile_arms(resolve, s, arms, i, sp) {
+    case arms {
+        [] -> cb.prim("%unreachable", [], sp)
+        [a, ..rest] -> {
+            let guard_tests = if a.guard.is_some() { 1 } else { 0 }
+            let tests = refutable_tests(a.pat) + guard_tests
+            let succ = fn(fail) {
+                case a.guard {
+                    None -> a.body
+                    Some(g) -> cb.if_(g, a.body, fail, sp)
+                }
+            }
+            if tests == 0 {
+                match_pat(resolve, a.pat, s, succ(cb.unit(sp)), cb.unit(sp))
+            } else {
+                let next = compile_arms(resolve, s, rest, i + 1, sp)
+                with_fail("%k#{s}_#{i}", tests, next, sp, fn(fail) {
+                    match_pat(resolve, a.pat, s, succ(fail), fail)
+                })
+            }
+        }
+    }
+}
+
+fn with_fail(name, uses, fail, sp, build) {
+    let cheap = case fail {
+        core.Call(core.Var(core.Local(_), _), [], _) -> true
+        core.Call(core.Var(core.Prim(_), _), [], _) -> true
+        _ -> false
+    }
+    if uses <= 1 or cheap {
+        build(fail)
+    } else {
+        cb.let_(name, cb.thunk(fail, sp), build(core.Call(cb.local(name, sp), [], sp)), sp)
+    }
+}
+
+fn refutable_tests(p) {
+    case p {
+        ast.Wildcard(_) -> 0
+        ast.Bind(_, _) -> 0
+        ast.PInt(_, _) -> 1
+        ast.PBool(_, _) -> 1
+        ast.PString(_, _) -> 1
+        ast.Constructor(_, _, fs, _) -> 1 + sum_tests(fs)
+        ast.PTuple(ps, _) -> sum_tests(ps)
+        ast.PRecord(_, ps, _, _) -> sum_tests(ps)
+        ast.PList(heads, tail, _) -> heads.length() + sum_tests(heads) + (if tail == "" {
+            1
+        } else {
+            0
+        })
+        ast.POr(_, _) -> 2
+    }
+}
+
+fn sum_tests(ps) {
+    ps.fold(0, fn(acc, p) { acc + refutable_tests(p) })
+}
+
+fn match_pat(resolve, p, v, succ, fail) {
+    let var = cb.local(v, { start: 0, end: 0, expn: 0 })
+    case p {
+        ast.Wildcard(_) -> succ
+        ast.Bind(n, bsp) -> if n == "_" { succ } else { cb.let_(n, var, succ, bsp) }
+        ast.PInt(t, psp) -> cb.if_(
+            cb.prim("%int_eq", [var, core.Lit(core.LInt(t), psp)], psp),
+            succ,
+            fail,
+            psp
+        )
+        ast.PString(t, psp) -> cb.if_(
+            cb.prim("%str_eq", [var, cb.str(t, psp)], psp),
+            succ,
+            fail,
+            psp
+        )
+        ast.PBool(b, psp) -> if b {
+            cb.if_(var, succ, fail, psp)
+        } else {
+            cb.if_(var, fail, succ, psp)
+        }
+        ast.Constructor(tn, vn, fs, psp) -> {
+            let r = resolve(tn, vn)
+            match_fields(resolve, r, pad_pats(r, fs), v, psp, succ, fail, true)
+        }
+        ast.PTuple([], _) -> succ
+        ast.PRecord(names, ps, _, psp) -> names.zip(ps)
+            .reverse()
+            .fold(succ, fn(inner, np) {
+                let slot = "#{v}_#{np.0}"
+                cb.let_(
+                    slot,
+                    core.Field(var, np.0, -1, psp),
+                    match_pat(resolve, np.1, slot, inner, fail),
+                    psp
+                )
+            })
+        ast.PTuple(ps, psp) -> match_fields(
+            resolve,
+            cb.builtin("tuple"),
+            ps,
+            v,
+            psp,
+            succ,
+            fail,
+            false
+        )
+        ast.PList(heads, tail, psp) -> case heads {
+            [] -> if tail == "" {
+                core.Case(
+                    var,
+                    [
+                        { pat: core.PCtor(cb.builtin("nil"), []), body: succ },
+                        { pat: core.Bind("_"), body: fail }
+                    ],
+                    psp
+                )
+            } else if tail == "_" {
+                succ
+            } else {
+                cb.let_(tail, var, succ, psp)
+            }
+            [h, ..hs] -> match_fields(
+                resolve,
+                cb.builtin("cons"),
+                [h, ast.PList(hs, tail, psp)],
+                v,
+                psp,
+                succ,
+                fail,
+                true
+            )
+        }
+        ast.POr(alts, psp) -> {
+            let ok = "#{v}_ok"
+            let indexed = alts.zip(list.range(0, alts.length())).reverse()
+            let try_alts = indexed.fold(fail, fn(rest, ai) {
+                with_fail("#{v}_or#{ai.1}", refutable_tests(ai.0), rest, psp, fn(f) {
+                    match_pat(resolve, ai.0, v, core.Call(cb.local(ok, psp), [], psp), f)
+                })
+            })
+            cb.let_(ok, cb.thunk(succ, psp), try_alts, psp)
+        }
+    }
+}
+
+fn match_fields(resolve, r, subs, v, sp, succ, fail, refutable) {
+    let names = subs.zip(list.range(0, subs.length()))
+        .map(fn(si) { binder(si.0).unwrap_or("#{v}_#{si.1}") })
+    let nested = subs.zip(names).filter(fn(sn) { binder(sn.0).is_none() })
+    let body = nested.reverse()
+        .fold(succ, fn(inner, sn) { match_pat(resolve, sn.0, sn.1, inner, fail) })
+    let arms = if refutable {
+        [{ pat: core.PCtor(r, names), body: body }, { pat: core.Bind("_"), body: fail }]
+    } else {
+        [{ pat: core.PCtor(r, names), body: body }]
+    }
+    core.Case(cb.local(v, sp), arms, sp)
+}

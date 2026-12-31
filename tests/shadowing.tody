@@ -1,0 +1,16 @@
+// OUTPUT: 1
+// OUTPUT: hello
+// OUTPUT: 3
+
+import std/io
+
+pub fn main() {
+    let x = 1
+    io.println(x)
+
+    let x = "hello"
+    io.println(x)
+
+    let x = 3
+    io.println(x)
+}

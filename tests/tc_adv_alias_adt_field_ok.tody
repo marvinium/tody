@@ -1,0 +1,17 @@
+// OUTPUT: 5
+// OUTPUT: 11
+import std/io
+
+type Pair = (Int, Int)
+
+type Holder = { p: Pair }
+
+fn sum(h: Holder) -> Int {
+    case h { { p: (a, b) } -> a + b }
+}
+
+pub fn main() {
+    let h = { p: (2, 3) }
+    io.println(sum(h))
+    io.println(sum({ p: (5, 6) }))
+}

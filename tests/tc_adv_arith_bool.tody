@@ -1,0 +1,10 @@
+// ERROR: `+` operands must be Int, Float or String: got Bool
+import std/process
+
+fn addbool(a: Bool, b: Bool) -> Bool {
+    a + b
+}
+
+pub fn main() {
+    process.exit(if addbool(true, false) { 1 } else { 0 })
+}

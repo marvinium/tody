@@ -1,0 +1,47 @@
+import std/io
+
+fn escapes(zr: Float, zi: Float, cr: Float, ci: Float, z: Int) -> Int {
+    if z >= 50 {
+        z
+    } else if zr * zr + zi * zi > 4.0 {
+        z
+    } else {
+        escapes(zr * zr - zi * zi + cr, 2.0 * zr * zi + ci, cr, ci, z + 1)
+    }
+}
+
+fn mixed(n: Int, acc: Int) -> Int {
+    if n == 0 {
+        acc
+    } else if n % 2 == 0 {
+        mixed(n - 1, acc + mixed(n / 2, 0))
+    } else {
+        let next = n - 1
+        mixed(next, acc + 1)
+    }
+}
+
+fn swap_args(a: Int, b: Int, steps: Int) -> (Int, Int) {
+    if steps == 0 { (a, b) } else { swap_args(b, a + b, steps - 1) }
+}
+
+fn deep(n: Int, acc: Int) -> Int {
+    case n {
+        0 -> acc
+        _ -> deep(n - 1, acc + n)
+    }
+}
+
+pub fn main() {
+    io.println(escapes(0.0, 0.0, -0.5, 0.5, 0))
+    io.println(escapes(0.0, 0.0, 1.0, 1.0, 0))
+    io.println(mixed(20, 0))
+    io.println(swap_args(0, 1, 10))
+    io.println(deep(1000000, 0))
+}
+
+// OUTPUT: 50
+// OUTPUT: 2
+// OUTPUT: 99
+// OUTPUT: (55, 89)
+// OUTPUT: 500000500000

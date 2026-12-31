@@ -1,0 +1,22 @@
+// OUTPUT: 16
+// OUTPUT: 0
+
+import std/io
+import helpers/points_rec as pts
+import helpers/shapes_rec
+
+fn area(p: shapes_rec.Placed) -> Int {
+    case p.shape {
+        shapes_rec.Circle(r) -> 3 * r * r
+        shapes_rec.Square(s) -> s * s
+    }
+}
+
+fn x_of(p: pts.Point) -> Int {
+    p.x
+}
+
+pub fn main() {
+    io.println(area({ at: pts.origin(), shape: shapes_rec.Square(4) }))
+    io.println(x_of(pts.origin()))
+}

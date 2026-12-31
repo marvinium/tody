@@ -1,0 +1,12 @@
+// OUTPUT: 0
+
+import std/io
+
+pub fn main() {
+    let arr = []
+    let result = case arr {
+        [] -> 0
+        [h, ..t] -> h
+    }
+    io.println(result)
+}

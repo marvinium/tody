@@ -1,0 +1,111 @@
+import std/assert
+import std/file
+import std/list
+import std/option
+import std/process
+import std/string
+import ast
+import driver
+import unparse
+
+const PLATFORMS: [String] = ["linux", "macos"]
+
+fn home() -> String {
+    process.env("TODY_HOME").unwrap_or(".")
+}
+
+fn parse_file(path: String) -> ast.Module {
+    case file.read(path) {
+        Ok(src) -> driver.parse_text(src)
+        Err(e) -> panic("cannot read #{path}: #{e}")
+    }
+}
+
+fn params_text(ps: [ast.Param]) -> String {
+    string.join(ps.map(fn(p: ast.Param) -> String { unparse.type_ann(p.ann) }), ", ")
+}
+
+fn api_of(m: ast.Module) -> [String] {
+    m.decls.flat_map(fn(d: ast.Decl) -> [String] {
+        case d {
+            ast.Fn(true, n, ps, ret, _, _, _) -> [
+                "fn #{n}(#{params_text(ps)}) -> #{unparse.type_ann(ret)}"
+            ]
+            ast.Extern_Fn(true, n, ps, ret, _, _, _, _) -> [
+                "fn #{n}(#{params_text(ps)}) -> #{unparse.type_ann(ret)}"
+            ]
+            ast.Const(true, n, ann, _, _) -> ["const #{n}: #{unparse.type_ann(ann)}"]
+            ast.Type(true, _, n, gens, vnames, _, _) -> [
+                "type #{n}(#{string.join(gens, ", ")}) #{string.join(vnames, " ")}"
+            ]
+            ast.Type_Alias(true, n, gens, target, _) -> [
+                "type #{n}(#{string.join(gens, ", ")}) = #{unparse.type_ann(target)}"
+            ]
+            _ -> []
+        }
+    })
+        .sort_by(fn(a: String, b: String) -> Bool { a < b })
+}
+
+fn platform_stems() -> [String] {
+    let files = result_ok(file.list_dir("#{home()}/std")).unwrap_or([])
+    let stems = files.flat_map(fn(f: String) -> [String] {
+        PLATFORMS.flat_map(fn(os: String) -> [String] {
+            let suffix = "_#{os}.tody"
+            if f.ends_with(suffix) { [f.substring(0, f.length() - suffix.length())] } else { [] }
+        })
+    })
+    stems.fold([], fn(acc: [String], s: String) -> [String] {
+        if acc.contains(s) { acc } else { [s, ..acc] }
+    })
+}
+
+fn result_ok(r: Result(a, e)) -> Option(a) {
+    case r {
+        Ok(v) -> Some(v)
+        Err(_) -> None
+    }
+}
+
+test "import std/os picks the file of the running platform" {
+    let cfg = driver.new_cfg(home())
+    let path = driver.resolve_import(cfg, ".", "std/os")
+    assert.ok(path.ends_with("std/os_#{driver.host_os()}.tody"), path)
+}
+
+test "a module without a platform file resolves to the plain file" {
+    let cfg = driver.new_cfg(home())
+    assert.ok(driver.resolve_import(cfg, ".", "std/list").ends_with("std/list.tody"), "std/list")
+}
+
+test "every platform module exists for every platform" {
+    let stems = platform_stems()
+    assert.ok(stems.contains("os"), "std/os has platform files")
+    stems.each(fn(stem: String) -> Unit {
+        PLATFORMS.each(fn(os: String) -> Unit {
+            assert.ok(file.exists("#{home()}/std/#{stem}_#{os}.tody"), "std/#{stem}_#{os}.tody")
+        })
+    })
+}
+
+test "platform files export the same API" {
+    platform_stems()
+        .each(fn(stem: String) -> Unit {
+            let apis = PLATFORMS.map(fn(os: String) -> [String] {
+                api_of(parse_file("#{home()}/std/#{stem}_#{os}.tody"))
+            })
+            let first = apis.first().unwrap_or([])
+            assert.ok(first.length() > 0, "std/#{stem} exports something")
+            apis.each(fn(api: [String]) -> Unit { assert.eq(api, first) })
+        })
+}
+
+test "every platform file type-checks on this platform" {
+    platform_stems()
+        .each(fn(stem: String) -> Unit {
+            PLATFORMS.each(fn(os: String) -> Unit {
+                let path = "#{home()}/std/#{stem}_#{os}.tody"
+                assert.eq(process.run("'#{home()}/tody' check '#{path}' >/dev/null 2>&1"), Ok(0))
+            })
+        })
+}

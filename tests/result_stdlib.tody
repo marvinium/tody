@@ -1,0 +1,28 @@
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: 5
+// OUTPUT: 0
+// OUTPUT: 42
+// OUTPUT: true
+
+import std/io
+import std/result
+
+pub fn main() {
+    let _ = io.println(Ok(42).is_ok())
+    let _ = io.println(Err("oops").is_ok())
+
+    let _ = io.println(Ok(42).is_err())
+    let _ = io.println(Err("oops").is_err())
+
+    let _ = io.println(Ok(5).unwrap_or(0))
+    let _ = io.println(Err("x").unwrap_or(0))
+
+    let mapped = Ok(21).map(fn(x) { x * 2 })
+    let _ = io.println(mapped.unwrap_or(0))
+
+    let chained = Err("fail").flat_map(fn(x) { Ok(x + 1) })
+    io.println(chained.is_err())
+}

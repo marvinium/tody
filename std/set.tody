@@ -1,0 +1,72 @@
+import std/dict
+import std/list
+
+pub opaque type Set(a) { Set(items: dict.Dict(a, Unit)) }
+
+fn items(s) {
+    case s { Set(d) -> d }
+}
+
+pub fn new() {
+    Set(dict.new())
+}
+
+pub fn from_list(xs: [a]) -> Set(a) {
+    Set(dict.from_list(xs.map(fn(x) { (x, ()) })))
+}
+
+pub fn to_list(s) {
+    items(s).keys()
+}
+
+pub fn insert(s, x) {
+    Set(items(s).insert(x, ()))
+}
+
+pub fn delete(s, x) {
+    Set(items(s).delete(x))
+}
+
+pub fn contains(s, x) {
+    items(s).has_key(x)
+}
+
+pub fn length(s) {
+    items(s).length()
+}
+
+pub fn is_empty(s) {
+    items(s).is_empty()
+}
+
+pub fn union(a, b) {
+    Set(dict.merge(items(a), items(b)))
+}
+
+pub fn intersection(a, b) {
+    filter(a, fn(x) { contains(b, x) })
+}
+
+pub fn difference(a, b) {
+    filter(a, fn(x) { !contains(b, x) })
+}
+
+pub fn is_subset(a, b) {
+    items(a).fold(true, fn(ok, x, _) { ok and contains(b, x) })
+}
+
+pub fn filter(s, pred) {
+    Set(items(s).filter(fn(x, _) { pred(x) }))
+}
+
+pub fn map(s, f) {
+    from_list(to_list(s).map(f))
+}
+
+pub fn fold(s, init, f) {
+    items(s).fold(init, fn(acc, x, _) { f(acc, x) })
+}
+
+pub fn each(s, f) {
+    items(s).each(fn(x, _) { f(x) })
+}

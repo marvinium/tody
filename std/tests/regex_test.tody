@@ -1,0 +1,140 @@
+import std/assert
+import std/list
+import std/option
+import std/regex
+import std/result
+
+fn re(p) {
+    regex.compile(p).unwrap()
+}
+
+fn texts(p, s) {
+    re(p).find_all(s).map(fn(m) { m.text })
+}
+
+test "literals classes and escapes match as in RE2" {
+    assert.ok(re("abc").is_match("xxabcxx"), "literal")
+    assert.ok(!re("abc").is_match("ab"), "short")
+    assert.eq(texts("[a-c]+", "xabcaxcb"), ["abca", "cb"])
+    assert.eq(texts("[^0-9 ]+", "ab 12 c3"), ["ab", "c"])
+    assert.eq(texts("\\d+", "a1b22c333"), ["1", "22", "333"])
+    assert.eq(texts("\\w+", "hi, there_1!"), ["hi", "there_1"])
+    assert.eq(texts("\\S+", " a  bc "), ["a", "bc"])
+    assert.eq(texts("[\\d.]+", "v1.2.3 x"), ["1.2.3"])
+    assert.eq(texts("a\\.b", "a.b axb"), ["a.b"])
+    assert.eq(texts(".", "a\nb"), ["a", "b"])
+}
+
+test "quantifiers are greedy by default and lazy with a trailing question mark" {
+    assert.eq(re("a+").find("caaat").map(fn(m) { m.text }), Some("aaa"))
+    assert.eq(re("<.+>").find("<a><b>").map(fn(m) { m.text }), Some("<a><b>"))
+    assert.eq(re("<.+?>").find("<a><b>").map(fn(m) { m.text }), Some("<a>"))
+    assert.eq(texts("a{2}", "aaaaa"), ["aa", "aa"])
+    assert.eq(texts("a{2,3}", "aaaaaaa"), ["aaa", "aaa"])
+    assert.eq(texts("a{2,}", "a aa aaaa"), ["aa", "aaaa"])
+    assert.eq(texts("colou?r", "color colour"), ["color", "colour"])
+    assert.eq(texts("x{,2}", "x{,2}"), ["x{,2}"])
+}
+
+test "alternation is leftmost first and groups capture" {
+    assert.eq(re("cat|category").find("category").map(fn(m) { m.text }), Some("cat"))
+    let m = re("(\\w+)@(\\w+)\\.com").find("mail bob@example.com now").unwrap()
+    assert.eq((m.text, m.start, m.end), ("bob@example.com", 5, 20))
+    assert.eq(m.groups, [Some("bob"), Some("example")])
+    assert.eq(re("(a)|(b)").find("b").unwrap().groups, [None, Some("b")])
+    assert.eq(re("(?:ab)+(c)").find("ababc").unwrap().groups, [Some("c")])
+    assert.eq(re("(a*)+").find("b").unwrap().groups, [Some("")])
+}
+
+test "anchors and word boundaries look at the whole input" {
+    assert.ok(re("^ab").is_match("abc") and !re("^ab").is_match("cab"), "bol")
+    assert.ok(re("bc$").is_match("abc") and !re("bc$").is_match("bca"), "eol")
+    assert.eq(texts("\\bcat\\b", "cat concat cat."), ["cat", "cat"])
+    assert.eq(texts("\\Bcat", "cat concat"), ["cat"])
+    assert.eq(re("^$").find_all("").length(), 1)
+}
+
+test "case folding with a leading (?i) flag" {
+    assert.eq(texts("(?i)hello", "Hello HELLO hello"), ["Hello", "HELLO", "hello"])
+    assert.eq(texts("(?i)[a-c]+", "xAbCx"), ["AbC"])
+    assert.ok(!re("(?i)[^a]").is_match("A"), "negated class folds too")
+    assert.eq(texts("(?i)straße", "STRASSE Straße"), ["Straße"])
+}
+
+test "positions are character indices on non-ASCII text" {
+    let m = re("é+").find("caféé!").unwrap()
+    assert.eq((m.start, m.end, m.text), (3, 5, "éé"))
+}
+
+test "find_all skips an empty match right after a match" {
+    assert.eq(re("a*").find_all("baaac").map(fn(m) { (m.start, m.end) }), [(0, 0), (1, 4), (5, 5)])
+    assert.eq(texts("x*", ""), [""])
+}
+
+test "replace is literal and replace_map computes each replacement" {
+    assert.eq(re("\\d+").replace("a1b22c", "#"), "a#b#c")
+    assert.eq(re("o").replace("foo", "$0"), "f$0$0")
+    assert.eq(
+        re("(\\w)(\\w*)")
+            .replace_map("hello big world", fn(m) {
+                m.groups.map(fn(g) { g.unwrap_or("") }).reverse().fold("", fn(acc, g) { acc + g })
+            }),
+        "elloh igb orldw"
+    )
+    assert.eq(re("z").replace("abc", "-"), "abc")
+}
+
+test "split matches Go's Split with a negative count" {
+    assert.eq(re(",\\s*").split("a, b,c,  d"), ["a", "b", "c", "d"])
+    assert.eq(re("a*").split("abaabaccadaaae"), ["", "b", "b", "c", "c", "d", "e"])
+    assert.eq(re(",").split(",a,"), ["", "a", ""])
+    assert.eq(re(",").split(""), [""])
+}
+
+test "compile reports malformed patterns" {
+    assert.eq(regex.compile("(ab"), Err("missing closing )"))
+    assert.eq(regex.compile("ab)"), Err("unexpected ) at position 2"))
+    assert.eq(regex.compile("[ab"), Err("missing closing ]"))
+    assert.eq(regex.compile("*a"), Err("missing argument to repetition operator at position 0"))
+    assert.eq(regex.compile("a**"), Err("repeated repetition operator at position 2"))
+    assert.eq(regex.compile("[z-a]"), Err("invalid character class range"))
+    assert.eq(regex.compile("a{1001}"), Err("repetition count above 1000"))
+    assert.eq(regex.compile("\\q"), Err("invalid escape \\q"))
+    assert.eq(regex.compile("(?=a)"), Err("unsupported group syntax at position 0"))
+}
+
+test "pathological patterns stay linear" {
+    let s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert.ok(!re("(a*)*b").is_match(s), "nested star")
+    assert.ok(!re("(a|aa)+$").is_match(s + "b"), "alternation")
+}
+
+test "named groups are reachable by name and still counted by position" {
+    let m = re("(?<year>\\d{4})-(?P<month>\\d\\d)(?:-(?<day>\\d\\d))?")
+        .find("on 2026-10 ok")
+        .unwrap()
+    assert.eq(
+        (regex.group(m, "year"), regex.group(m, "month"), regex.group(m, "day")),
+        (Some("2026"), Some("10"), None)
+    )
+    assert.eq(regex.group(m, "nope"), None)
+    assert.eq(m.groups, [Some("2026"), Some("10"), None])
+    assert.eq(m.named, [("year", Some("2026")), ("month", Some("10")), ("day", None)])
+}
+
+test "multiline and dotall flags change anchors and dot" {
+    let text = "one\ntwo\nthree"
+    assert.eq(texts("^\\w+$", text), [])
+    assert.eq(texts("(?m)^\\w+$", text), ["one", "two", "three"])
+    assert.eq(texts("o.t", "two\nthree"), [])
+    assert.eq(texts("(?s)o.t", "two\nthree"), ["o\nt"])
+    assert.eq(texts("(?ms)^t.+e$", "x\ntwo\nthree"), ["two\nthree"])
+    assert.eq(texts("(?im)^T\\w+", text), ["two", "three"])
+}
+
+test "malformed names and flags are compile errors" {
+    assert.eq(regex.compile("(?<a>x)(?<a>y)"), Err("duplicate group name a"))
+    assert.eq(regex.compile("(?<1a>x)"), Err("unsupported group syntax at position 0"))
+    assert.eq(regex.compile("(?<=x)"), Err("unsupported group syntax at position 0"))
+    assert.ok(regex.compile("(?x)a").is_err(), "unknown flag")
+}

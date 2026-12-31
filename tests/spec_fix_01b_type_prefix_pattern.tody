@@ -1,0 +1,7 @@
+// ERROR: `Option` is a type, not a module. Constructors are referenced by bare name: write `Some(n)`.
+pub fn f(o: Option(Int)) -> Int {
+    case o {
+        Option.Some(n) -> n
+        None -> 0
+    }
+}

@@ -1,0 +1,54 @@
+// OUTPUT: ok is_some
+// OUTPUT: ok is_none
+// OUTPUT: ok map
+// OUTPUT: ok chain
+// OUTPUT: ok chain none
+// OUTPUT: ok unwrap_or
+// OUTPUT: ok unwrap
+// OUTPUT: ok expect
+// OUTPUT: ok filter
+// OUTPUT: ok or_else
+// OUTPUT: ok fold
+// OUTPUT: ok ok_or
+// OUTPUT: 12/12 option checks passed
+import std/io
+import std/list
+import std/option
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " option checks passed")
+}
+
+pub fn main() {
+    let s = Some(2)
+    let n = None
+    report(
+        [
+            ("is_some", s.is_some() and !n.is_some()),
+            ("is_none", n.is_none() and !s.is_none()),
+            ("map", s.map(fn(x) { x * 10 }) == Some(20) and n.map(fn(x) { x * 10 }) == None),
+            ("chain", s.flat_map(fn(x) { if x > 1 { Some(x - 1) } else { None } }) == Some(1)),
+            ("chain none", n.flat_map(fn(x) { Some(x) }) == None),
+            ("unwrap_or", s.unwrap_or(0) == 2 and n.unwrap_or(0) == 0),
+            ("unwrap", s.unwrap() == 2),
+            ("expect", s.expect("has value") == 2),
+            ("filter", s.filter(fn(x) { x > 1 }) == Some(2) and s.filter(fn(x) { x > 5 }) == None),
+            (
+                "or_else",
+                n.or_else(fn() { Some(9) }) == Some(9) and s.or_else(fn() { Some(9) }) == Some(2)
+            ),
+            (
+                "fold",
+                s.fold("none", fn(x) { string.show(x) }) == "2" and
+                    n.fold("none", fn(x) { string.show(x) }) == "none"
+            ),
+            ("ok_or", s.ok_or("missing") == Ok(2) and n.ok_or("missing") == Err("missing"))
+        ]
+    )
+}

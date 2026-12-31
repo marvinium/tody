@@ -1,0 +1,62 @@
+// OUTPUT: mkdir ok
+// OUTPUT: is_dir true
+// OUTPUT: hello.txt
+// OUTPUT: append ok
+// OUTPUT: hello
+// OUTPUT: world
+// OUTPUT: rename ok
+// OUTPUT: copy ok
+// OUTPUT: cleanup ok
+
+import std/io
+import std/file
+import std/result
+
+pub fn main() {
+    let _ = file.delete("_test_dir_a")
+    let _ = file.delete("_test_dir_a/hello.txt")
+    let _ = file.delete("_test_dir_a/hello2.txt")
+    let _ = file.delete("_test_dir_a/hello3.txt")
+
+    case file.mkdir("_test_dir_a") {
+        Ok(_) -> io.println("mkdir ok")
+        Err(e) -> io.println(e)
+    }
+
+    io.println(if file.is_dir("_test_dir_a") { "is_dir true" } else { "is_dir false" })
+
+    let _ = file.write("_test_dir_a/hello.txt", "hello")
+    let entries = file.list_dir("_test_dir_a").unwrap_or([])
+    case entries {
+        [name, ..rest] -> io.println(name)
+        [] -> io.println("empty")
+    }
+
+    let _ = file.write("_test_dir_a/hello.txt", "hello")
+    case file.append("_test_dir_a/hello.txt", "\nworld") {
+        Ok(_) -> io.println("append ok")
+        Err(e) -> io.println(e)
+    }
+
+    case file.read("_test_dir_a/hello.txt") {
+        Ok(content) -> io.println(content)
+        Err(e) -> io.println(e)
+    }
+
+    case file.rename("_test_dir_a/hello.txt", "_test_dir_a/hello2.txt") {
+        Ok(_) -> io.println("rename ok")
+        Err(e) -> io.println(e)
+    }
+
+    case file.copy("_test_dir_a/hello2.txt", "_test_dir_a/hello3.txt") {
+        Ok(_) -> io.println("copy ok")
+        Err(e) -> io.println(e)
+    }
+
+    let _ = file.delete("_test_dir_a/hello2.txt")
+    let _ = file.delete("_test_dir_a/hello3.txt")
+    case file.delete("_test_dir_a") {
+        Ok(_) -> io.println("cleanup ok")
+        Err(e) -> io.println(e)
+    }
+}

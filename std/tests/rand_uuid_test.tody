@@ -1,0 +1,45 @@
+import std/assert
+import std/bytes
+import std/crypto/rand
+import std/list
+import std/option
+import std/set
+import std/string
+import std/time
+import std/uuid
+
+test "rand bytes returns the requested length and differs between calls" {
+    assert.eq(rand.bytes(0).length(), 0)
+    assert.eq(rand.bytes(1000).length(), 1000)
+    assert.ne(rand.bytes(32), rand.bytes(32))
+}
+
+test "rand int stays in range and covers small ranges" {
+    let draws = list.range(0, 2000).map(fn(_) { rand.int(6) })
+    assert.ok(draws.all(fn(x) { x >= 0 and x < 6 }), "range")
+    assert.eq(set.from_list(draws).length(), 6)
+    let big = rand.int(1000000000000000000000000)
+    assert.ok(big >= 0 and big < 1000000000000000000000000, "big")
+}
+
+fn shape_ok(id: String, version: String) -> Bool {
+    let parts = id.split("-")
+    parts.map(fn(p) { p.length() }) == [8, 4, 4, 4, 12] and
+        id.char_at(14) == Some(version) and
+        ["8", "9", "a", "b"].contains(id.char_at(19).unwrap_or("")) and
+        id == id.to_lower()
+}
+
+test "uuid v4 has the version and variant bits and is unique" {
+    let ids = list.range(0, 500).map(fn(_) { uuid.v4() })
+    assert.ok(ids.all(fn(id) { shape_ok(id, "4") }), "shape")
+    assert.eq(ids.unique().length(), 500)
+}
+
+test "uuid v7 sorts by creation millisecond" {
+    let a = uuid.v7()
+    time.sleep_ms(2)
+    let b = uuid.v7()
+    assert.ok(shape_ok(a, "7") and shape_ok(b, "7"), "shape")
+    assert.eq(a.compare(b), -1)
+}

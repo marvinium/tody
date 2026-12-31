@@ -1,0 +1,25 @@
+// OUTPUT: 5 and 6
+// OUTPUT: user show: 7
+// OUTPUT: 3
+
+import std/io
+
+fn show(n) {
+    "user show: #{n}"
+}
+
+fn concat_all(xs) {
+    3
+}
+
+pub fn main() {
+    let concat_all = 5
+    let shown = fn(x) { x + 1 }
+    io.println("#{concat_all} and #{shown(concat_all)}")
+    io.println(show(7))
+    io.println(main_concat())
+}
+
+fn main_concat() {
+    concat_all([1])
+}

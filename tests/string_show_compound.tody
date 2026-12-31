@@ -1,0 +1,20 @@
+// OUTPUT: [1, 2, 3]
+// OUTPUT: (1, "hi", true)
+// OUTPUT: Some(42)
+// OUTPUT: None
+// OUTPUT: Ok(7)
+// OUTPUT: Err("oops")
+// OUTPUT: [Some(1), None, Some(3)]
+
+import std/io
+import std/string
+
+pub fn main() {
+    io.println(string.show([1, 2, 3]))
+    io.println(string.show((1, "hi", true)))
+    io.println(string.show(Some(42)))
+    io.println(string.show(None))
+    io.println(string.show(Ok(7)))
+    io.println(string.show(Err("oops")))
+    io.println(string.show([Some(1), None, Some(3)]))
+}

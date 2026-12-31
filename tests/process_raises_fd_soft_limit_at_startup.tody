@@ -1,0 +1,31 @@
+// OUTPUT: started under 256, runs with more
+import std/io
+import std/option
+import std/process
+import std/result
+import std/string
+
+pub fn main() {
+    case process.env("TODY_FD_LIMIT_CHILD") {
+        Some(_) -> {
+            let (_, out, _) = process.run_capture("ulimit -S -n").unwrap()
+            io.print(out)
+        }
+        None -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let script = "ulimit -S -n 256 && TODY_FD_LIMIT_CHILD=1 exec \"$0\""
+            let (_, out, err) = process.exec_capture(["sh", "-c", script, exe], "").unwrap()
+            let limit = out.trim()
+            let raised = case limit.parse_int() {
+                Some(n) -> n > 256
+                None -> limit == "unlimited"
+            }
+            let report = if raised {
+                "started under 256, runs with more"
+            } else {
+                "[#{limit}] [#{err}]"
+            }
+            io.println(report)
+        }
+    }
+}

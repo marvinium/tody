@@ -1,0 +1,24 @@
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 3
+// OUTPUT: true
+// OUTPUT: 6
+
+import std/io
+import std/dict
+import std/list
+
+pub fn main() {
+    let empty = dict.new()
+    let _ = io.println(empty.is_empty())
+
+    let d = dict.new().insert("a", 1).insert("b", 2).insert("c", 3)
+    let _ = io.println(d.is_empty())
+
+    let ks = d.keys()
+    let _ = io.println(ks.length())
+    let _ = io.println(ks.any(fn(k) { k == "a" }))
+
+    let vs = d.values()
+    io.println(vs.sum())
+}

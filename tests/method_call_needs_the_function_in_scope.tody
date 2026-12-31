@@ -1,0 +1,8 @@
+// ERROR: no function `map` taking 2 arguments is defined in this module or its imports
+fn f(xs: [Int]) -> [Int] {
+    xs.map(fn(x) { x + 1 })
+}
+
+pub fn main() {
+    let _ = f([1])
+}

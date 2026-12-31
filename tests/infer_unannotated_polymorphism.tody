@@ -1,0 +1,35 @@
+import std/io
+
+fn id(x) {
+    x
+}
+
+fn twice(f, x) {
+    f(f(x))
+}
+
+fn inc(n) {
+    n + 1
+}
+
+fn is_even(n) {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+fn is_odd(n) {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+pub fn main() {
+    io.println(id(7))
+    io.println(id("hello"))
+    io.println(twice(inc, 10))
+    io.println(is_even(10))
+    io.println(is_odd(7))
+}
+
+// OUTPUT: 7
+// OUTPUT: hello
+// OUTPUT: 12
+// OUTPUT: true
+// OUTPUT: true

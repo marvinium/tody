@@ -1,0 +1,6 @@
+// ERROR: unknown name io.println: module 'io' is not imported
+// ERROR: add `import std/io`
+
+pub fn main() {
+    io.println("hi")
+}

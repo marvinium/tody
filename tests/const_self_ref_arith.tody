@@ -1,0 +1,8 @@
+// ERROR: const 'A' has a cyclic initializer
+import std/io
+
+const A: Int = A + 1
+
+pub fn main() {
+    io.println(A)
+}

@@ -1,0 +1,6 @@
+// ERROR: expected ')', got '-'
+
+pub fn main() {
+    let _ = (5
+        - 1)
+}

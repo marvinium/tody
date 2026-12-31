@@ -1,0 +1,16 @@
+// OUTPUT: 30
+// OUTPUT: 15
+
+import std/io
+
+fn apply(f, x) {
+    f(x)
+}
+
+pub fn main() {
+    let result1 = (fn(x: Int) -> Int { x * 3 })(10)
+    io.println(result1)
+
+    let result2 = apply(fn(n) { n + 10 }, 5)
+    io.println(result2)
+}

@@ -1,0 +1,93 @@
+import std/assert
+import std/list
+import markdown
+
+fn same(href: String) -> String {
+    href
+}
+
+fn md(src: String) -> String {
+    markdown.render(src, same)
+}
+
+test "paragraph lines join and inline code, bold, emphasis and links render" {
+    assert.eq(
+        md("Use `a < b` and **bold** with *em*\nand [SPEC](SPEC.md)."),
+        "<p>Use <code>a &lt; b</code> and <strong>bold</strong> with <em>em</em>\nand <a href=\"SPEC.md\">SPEC</a>.</p>",
+    )
+}
+
+test "a lone star, an unclosed backquote and escapes stay literal" {
+    assert.eq(md("a * b, `open, \\*x\\*"), "<p>a * b, `open, *x*</p>")
+}
+
+test "headings get slug ids and an anchor link" {
+    assert.eq(
+        md("## 1.2 Types (SPEC §2)"),
+        "<h2 id=\"12-types-spec-2\"><a class=\"anchor\" href=\"#12-types-spec-2\">1.2 Types (SPEC §2)</a></h2>"
+    )
+}
+
+test "headings skip lines inside code fences" {
+    assert.eq(
+        markdown.headings("# T\n```\n## not\n```\n## Yes `x`").map(fn(h) { h.id }),
+        ["t", "yes-x"]
+    )
+}
+
+test "fenced tody code is highlighted and output blocks are escaped" {
+    assert.eq(
+        md("```tody\nlet x = 1\n```"),
+        "<pre class=\"code\"><code><span class=\"k\">let</span> x = <span class=\"n\">1</span></code></pre>"
+    )
+    assert.eq(md("```output\n<a>\n```"), "<pre class=\"output\"><code>&lt;a&gt;</code></pre>")
+}
+
+test "tight lists render items without paragraphs and nest by indentation" {
+    assert.eq(
+        md("- one\n  more\n- two\n  - inner\n\nafter"),
+        "<ul>\n<li>one\nmore</li>\n<li>two\n<ul>\n<li>inner</li>\n</ul></li>\n</ul>\n<p>after</p>",
+    )
+}
+
+test "ordered lists use their content width for continuation lines" {
+    assert.eq(
+        md("1. first\n   cont\n2. second"),
+        "<ol>\n<li>first\ncont</li>\n<li>second</li>\n</ol>"
+    )
+}
+
+test "tables split cells outside inline code and keep escaped pipes" {
+    assert.eq(
+        md("| A | B |\n|---|---|\n| `a | b` | x \\| y |"),
+        "<div class=\"table\"><table>\n<thead><tr><th>A</th><th>B</th></tr></thead>\n<tbody>\n<tr><td><code>a | b</code></td><td>x | y</td></tr>\n</tbody>\n</table></div>",
+    )
+}
+
+test "block quotes render their content as blocks" {
+    assert.eq(
+        md("> quoted `x`\n> more"),
+        "<blockquote>\n<p>quoted <code>x</code>\nmore</p>\n</blockquote>"
+    )
+}
+
+test "links pass through the rewrite function" {
+    assert.eq(markdown.render("[t](a.md)", fn(h) { h + "!" }), "<p><a href=\"a.md!\">t</a></p>")
+}
+
+test "a double-backtick code span holds single backticks and drops one padding space" {
+    assert.eq(md("raw `` `say` `` here"), "<p>raw <code>`say`</code> here</p>")
+    assert.eq(md("``a`b``"), "<p><code>a`b</code></p>")
+}
+
+test "an unmatched backtick run stays literal" {
+    assert.eq(md("``open"), "<p>``open</p>")
+}
+
+test "a lone question mark in a heading is spelled out in its slug" {
+    assert.eq(markdown.slug("The ? operator"), "the-question-mark-operator")
+}
+
+test "an arrow in inline code is kept on one line" {
+    assert.eq(md("`f(x) -> Int`"), "<p><code>f(x) <span class=\"nb\">-&gt;</span> Int</code></p>")
+}

@@ -1,0 +1,29 @@
+import std/io
+import std/json
+import std/list
+import std/option
+
+const INPUT: String = `{"user": {"name": "lin", "admin": true}, "scores": [3, 9, 4]}`
+
+fn as_int(j: json.Json) -> Int {
+    case j {
+        json.Int(n) -> n
+        _ -> 0
+    }
+}
+
+fn summary(text: String) -> Result(String, String) {
+    let doc = json.decode(text)?
+    let name = doc.path_str("user.name").ok_or("missing user.name")?
+    let admin = doc.path_bool("user.admin").ok_or("missing user.admin")?
+    let scores = doc.get_array("scores").ok_or("missing scores")?
+    let total = scores.map(as_int).sum()
+    Ok("#{name} admin=#{admin} total=#{total}")
+}
+
+pub fn main() {
+    case summary(INPUT) {
+        Ok(s) -> io.println(s)
+        Err(e) -> io.println("error: #{e}")
+    }
+}

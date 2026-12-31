@@ -1,0 +1,56 @@
+// OUTPUT: 0
+// OUTPUT: 500000500000
+// OUTPUT: 1
+// OUTPUT: 0
+
+import std/io
+
+type Step { Stop, Continue }
+
+fn count_via_case(n) {
+    case if n == 0 {
+        Stop
+    } else {
+        Continue
+    } {
+        Stop -> 0
+        Continue -> count_via_case(n - 1)
+    }
+}
+
+fn sum_via_case(n, acc) {
+    case if n == 0 {
+        Stop
+    } else {
+        Continue
+    } {
+        Stop -> acc
+        Continue -> sum_via_case(n - 1, acc + n)
+    }
+}
+
+fn nested(n, acc) {
+    case if n == 0 {
+        Stop
+    } else {
+        Continue
+    } {
+        Stop -> acc
+        Continue -> { if n > 0 { nested(n - 1, acc + 1) } else { acc } }
+    }
+}
+
+fn last_int(xs) {
+    case xs {
+        [] -> 0
+        [x] -> x
+        [_h, ..rest] -> last_int(rest)
+    }
+}
+
+pub fn main() {
+    io.println(count_via_case(1000000))
+    io.println(sum_via_case(1000000, 0))
+    io.println(nested(1000000, 0) - 999999)
+    io.println(last_int([1, 2, 3, 0]))
+}

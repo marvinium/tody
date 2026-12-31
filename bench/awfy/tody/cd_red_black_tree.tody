@@ -1,0 +1,372 @@
+import std/array
+
+pub type Color { Red, Black }
+
+pub type Node(k, v) = { key: k, value: v, left: Int, right: Int, parent: Int, color: Color }
+
+pub type Tree(k, v) = { root: Int, nodes: array.Array(Node(k, v)) }
+
+pub type Entry(k, v) = { key: k, value: v }
+
+type InsertResult(v) { NewEntry(new_node: Int), ExistingEntry(old_value: v) }
+
+const NIL = -1
+
+pub fn new() -> Tree(k, v) {
+    { root: NIL, nodes: array.from_list([]) }
+}
+
+fn new_node(t: Tree(k, v), key: k, value: v) -> (Int, Tree(k, v)) {
+    let z = t.nodes.length()
+    (z, {
+        ..t,
+        nodes: t.nodes.push({ key, value, left: NIL, right: NIL, parent: NIL, color: Red })
+    })
+}
+
+fn node(t: Tree(k, v), i: Int) -> Node(k, v) {
+    case t.nodes.get(i) {
+        Some(n) -> n
+        None -> panic("red-black tree node id out of range")
+    }
+}
+
+fn left(t: Tree(k, v), i: Int) -> Int {
+    node(t, i).left
+}
+
+fn right(t: Tree(k, v), i: Int) -> Int {
+    node(t, i).right
+}
+
+fn parent(t: Tree(k, v), i: Int) -> Int {
+    node(t, i).parent
+}
+
+fn color(t: Tree(k, v), i: Int) -> Color {
+    node(t, i).color
+}
+
+fn set_left(t: Tree(k, v), i: Int, l: Int) -> Tree(k, v) {
+    { ..t, nodes: t.nodes.set(i, { ..node(t, i), left: l }) }
+}
+
+fn set_right(t: Tree(k, v), i: Int, r: Int) -> Tree(k, v) {
+    { ..t, nodes: t.nodes.set(i, { ..node(t, i), right: r }) }
+}
+
+fn set_parent(t: Tree(k, v), i: Int, p: Int) -> Tree(k, v) {
+    { ..t, nodes: t.nodes.set(i, { ..node(t, i), parent: p }) }
+}
+
+fn set_color(t: Tree(k, v), i: Int, c: Color) -> Tree(k, v) {
+    { ..t, nodes: t.nodes.set(i, { ..node(t, i), color: c }) }
+}
+
+fn set_value(t: Tree(k, v), i: Int, value: v) -> Tree(k, v) {
+    { ..t, nodes: t.nodes.set(i, { ..node(t, i), value: value }) }
+}
+
+fn tree_minimum(t: Tree(k, v), x: Int) -> Int {
+    if left(t, x) != NIL { tree_minimum(t, left(t, x)) } else { x }
+}
+
+fn successor_climb(t: Tree(k, v), x: Int, y: Int) -> Int {
+    if y != NIL and x == right(t, y) { successor_climb(t, y, parent(t, y)) } else { y }
+}
+
+fn successor(t: Tree(k, v), x: Int) -> Int {
+    if right(t, x) != NIL {
+        tree_minimum(t, right(t, x))
+    } else {
+        successor_climb(t, x, parent(t, x))
+    }
+}
+
+fn put_fixup(t: Tree(k, v), x: Int) -> Tree(k, v) {
+    if x != t.root and color(t, parent(t, x)) == Red {
+        if parent(t, x) == left(t, parent(t, parent(t, x))) {
+            let y = right(t, parent(t, parent(t, x)))
+            if y != NIL and color(t, y) == Red {
+                let t = set_color(t, parent(t, x), Black)
+                let t = set_color(t, y, Black)
+                let t = set_color(t, parent(t, parent(t, x)), Red)
+                put_fixup(t, parent(t, parent(t, x)))
+            } else {
+                let (x, t) = if x == right(t, parent(t, x)) {
+                    let x = parent(t, x)
+                    let (_, t) = left_rotate(t, x)
+                    (x, t)
+                } else {
+                    (x, t)
+                }
+                let t = set_color(t, parent(t, x), Black)
+                let t = set_color(t, parent(t, parent(t, x)), Red)
+                let (_, t) = right_rotate(t, parent(t, parent(t, x)))
+                put_fixup(t, x)
+            }
+        } else {
+            let y = left(t, parent(t, parent(t, x)))
+            if y != NIL and color(t, y) == Red {
+                let t = set_color(t, parent(t, x), Black)
+                let t = set_color(t, y, Black)
+                let t = set_color(t, parent(t, parent(t, x)), Red)
+                put_fixup(t, parent(t, parent(t, x)))
+            } else {
+                let (x, t) = if x == left(t, parent(t, x)) {
+                    let x = parent(t, x)
+                    let (_, t) = right_rotate(t, x)
+                    (x, t)
+                } else {
+                    (x, t)
+                }
+                let t = set_color(t, parent(t, x), Black)
+                let t = set_color(t, parent(t, parent(t, x)), Red)
+                let (_, t) = left_rotate(t, parent(t, parent(t, x)))
+                put_fixup(t, x)
+            }
+        }
+    } else {
+        t
+    }
+}
+
+pub fn put(t: Tree(k, v), compare: fn(k, k) -> Int, key: k, value: v) -> (Option(v), Tree(k, v)) {
+    let (insertion_result, t) = tree_insert(t, compare, key, value)
+    case insertion_result {
+        ExistingEntry(old_value) -> (Some(old_value), t)
+        NewEntry(x) -> {
+            let t = put_fixup(t, x)
+            (None, set_color(t, t.root, Black))
+        }
+    }
+}
+
+pub fn remove(t: Tree(k, v), compare: fn(k, k) -> Int, key: k) -> (Option(v), Tree(k, v)) {
+    let z = find_node(t, compare, key, t.root)
+    if z == NIL {
+        (None, t)
+    } else {
+        let y = if left(t, z) == NIL or right(t, z) == NIL { z } else { successor(t, z) }
+        let x = if left(t, y) != NIL { left(t, y) } else { right(t, y) }
+        let (t, x_parent) = if x != NIL {
+            let t = set_parent(t, x, parent(t, y))
+            (t, parent(t, x))
+        } else {
+            (t, parent(t, y))
+        }
+        let t = if parent(t, y) == NIL {
+            { ..t, root: x }
+        } else if y == left(t, parent(t, y)) {
+            set_left(t, parent(t, y), x)
+        } else {
+            set_right(t, parent(t, y), x)
+        }
+        let t = if y != z {
+            let t = if color(t, y) == Black { remove_fixup(t, x, x_parent) } else { t }
+            let t = set_parent(t, y, parent(t, z))
+            let t = set_color(t, y, color(t, z))
+            let t = set_left(t, y, left(t, z))
+            let t = set_right(t, y, right(t, z))
+            let t = if left(t, z) != NIL { set_parent(t, left(t, z), y) } else { t }
+            let t = if right(t, z) != NIL { set_parent(t, right(t, z), y) } else { t }
+            if parent(t, z) != NIL {
+                if left(t, parent(t, z)) == z {
+                    set_left(t, parent(t, z), y)
+                } else {
+                    set_right(t, parent(t, z), y)
+                }
+            } else {
+                { ..t, root: y }
+            }
+        } else if color(t, y) == Black {
+            remove_fixup(t, x, x_parent)
+        } else {
+            t
+        }
+        (Some(node(t, z).value), t)
+    }
+}
+
+pub fn get(t: Tree(k, v), compare: fn(k, k) -> Int, key: k) -> Option(v) {
+    let n = find_node(t, compare, key, t.root)
+    if n == NIL { None } else { Some(node(t, n).value) }
+}
+
+fn for_each_from(t: Tree(k, v), current: Int, acc: a, f: fn(a, Entry(k, v)) -> a) -> a {
+    if current != NIL {
+        let n = node(t, current)
+        let acc = f(acc, { key: n.key, value: n.value })
+        for_each_from(t, successor(t, current), acc, f)
+    } else {
+        acc
+    }
+}
+
+pub fn for_each(t: Tree(k, v), init: a, f: fn(a, Entry(k, v)) -> a) -> a {
+    if t.root == NIL { init } else { for_each_from(t, tree_minimum(t, t.root), init, f) }
+}
+
+fn find_node(t: Tree(k, v), compare: fn(k, k) -> Int, key: k, current: Int) -> Int {
+    if current != NIL {
+        let comparison_result = compare(key, node(t, current).key)
+        if comparison_result == 0 {
+            current
+        } else if comparison_result < 0 {
+            find_node(t, compare, key, left(t, current))
+        } else {
+            find_node(t, compare, key, right(t, current))
+        }
+    } else {
+        NIL
+    }
+}
+
+fn tree_insert_descend(
+    t: Tree(k, v),
+    compare: fn(k, k) -> Int,
+    key: k,
+    value: v,
+    y: Int,
+    x: Int
+) -> (InsertResult(v), Tree(k, v)) {
+    if x != NIL {
+        let comparison_result = compare(key, node(t, x).key)
+        if comparison_result < 0 {
+            tree_insert_descend(t, compare, key, value, x, left(t, x))
+        } else if comparison_result > 0 {
+            tree_insert_descend(t, compare, key, value, x, right(t, x))
+        } else {
+            let old_value = node(t, x).value
+            (ExistingEntry(old_value), set_value(t, x, value))
+        }
+    } else {
+        let (z, t) = new_node(t, key, value)
+        let t = set_parent(t, z, y)
+        let t = if y == NIL {
+            { ..t, root: z }
+        } else if compare(key, node(t, y).key) < 0 {
+            set_left(t, y, z)
+        } else {
+            set_right(t, y, z)
+        }
+        (NewEntry(z), t)
+    }
+}
+
+fn tree_insert(
+    t: Tree(k, v),
+    compare: fn(k, k) -> Int,
+    key: k,
+    value: v
+) -> (InsertResult(v), Tree(k, v)) {
+    tree_insert_descend(t, compare, key, value, NIL, t.root)
+}
+
+fn left_rotate(t: Tree(k, v), x: Int) -> (Int, Tree(k, v)) {
+    let y = right(t, x)
+    let t = set_right(t, x, left(t, y))
+    let t = if left(t, y) != NIL { set_parent(t, left(t, y), x) } else { t }
+    let t = set_parent(t, y, parent(t, x))
+    let t = if parent(t, x) == NIL {
+        { ..t, root: y }
+    } else if x == left(t, parent(t, x)) {
+        set_left(t, parent(t, x), y)
+    } else {
+        set_right(t, parent(t, x), y)
+    }
+    let t = set_left(t, y, x)
+    let t = set_parent(t, x, y)
+    (y, t)
+}
+
+fn right_rotate(t: Tree(k, v), y: Int) -> (Int, Tree(k, v)) {
+    let x = left(t, y)
+    let t = set_left(t, y, right(t, x))
+    let t = if right(t, x) != NIL { set_parent(t, right(t, x), y) } else { t }
+    let t = set_parent(t, x, parent(t, y))
+    let t = if parent(t, y) == NIL {
+        { ..t, root: x }
+    } else if y == left(t, parent(t, y)) {
+        set_left(t, parent(t, y), x)
+    } else {
+        set_right(t, parent(t, y), x)
+    }
+    let t = set_right(t, x, y)
+    let t = set_parent(t, y, x)
+    (x, t)
+}
+
+fn is_black(t: Tree(k, v), i: Int) -> Bool {
+    i == NIL or color(t, i) == Black
+}
+
+fn remove_fixup(t: Tree(k, v), x: Int, x_parent: Int) -> Tree(k, v) {
+    if x != t.root and is_black(t, x) {
+        if x == left(t, x_parent) {
+            let w = right(t, x_parent)
+            let (w, t) = if color(t, w) == Red {
+                let t = set_color(t, w, Black)
+                let t = set_color(t, x_parent, Red)
+                let (_, t) = left_rotate(t, x_parent)
+                (right(t, x_parent), t)
+            } else {
+                (w, t)
+            }
+            if is_black(t, left(t, w)) and is_black(t, right(t, w)) {
+                let t = set_color(t, w, Red)
+                let x = x_parent
+                remove_fixup(t, x, parent(t, x))
+            } else {
+                let (w, t) = if is_black(t, right(t, w)) {
+                    let t = set_color(t, left(t, w), Black)
+                    let t = set_color(t, w, Red)
+                    let (_, t) = right_rotate(t, w)
+                    (right(t, x_parent), t)
+                } else {
+                    (w, t)
+                }
+                let t = set_color(t, w, color(t, x_parent))
+                let t = set_color(t, x_parent, Black)
+                let t = if right(t, w) != NIL { set_color(t, right(t, w), Black) } else { t }
+                let (_, t) = left_rotate(t, x_parent)
+                let x = t.root
+                remove_fixup(t, x, parent(t, x))
+            }
+        } else {
+            let w = left(t, x_parent)
+            let (w, t) = if color(t, w) == Red {
+                let t = set_color(t, w, Black)
+                let t = set_color(t, x_parent, Red)
+                let (_, t) = right_rotate(t, x_parent)
+                (left(t, x_parent), t)
+            } else {
+                (w, t)
+            }
+            if is_black(t, right(t, w)) and is_black(t, left(t, w)) {
+                let t = set_color(t, w, Red)
+                let x = x_parent
+                remove_fixup(t, x, parent(t, x))
+            } else {
+                let (w, t) = if is_black(t, left(t, w)) {
+                    let t = set_color(t, right(t, w), Black)
+                    let t = set_color(t, w, Red)
+                    let (_, t) = left_rotate(t, w)
+                    (left(t, x_parent), t)
+                } else {
+                    (w, t)
+                }
+                let t = set_color(t, w, color(t, x_parent))
+                let t = set_color(t, x_parent, Black)
+                let t = if left(t, w) != NIL { set_color(t, left(t, w), Black) } else { t }
+                let (_, t) = right_rotate(t, x_parent)
+                let x = t.root
+                remove_fixup(t, x, parent(t, x))
+            }
+        }
+    } else if x != NIL {
+        set_color(t, x, Black)
+    } else {
+        t
+    }
+}

@@ -1,0 +1,33 @@
+// OUTPUT: 15
+// OUTPUT: 50
+// OUTPUT: 6
+// OUTPUT: 25
+// OUTPUT: 30
+
+import std/io
+
+fn make_two() {
+    let n = 5
+    (fn(x) { x + n }, fn(x) { x * n })
+}
+
+fn make_three(base) {
+    (fn(x) { x + base }, fn(x) { x * base }, fn(x) { x - base })
+}
+
+pub fn main() {
+    case make_two() {
+        (add5, mul5) -> {
+            io.println(add5(10))
+            io.println(mul5(10))
+            io.println(add5(1))
+        }
+    }
+
+    case make_three(5) {
+        (add, mul, sub) -> {
+            io.println(mul(5))
+            io.println(add(25))
+        }
+    }
+}

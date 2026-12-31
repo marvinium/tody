@@ -1,0 +1,9 @@
+// ERROR: error[non_exhaustive_case]: `case` on `(Move, Move)` does not cover `(Paper, Scissors)`. Add an arm for it.
+type Move { Rock, Paper, Scissors }
+
+pub fn outcome(a: Move, b: Move) -> Int {
+    case a, b {
+        Rock, _ | Scissors, _ -> 0
+        Paper, Rock | Paper, Paper -> 1
+    }
+}

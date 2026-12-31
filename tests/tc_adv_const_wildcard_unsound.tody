@@ -1,0 +1,8 @@
+// ERROR: const type annotation may not contain '_'
+import std/process
+
+const X: _ = 5
+
+pub fn main() {
+    process.exit(X)
+}

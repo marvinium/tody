@@ -1,0 +1,21 @@
+import std/io
+
+type Move { Rock, Paper, Scissors }
+
+fn winner(a: Move, b: Move) -> String {
+    case a, b {
+        Rock, Scissors -> "player 1"
+        Paper, Rock -> "player 1"
+        Scissors, Paper -> "player 1"
+        Rock, Paper -> "player 2"
+        Paper, Scissors -> "player 2"
+        Scissors, Rock -> "player 2"
+        _, _ -> "draw"
+    }
+}
+
+pub fn main() {
+    io.println(winner(Rock, Scissors))
+    io.println(winner(Paper, Scissors))
+    io.println(winner(Paper, Paper))
+}

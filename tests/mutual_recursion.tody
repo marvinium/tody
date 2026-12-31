@@ -1,0 +1,17 @@
+// OUTPUT: true
+// OUTPUT: false
+
+import std/io
+
+fn is_even(n) {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+fn is_odd(n) {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+pub fn main() {
+    let _ = io.println(is_even(1000000))
+    io.println(is_odd(1000000))
+}

@@ -1,0 +1,24 @@
+// OUTPUT: name = 'O''Brien'
+// OUTPUT: age = 42
+// OUTPUT: note LIKE '%100\%%' ESCAPE '\'
+// OUTPUT: path LIKE '%a\\b\_c%' ESCAPE '\'
+// OUTPUT:  WHERE name = 'O''Brien' AND age = 42
+// OUTPUT: empty=
+
+import std/io
+import std/sql
+import std/string
+
+pub fn main() {
+    let c1 = sql.eq_str("name", "O'Brien")
+    let c2 = sql.eq_int("age", 42)
+    io.println(sql.where_and([c1]).substring(7, sql.where_and([c1]).length()))
+    io.println(sql.where_and([c2]).substring(7, sql.where_and([c2]).length()))
+    let l1 = sql.where_and([sql.like("note", "100%")])
+    io.println(l1.substring(7, l1.length()))
+    let l2 = sql.where_and([sql.like("path", "a\\b_c")])
+    io.println(l2.substring(7, l2.length()))
+    io.println(sql.where_and([c1, c2]))
+    io.print("empty=")
+    io.println(sql.where_and([]))
+}

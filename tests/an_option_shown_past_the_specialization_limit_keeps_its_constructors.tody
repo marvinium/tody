@@ -1,0 +1,21 @@
+// OUTPUT: Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(1))))))))))))))))))))))))))))))
+// OUTPUT: None
+// OUTPUT: [None]
+// OUTPUT: [[None]]
+import std/io
+
+fn nest(x: a, n: Int) -> String {
+    if n == 0 { "#{x}" } else { nest(Some(x), n - 1) }
+}
+
+fn show_all(x: a, n: Int) -> Unit {
+    if n > 0 {
+        io.println(x)
+        show_all([x], n - 1)
+    }
+}
+
+pub fn main() {
+    io.println(nest(1, 30))
+    show_all(None, 3)
+}

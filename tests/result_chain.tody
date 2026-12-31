@@ -1,0 +1,54 @@
+// OUTPUT: Test 1 - Success:
+// OUTPUT: 10
+// OUTPUT: Test 2 - Error:
+// OUTPUT: Division by zero
+// OUTPUT: Test 3 - Error:
+// OUTPUT: Division by zero
+
+import std/io
+import std/result
+
+fn divide(a, b) {
+    if b == 0 { Err("Division by zero") } else { Ok(a / b) }
+}
+
+pub fn main() {
+    let r1 = divide(100, 10).flat_map(fn(x) { divide(x, 2) }).map(fn(y) { y * 2 })
+
+    case r1 {
+        Ok(value) -> {
+            io.println("Test 1 - Success:")
+            io.println(value)
+        }
+        Err(error) -> {
+            io.println("Test 1 - Error:")
+            io.println(error)
+        }
+    }
+
+    let r2 = divide(100, 0).flat_map(fn(x) { divide(x, 2) }).map(fn(y) { y * 2 })
+
+    case r2 {
+        Ok(value) -> {
+            io.println("Test 2 - Success:")
+            io.println(value)
+        }
+        Err(error) -> {
+            io.println("Test 2 - Error:")
+            io.println(error)
+        }
+    }
+
+    let r3 = divide(100, 10).flat_map(fn(x) { divide(x, 0) }).map(fn(y) { y * 2 })
+
+    case r3 {
+        Ok(value) -> {
+            io.println("Test 3 - Success:")
+            io.println(value)
+        }
+        Err(error) -> {
+            io.println("Test 3 - Error:")
+            io.println(error)
+        }
+    }
+}

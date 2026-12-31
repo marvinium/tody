@@ -1,0 +1,6 @@
+// ERROR: infinite type
+fn f(x: Int) {
+    f
+}
+
+pub fn main() { }

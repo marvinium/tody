@@ -1,0 +1,38 @@
+// OUTPUT: Write successful ✓
+// OUTPUT: File exists ✓
+// OUTPUT: Read successful:
+// OUTPUT: Hello, Tody!
+// OUTPUT: Correctly failed with error ✓
+// OUTPUT: No such file or directory
+
+import std/io
+import std/file
+
+pub fn main() {
+    let write_result = file.write("test_output.txt", "Hello, Tody!")
+    case write_result {
+        Ok(value) -> io.println("Write successful ✓")
+        Err(error) -> io.println(error)
+    }
+
+    let exists = file.exists("test_output.txt")
+    if exists { io.println("File exists ✓") }
+
+    let read_result = file.read("test_output.txt")
+    case read_result {
+        Ok(value) -> {
+            io.println("Read successful:")
+            io.println(value)
+        }
+        Err(error) -> io.println(error)
+    }
+
+    let fail_result = file.read("nonexistent.txt")
+    case fail_result {
+        Ok(value) -> io.println("Should not succeed")
+        Err(error) -> {
+            io.println("Correctly failed with error ✓")
+            io.println(error)
+        }
+    }
+}

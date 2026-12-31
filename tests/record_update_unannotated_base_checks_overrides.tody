@@ -1,0 +1,11 @@
+// ERROR: type mismatch
+
+type P = { errors: Int, name: String }
+
+fn with_errors(p) {
+    { ..p, errors: "x" }
+}
+
+pub fn main() {
+    let _ = with_errors({ errors: 1, name: "a" })
+}

@@ -1,0 +1,53 @@
+// OUTPUT: [-3, 0, 7, 19, 42, 55, 100]
+// OUTPUT: [100, 55, 42, 19, 7, 0, -3]
+// OUTPUT: calls>0=true
+// OUTPUT: found=19
+// OUTPUT: missing=true
+
+import std/io
+import std/list
+import std/bytes
+
+extern "c" fn qsort(base: Bytes, n: Int, size: Int, cmp: fn(Ptr, Ptr) -> CInt) -> Unit
+
+extern "c" fn bsearch(key: Bytes, base: Bytes, n: Int, size: Int, cmp: fn(Ptr, Ptr) -> CInt) -> Ptr
+
+fn pack(xs) {
+    let b = bytes.new(xs.length() * 8)
+    list.range(0, xs.length()).zip(xs).each(fn(p) { bytes.write_i64(b, p.0 * 8, p.1) })
+    b
+}
+
+fn unpack(b) {
+    list.range(0, bytes.length(b) / 8).map(fn(i) { bytes.read_i64(b, i * 8) })
+}
+
+fn at(p) {
+    bytes.read_i64(bytes.from_ptr(p, 8), 0)
+}
+
+fn sorted(xs, ascending) {
+    let b = pack(xs)
+    qsort(b, xs.length(), 8, fn(x, y) {
+        let d = if ascending { at(x) - at(y) } else { at(y) - at(x) }
+        if d < 0 { -1 } else if d > 0 { 1 } else { 0 }
+    })
+    unpack(b)
+}
+
+pub fn main() {
+    let xs = [42, 7, 19, -3, 100, 0, 55]
+    io.println(sorted(xs, true))
+    io.println(sorted(xs, false))
+    let base = pack(sorted(xs, true))
+    let calls = bytes.new(8)
+    let cmp = fn(k, e) {
+        bytes.write_i64(calls, 0, bytes.read_i64(calls, 0) + 1)
+        let d = at(k) - at(e)
+        if d < 0 { -1 } else if d > 0 { 1 } else { 0 }
+    }
+    let found = bsearch(pack([19]), base, 7, 8, cmp)
+    io.println("calls>0=#{bytes.read_i64(calls, 0) > 0}")
+    io.println("found=#{at(found)}")
+    io.println("missing=#{bytes.is_null(bsearch(pack([5]), base, 7, 8, cmp))}")
+}

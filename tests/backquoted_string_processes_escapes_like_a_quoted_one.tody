@@ -1,0 +1,16 @@
+// OUTPUT: 3
+// OUTPUT: true
+// OUTPUT: say "hi"
+// OUTPUT: two
+// OUTPUT: lines
+
+import std/io
+import std/string
+
+pub fn main() {
+    io.println(`a\nb`.length())
+    io.println(`tab\there` == "tab\there")
+    io.println(`say "hi"`)
+    io.println(`two
+lines`)
+}

@@ -1,0 +1,22 @@
+import std/io
+import std/string
+
+fn runs(cs: [String], cur: String, n: Int, acc: String) -> String {
+    case cs {
+        [] -> if n == 0 { acc } else { acc + "#{cur}#{n}" }
+        [c, ..rest] if c == cur -> runs(rest, cur, n + 1, acc)
+        [c, ..rest] -> {
+            let flushed = if n == 0 { acc } else { acc + "#{cur}#{n}" }
+            runs(rest, c, 1, flushed)
+        }
+    }
+}
+
+fn encode(s: String) -> String {
+    runs(s.chars(), "", 0, "")
+}
+
+pub fn main() {
+    io.println(encode("aaabccdddd"))
+    io.println(encode("xyz"))
+}

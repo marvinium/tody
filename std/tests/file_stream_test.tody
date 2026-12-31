@@ -1,0 +1,97 @@
+import std/assert
+import std/bytes
+import std/file
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+fn tmp(name: String) -> String {
+    "#{process.env("TMPDIR").unwrap_or("/tmp/")}/tody-stream-#{process.pid()}-#{name}"
+}
+
+fn lines_of(path) {
+    file.fold_lines(path, [], fn(acc, l) { [l, ..acc] }).map(fn(xs) { xs.reverse() })
+}
+
+test "fold_lines reads every line including a last one without newline" {
+    let p = tmp("lines")
+    let _ = file.write(p, "a\nbb\n\nccc")
+    assert.eq(lines_of(p), Ok(["a", "bb", "", "ccc"]))
+    let _ = file.write(p, "x\r\ny\n")
+    assert.eq(lines_of(p), Ok(["x\r", "y"]))
+    let _ = file.write(p, "")
+    assert.eq(lines_of(p), Ok([]))
+    let _ = file.delete(p)
+}
+
+test "each_line visits lines in order and missing files are Err" {
+    let p = tmp("each")
+    let _ = file.write(p, "1\n2\n3\n")
+    let total = file.fold_lines(p, 0, fn(n, l) { n + l.parse_int().unwrap_or(0) })
+    assert.eq(total, Ok(6))
+    assert.eq(file.each_line(p, fn(l) { assert.ok(l.length() == 1, l) }), Ok(()))
+    assert.ok(file.each_line(tmp("missing"), fn(_) { () }).is_err(), "missing")
+    let _ = file.delete(p)
+}
+
+test "a writer writes text and bytes and with_appender keeps old content" {
+    let p = tmp("write")
+    let r = file.with_writer(p, fn(w) {
+        w.write_string("héllo ")
+        w.write_bytes(bytes.from_string("world"))
+        w.flush()
+        42
+    })
+    assert.eq(r, Ok(42))
+    let _ = file.with_appender(p, fn(w) { w.write_string("!\n") })
+    assert.eq(file.read(p), Ok("héllo world!\n"))
+    let _ = file.delete(p)
+}
+
+test "read_bytes returns short reads near the end and empty at the end" {
+    let p = tmp("bytes")
+    let _ = file.write(p, "abcde")
+    let got = file.with_reader(p, fn(r) {
+        [r.read_bytes(3), r.read_bytes(3), r.read_bytes(3)].map(bytes.length)
+    })
+    assert.eq(got, Ok([3, 2, 0]))
+    let mixed = file.with_reader(p, fn(r) {
+        (r.read_bytes(2).to_string(), r.read_line(), r.read_line())
+    })
+    assert.eq(mixed, Ok(("ab", Some("cde"), None)))
+    let rest = file.with_reader(p, fn(r) {
+        let _ = r.read_bytes(1)
+        r.read_all()
+    })
+    assert.eq(rest, Ok("bcde"))
+    let _ = file.delete(p)
+}
+
+test "binary files round trip every byte value exactly" {
+    let p = tmp("binary")
+    let data = bytes.from_list(list.range(0, 256).append(list.range(0, 256).reverse()))
+    assert.eq(file.write_bytes_all(p, data), Ok(()))
+    assert.eq(file.read_bytes_all(p), Ok(data))
+    let big = bytes.new(300000)
+    bytes.fill(big, 7, 0, 300000)
+    let _ = file.write_bytes_all(p, big)
+    assert.eq(file.read_bytes_all(p).map(bytes.length), Ok(300000))
+    let _ = file.delete(p)
+}
+
+test "open failures are Err and readers show as <reader>" {
+    assert.ok(file.with_reader(tmp("nope"), fn(_) { () }).is_err(), "missing")
+    assert.ok(file.with_writer("/nonexistent-dir/x", fn(_) { () }).is_err(), "bad dir")
+    let p = tmp("show")
+    let _ = file.write(p, "")
+    assert.eq(file.with_reader(p, fn(r) { "#{r}" }), Ok("<reader>"))
+    let _ = file.delete(p)
+}
+
+test "the whole-file readers report a read that fails after opening as Err" {
+    assert.eq(file.fold_lines("/tmp", 0, fn(n, _line) { n + 1 }), Err("Is a directory"))
+    assert.eq(file.each_line("/tmp", fn(_line) { () }), Err("Is a directory"))
+    assert.eq(file.read_bytes_all("/tmp"), Err("Is a directory"))
+}

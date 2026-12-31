@@ -1,0 +1,17 @@
+// OUTPUT: user alice has 42 entries
+// OUTPUT: a-b-c
+// OUTPUT: 42
+// OUTPUT: true
+// OUTPUT: hello
+
+import std/io
+import std/string
+
+pub fn main() {
+    let name = "alice"
+    io.println("user #{name} has #{42} entries")
+    io.println(string.join(["a", "-", "b", "-", "c"], ""))
+    io.println(string.show(42))
+    io.println(string.show(true))
+    io.println(string.show("hello"))
+}

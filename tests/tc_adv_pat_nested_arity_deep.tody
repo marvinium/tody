@@ -1,0 +1,15 @@
+// ERROR: field
+import std/process
+
+type Pair { P(a: Int, b: Int) }
+
+fn f(o: Option(Pair)) -> Int {
+    case o {
+        Some(P(a, b, c)) -> a
+        None -> 0
+    }
+}
+
+pub fn main() {
+    process.exit(f(None))
+}

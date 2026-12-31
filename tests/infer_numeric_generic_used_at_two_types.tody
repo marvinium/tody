@@ -1,0 +1,27 @@
+// OUTPUT: xz
+// OUTPUT: 3.5
+// OUTPUT: 7
+// OUTPUT: b
+// OUTPUT: 0.5
+
+import std/io
+
+fn join(a, b) {
+    a + b
+}
+
+pub fn larger(a, b) {
+    if a >= b { a } else { b }
+}
+
+fn diff(a, b) {
+    a - b
+}
+
+pub fn main() {
+    io.println(join("x", "z"))
+    io.println(join(1.5, 2.0))
+    io.println(join(3, 4))
+    io.println(larger("a", "b"))
+    io.println(diff(1.0, 0.5))
+}

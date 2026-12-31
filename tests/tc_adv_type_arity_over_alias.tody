@@ -1,0 +1,10 @@
+// ERROR: type argument
+type Box(a) = { v: a }
+
+fn f(x: Box(Int, String)) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

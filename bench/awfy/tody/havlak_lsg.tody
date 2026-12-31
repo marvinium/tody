@@ -1,0 +1,135 @@
+import std/array
+import std/math
+import std/option
+import std/set
+
+pub type SimpleLoop = {
+    basic_blocks: set.Set(Int),
+    children: set.Set(Int),
+    parent: Option(Int),
+    header: Option(Int),
+    is_reducible: Bool,
+    is_root: Bool,
+    nesting_level: Int,
+    counter: Int,
+    depth_level: Int
+}
+
+pub type LoopStructureGraph = { root: Int, loops: array.Array(SimpleLoop), loop_counter: Int }
+
+fn simple_loop(bb: Option(Int), is_reducible: Bool) -> SimpleLoop {
+    let basic_blocks = case bb {
+        Some(name) -> set.new().insert(name)
+        None -> set.new()
+    }
+    {
+        basic_blocks: basic_blocks,
+        children: set.new(),
+        parent: None,
+        header: bb,
+        is_reducible: is_reducible,
+        is_root: false,
+        nesting_level: 0,
+        counter: 0,
+        depth_level: 0
+    }
+}
+
+fn set_counter(lp: SimpleLoop, value: Int) -> SimpleLoop {
+    { ..lp, counter: value }
+}
+
+fn set_nesting_level(lp: SimpleLoop, level: Int) -> SimpleLoop {
+    let lp = { ..lp, nesting_level: level }
+    if level == 0 { { ..lp, is_root: true } } else { lp }
+}
+
+fn set_depth_level(lp: SimpleLoop, level: Int) -> SimpleLoop {
+    { ..lp, depth_level: level }
+}
+
+fn loop_at(lsg: LoopStructureGraph, id: Int) -> SimpleLoop {
+    case lsg.loops.get(id) {
+        Some(lp) -> lp
+        None -> panic("no loop with this id")
+    }
+}
+
+fn put_loop(lsg: LoopStructureGraph, id: Int, lp: SimpleLoop) -> LoopStructureGraph {
+    { ..lsg, loops: lsg.loops.set(id, lp) }
+}
+
+pub fn parent(lsg: LoopStructureGraph, id: Int) -> Option(Int) {
+    loop_at(lsg, id).parent
+}
+
+pub fn add_node(lsg: LoopStructureGraph, id: Int, bb: Int) -> LoopStructureGraph {
+    let lp = loop_at(lsg, id)
+    put_loop(lsg, id, { ..lp, basic_blocks: lp.basic_blocks.insert(bb) })
+}
+
+fn add_child_loop(lsg: LoopStructureGraph, id: Int, child: Int) -> LoopStructureGraph {
+    let lp = loop_at(lsg, id)
+    put_loop(lsg, id, { ..lp, children: lp.children.insert(child) })
+}
+
+pub fn set_parent(lsg: LoopStructureGraph, id: Int, parent: Int) -> LoopStructureGraph {
+    let lsg = put_loop(lsg, id, { ..loop_at(lsg, id), parent: Some(parent) })
+    add_child_loop(lsg, parent, id)
+}
+
+pub fn new() -> LoopStructureGraph {
+    let root = simple_loop(None, true)
+    let root = set_nesting_level(root, 0)
+    let root = set_counter(root, 0)
+    { root: 0, loops: array.from_list([]).push(root), loop_counter: 1 }
+}
+
+pub fn create_new_loop(
+    lsg: LoopStructureGraph,
+    bb: Int,
+    is_reducible: Bool
+) -> (LoopStructureGraph, Int) {
+    let lp = set_counter(simple_loop(Some(bb), is_reducible), lsg.loop_counter)
+    let id = lsg.loops.length()
+    ({ ..lsg, loops: lsg.loops.push(lp), loop_counter: lsg.loop_counter + 1 }, id)
+}
+
+fn link_to_root(lsg: LoopStructureGraph, i: Int) -> LoopStructureGraph {
+    if i == lsg.loops.length() {
+        lsg
+    } else {
+        let liter = loop_at(lsg, i)
+        if !liter.is_root and liter.parent == None {
+            link_to_root(set_parent(lsg, i, lsg.root), i + 1)
+        } else {
+            link_to_root(lsg, i + 1)
+        }
+    }
+}
+
+pub fn calculate_nesting_level(lsg: LoopStructureGraph) -> LoopStructureGraph {
+    let lsg = link_to_root(lsg, 0)
+    calculate_nesting_level_rec(lsg, lsg.root, 0)
+}
+
+fn calculate_nesting_level_rec(lsg: LoopStructureGraph, id: Int, depth: Int) -> LoopStructureGraph {
+    let lsg = put_loop(lsg, id, set_depth_level(loop_at(lsg, id), depth))
+    loop_at(lsg, id)
+        .children.fold(lsg, fn(lsg, liter) {
+            let lsg = calculate_nesting_level_rec(lsg, liter, depth + 1)
+            let lp = loop_at(lsg, id)
+            put_loop(
+                lsg,
+                id,
+                set_nesting_level(
+                    lp,
+                    math.max(lp.nesting_level, 1 + loop_at(lsg, liter).nesting_level)
+                )
+            )
+        })
+}
+
+pub fn num_loops(lsg: LoopStructureGraph) -> Int {
+    lsg.loops.length()
+}

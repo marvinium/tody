@@ -1,0 +1,10 @@
+// OUTPUT: first
+// OUTPUT: last
+// EXIT: 5
+import std/io
+
+pub fn main() -> Int {
+    io.println("first")
+    io.print("last")
+    5
+}

@@ -1,0 +1,45 @@
+// OUTPUT: exit 1, outer cleanup
+// OUTPUT: panic at FILE:21: the first failure
+import std/file
+import std/io
+import std/option
+import std/process
+import std/result
+import std/string
+
+const FILES_CANNOT_GROW: String = "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""
+
+pub fn main() {
+    case process.args() {
+        [path] -> {
+            let _ = file.with_appender("/dev/stdout", fn(outer) {
+                outer.write_string("outer cleanup")
+                file.with_writer(path, fn(a) {
+                    a.write_string("lost")
+                    file.with_writer(path, fn(b) {
+                        b.write_string("lost too")
+                        panic("the first failure")
+                    })
+                })
+            })
+            ()
+        }
+        _ -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let path = "/tmp/tody-close-after-panic-#{process.pid()}"
+            let (code, out, err) = process.exec_capture(
+                ["sh", "-c", FILES_CANNOT_GROW, exe, path],
+                ""
+            )
+                .unwrap()
+            io.println("exit #{code}, #{out}")
+            io.print(
+                err.replace(
+                    "tests/a_panic_is_the_only_one_reported_when_closing_a_file_then_fails_too.tody",
+                    "FILE"
+                )
+            )
+            let _ = file.delete(path)
+        }
+    }
+}

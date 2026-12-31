@@ -1,0 +1,26 @@
+import json_bench_input
+import json_bench_parser
+import json_bench_value
+
+fn benchmark() -> json_bench_value.JsonValue {
+    json_bench_parser.parse(json_bench_input.RAP_BENCHMARK_MINIFIED)
+}
+
+fn verify_result(result: json_bench_value.JsonValue) -> Bool {
+    if !result.is_object() {
+        false
+    } else {
+        let object = result.as_object()
+        if !object.object_get("head").is_object() {
+            false
+        } else if !object.object_get("operations").is_array() {
+            false
+        } else {
+            object.object_get("operations").as_array().values_size() == 156
+        }
+    }
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { verify_result(benchmark()) and inner_benchmark_loop(inner - 1) }
+}

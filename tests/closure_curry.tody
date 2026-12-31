@@ -1,0 +1,31 @@
+// OUTPUT: 9
+// OUTPUT: 5
+// OUTPUT: 7
+// OUTPUT: 100
+
+import std/io
+
+fn add(x) {
+    fn(y) { x + y }
+}
+
+fn add3(x) {
+    fn(y) { fn(z) { x + y + z } }
+}
+
+fn left_section(f, x) {
+    fn(y) { f(x, y) }
+}
+
+fn mul(a, b) {
+    a * b
+}
+
+pub fn main() {
+    io.println(add(4)(5))
+    io.println(add3(1)(2)(2))
+    let sevener = add(3)
+    io.println(sevener(4))
+    let times20 = left_section(mul, 20)
+    io.println(times20(5))
+}

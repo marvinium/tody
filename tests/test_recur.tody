@@ -1,0 +1,10 @@
+// OUTPUT: 0
+import std/io
+
+fn count_down(n) {
+    if n <= 0 { 0 } else { count_down(n - 1) }
+}
+
+pub fn main() {
+    io.println(count_down(5))
+}

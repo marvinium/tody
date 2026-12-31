@@ -1,0 +1,15 @@
+// OUTPUT: [1, 2]
+
+import std/io
+import std/list
+
+fn make() -> Result(Int, String) {
+    Err("ignored")
+}
+
+pub fn main() {
+    let xs = [1, 2]
+    let _ = xs.map(fn(x) { x + 1 })
+    let _ = make()
+    io.println(xs)
+}

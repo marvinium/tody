@@ -1,0 +1,16 @@
+import std/io
+import std/list
+import std/string
+
+// OUTPUT: a, b, c
+// OUTPUT: 1-2-3
+// OUTPUT: abc
+// OUTPUT: []
+// OUTPUT: only
+pub fn main() {
+    io.println(string.join(["a", "b", "c"], ", "))
+    io.println([1, 2, 3].map(string.show).join("-"))
+    io.println(string.join(["a", "b", "c"], ""))
+    io.println("[#{string.join([], ", ")}]")
+    io.println(string.join(["only"], ", "))
+}

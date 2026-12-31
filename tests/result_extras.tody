@@ -1,0 +1,41 @@
+// OUTPUT: 42
+// OUTPUT: oops
+// OUTPUT: OOPS
+// OUTPUT: 99
+// OUTPUT: 7
+// OUTPUT: read: boom
+
+import std/io
+import std/result
+import std/string
+
+pub fn main() {
+    let r1 = Ok(42)
+    case r1.ok() {
+        Some(v) -> io.println(v)
+        None -> io.println("none")
+    }
+
+    let r2 = Err("oops")
+    case r2.err() {
+        Some(e) -> io.println(e)
+        None -> io.println("none")
+    }
+
+    let r3 = r2.map_err(fn(e) { e.to_upper() })
+    let _ = case r3 {
+        Ok(_) -> io.println("ok")
+        Err(e) -> io.println(e)
+    }
+
+    let _ = io.println(Ok(99).expect("should be ok"))
+
+    let ctx_ok = Ok(7).context("read")
+    let _ = io.println(ctx_ok.unwrap_or(0))
+
+    let ctx_err = Err("boom").context("read")
+    case ctx_err {
+        Ok(_) -> io.println("ok")
+        Err(e) -> io.println(e)
+    }
+}

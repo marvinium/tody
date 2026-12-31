@@ -1,0 +1,9 @@
+// OUTPUT: ABC
+// OUTPUT: 7
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("A" + "B" + "C")
+    io.println(string.show(7))
+}

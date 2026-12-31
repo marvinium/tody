@@ -1,0 +1,16 @@
+// ERROR: ambiguous constructor 'Lit'
+// ERROR: Expr
+// ERROR: Stmt
+import std/io
+
+type Expr { Lit(v: Int) }
+
+type Stmt { Lit(s: String) }
+
+fn describe(e: Expr) -> Int {
+    case e { Lit(v) -> v }
+}
+
+pub fn main() {
+    io.println(describe(Lit(3)))
+}

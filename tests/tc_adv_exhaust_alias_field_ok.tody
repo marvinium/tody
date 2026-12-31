@@ -1,0 +1,21 @@
+// OUTPUT: 1
+// OUTPUT: 2
+import std/io
+
+type Inner { A, B }
+
+type Alias = Inner
+
+type Wrap = { inner: Alias }
+
+fn f(w: Wrap) -> Int {
+    case w {
+        { inner: A } -> 1
+        { inner: B } -> 2
+    }
+}
+
+pub fn main() {
+    io.println(f({ inner: A }))
+    io.println(f({ inner: B }))
+}

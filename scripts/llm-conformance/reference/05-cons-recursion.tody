@@ -1,0 +1,25 @@
+import std/io
+
+fn my_length(xs: [Int]) -> Int {
+    case xs {
+        [] -> 0
+        [_, ..rest] -> 1 + my_length(rest)
+    }
+}
+
+fn my_reverse(xs: [Int]) -> [Int] {
+    rev(xs, [])
+}
+
+fn rev(xs: [Int], acc: [Int]) -> [Int] {
+    case xs {
+        [] -> acc
+        [x, ..rest] -> rev(rest, [x, ..acc])
+    }
+}
+
+pub fn main() {
+    let xs = [5, 4, 3, 2, 1]
+    io.println(my_length(xs))
+    io.println(my_reverse(xs))
+}

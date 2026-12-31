@@ -1,0 +1,6 @@
+// ERROR: type 'Bytes' cannot cross the C boundary as an extern callback parameter
+// ERROR: type '[Int]' cannot cross the C boundary as an extern callback parameter
+// ERROR: type 'Bytes' cannot cross the C boundary as an extern result
+extern "c" fn take(cb: fn(Bytes, [Int]) -> Int) -> Bytes
+
+pub fn main() { }

@@ -1,0 +1,9 @@
+// OUTPUT: 25
+// OUTPUT: 13
+import std/io
+import helpers/geometry
+
+pub fn main() {
+    io.println(geometry.square(5))
+    io.println(geometry.sum_of_squares(2, 3))
+}

@@ -1,0 +1,132 @@
+import std/bytes
+import std/list
+
+extern fn band(a: Int, b: Int) -> Int = "fxlogand"
+
+extern fn bor(a: Int, b: Int) -> Int = "fxlogor"
+
+extern fn shr(a: Int, n: Int) -> Int = "fxsrl"
+
+extern fn shl(a: Int, n: Int) -> Int = "fxsll"
+
+fn symbol(n, url) {
+    if n < 26 {
+        65 + n
+    } else if n < 52 {
+        71 + n
+    } else if n < 62 {
+        n - 4
+    } else if n == 62 {
+        if url { 45 } else { 43 }
+    } else {
+        if url { 95 } else { 47 }
+    }
+}
+
+fn encode_with(data, url, pad) {
+    let n = data.length()
+    let full = n / 3
+    let rest = n % 3
+    let tail = if rest == 0 { 0 } else if pad { 4 } else { rest + 1 }
+    let out = bytes.new(full * 4 + tail)
+    let put = fn(at, triple, count) {
+        list.range(0, count)
+            .each(fn(k) { out.set(at + k, symbol(band(shr(triple, 18 - 6 * k), 63), url)) })
+    }
+    list.range(0, full)
+        .each(fn(i) {
+            put(
+                i * 4,
+                bor(
+                    bor(shl(data.get(i * 3), 16), shl(data.get(i * 3 + 1), 8)),
+                    data.get(i * 3 + 2)
+                ),
+                4
+            )
+        })
+    if rest > 0 {
+        let b1 = if rest == 2 { data.get(full * 3 + 1) } else { 0 }
+        put(full * 4, bor(shl(data.get(full * 3), 16), shl(b1, 8)), rest + 1)
+        if pad { list.range(rest + 1, 4).each(fn(k) { out.set(full * 4 + k, 61) }) } else { () }
+    } else {
+        ()
+    }
+    out.to_string()
+}
+
+pub fn encode(data: Bytes) -> String {
+    encode_with(data, false, true)
+}
+
+pub fn encode_url(data: Bytes) -> String {
+    encode_with(data, true, false)
+}
+
+fn value(c, url) {
+    if c >= 65 and c <= 90 {
+        c - 65
+    } else if c >= 97 and c <= 122 {
+        c - 71
+    } else if c >= 48 and c <= 57 {
+        c + 4
+    } else if c == (if url { 45 } else { 43 }) {
+        62
+    } else if c == (if url { 95 } else { 47 }) {
+        63
+    } else {
+        -1
+    }
+}
+
+fn strip_padding(src, n) {
+    if n > 0 and src.get(n - 1) == 61 { strip_padding(src, n - 1) } else { n }
+}
+
+fn group_values(src, from, to, url, k, acc) {
+    if k >= 4 {
+        Ok(acc)
+    } else {
+        let v = if from + k < to { value(src.get(from + k), url) } else { 0 }
+        if v < 0 {
+            Err("invalid base64 character at position #{from + k}")
+        } else {
+            group_values(src, from, to, url, k + 1, bor(shl(acc, 6), v))
+        }
+    }
+}
+
+fn decode_from(src, n, url, out, g) {
+    let from = g * 4
+    if from >= n {
+        Ok(out)
+    } else {
+        let to = if from + 4 < n { from + 4 } else { n }
+        case group_values(src, from, to, url, 0, 0) {
+            Err(e) -> Err(e)
+            Ok(triple) -> {
+                list.range(0, to - from - 1)
+                    .each(fn(k) { out.set(g * 3 + k, band(shr(triple, 16 - 8 * k), 255)) })
+                decode_from(src, n, url, out, g + 1)
+            }
+        }
+    }
+}
+
+fn decode_with(s, url) {
+    let src = bytes.from_string(s)
+    let n = strip_padding(src, src.length())
+    let padding = src.length() - n
+    if n % 4 == 1 or padding > 2 or (padding > 0 and src.length() % 4 != 0) {
+        Err("invalid base64 length")
+    } else {
+        decode_from(src, n, url, bytes.new(n * 3 / 4), 0)
+    }
+}
+
+pub fn decode(s: String) -> Result(Bytes, String) {
+    decode_with(s, false)
+}
+
+pub fn decode_url(s: String) -> Result(Bytes, String) {
+    decode_with(s, true)
+}

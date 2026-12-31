@@ -1,0 +1,71 @@
+import std/string
+import std/assert
+import driver
+
+fn emitted() {
+    case driver.chez_frontend(
+        driver.new_cfg(driver.find_home()),
+        "tests/helpers/generic_uses.tody",
+        false
+    ) {
+        Ok(text) -> text
+        Err(_) -> ""
+    }
+}
+
+test "a generic function gets one copy per concrete type it is called with" {
+    let out = emitted()
+    assert.ok(out.contains("(define main:count_equal$1 "), "first copy")
+    assert.ok(out.contains("(define main:count_equal$2 "), "second copy")
+    assert.ok(out.contains("(main:count_equal$1 (list 1 2 1) 1 0)"), "the Int call uses its copy")
+    assert.ok(
+        out.contains("(main:count_equal$2 (list \"a\" \"b\") \"b\" 0)"),
+        "the String call uses its copy"
+    )
+}
+
+test "a specialized copy compares with the primitive for its type" {
+    let out = emitted()
+    assert.ok(out.contains("(if (= v:y v:x)"), "Int equality")
+    assert.ok(out.contains("(if (string=? v:y v:x)"), "String equality")
+}
+
+test "the generic original keeps runtime dispatch" {
+    assert.ok(
+        emitted().contains("(define main:count_equal (lambda (v:xs v:x v:acc)"),
+        "original kept"
+    )
+    assert.ok(emitted().contains("(tody:eq? v:y v:x)"), "runtime equality in the original")
+}
+
+test "updating a record whose shape is known after specialization calls its constructor" {
+    let out = emitted()
+    assert.ok(
+        out.contains(
+            "(define main:bump$1 (lambda (v:st) (let ((%rec v:st)) (main:%record:hits.name"
+        ),
+        "direct construction"
+    )
+    assert.ok(
+        out.contains("(main:hits_after$1 (main:bump$1 v:st)"),
+        "the recursive call stays in the copy"
+    )
+}
+
+test "calls from a copy to other generic functions are specialized too" {
+    assert.ok(emitted().contains("(define list:contains$1 "), "list.contains copy for the enum")
+    assert.ok(emitted().contains("(if (eq? v:h v:x)"), "an enum compares with eq?")
+}
+
+test "polymorphic recursion stops at the per-function limit and falls back to the original" {
+    let out = emitted()
+    assert.ok(out.contains("(define main:nest$24 "), "copies up to the limit")
+    assert.ok(!out.contains("(define main:nest$25 "), "no copy past the limit")
+    assert.ok(out.contains("(main:nest (list v:x)"), "the last copy calls the original")
+}
+
+test "a generic function without dispatch is not copied" {
+    let out = emitted()
+    assert.ok(!out.contains("(define main:first_of$"), "no copy")
+    assert.ok(out.contains("(main:first_of (list 1))"), "plain call")
+}

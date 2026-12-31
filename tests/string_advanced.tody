@@ -1,0 +1,40 @@
+// OUTPUT: 3
+// OUTPUT: hello
+// OUTPUT: foo
+// OUTPUT: hello
+// OUTPUT: no spaces
+// OUTPUT: 6
+// OUTPUT: not found
+// OUTPUT: HELLO
+// OUTPUT: world
+// OUTPUT: HELLO, WORLD!
+
+import std/io
+import std/string
+import std/list
+import std/option
+
+pub fn main() {
+    let parts = "hello world foo".split(" ")
+    let _ = io.println(parts.length())
+    let _ = io.println(parts.get(0).unwrap_or(""))
+    let _ = io.println(parts.get(2).unwrap_or(""))
+
+    let _ = io.println("  hello  ".trim())
+    let _ = io.println("no spaces".trim())
+
+    let found = "hello world".index_of("world")
+    let _ = case found {
+        Some(i) -> io.println(i)
+        None -> io.println("not found")
+    }
+    let not_found = "hello".index_of("xyz")
+    let _ = case not_found {
+        Some(i) -> io.println(i)
+        None -> io.println("not found")
+    }
+
+    let _ = io.println("hello".to_upper())
+    let _ = io.println("WORLD".to_lower())
+    io.println("Hello, World!".to_upper())
+}

@@ -1,0 +1,159 @@
+import std/list
+import std/math
+import std/option
+import std/result
+import std/string
+
+pub type Cond = { text: String }
+
+pub fn escape(s) {
+    s.replace("'", "''")
+}
+
+pub fn escape_like(s) {
+    s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+}
+
+pub fn eq_str(field, value) {
+    { text: field + " = '" + escape(value) + "'" }
+}
+
+pub fn eq_int(field, value) {
+    { text: field + " = " + string.show(value) }
+}
+
+pub fn like(field, pattern) {
+    { text: field + " LIKE '%" + escape(escape_like(pattern)) + "%' ESCAPE '\\'" }
+}
+
+pub fn raw(sql) {
+    { text: sql }
+}
+
+pub fn text(c) {
+    c.text
+}
+
+pub fn where_and(conds) {
+    where_join(conds, " AND ")
+}
+
+pub fn where_or(conds) {
+    where_join(conds, " OR ")
+}
+
+fn where_join(conds, sep) {
+    case conds {
+        [] -> ""
+        _ -> " WHERE " + string.join(conds.map(text), sep)
+    }
+}
+
+pub type Value {
+    Null
+    Int(value: Int)
+    Float(value: Float)
+    Text(value: String)
+    Blob(value: Bytes)
+}
+
+pub opaque type Row { Row(columns: [String], values: [Value]) }
+
+pub fn row(columns: [String], values: [Value]) -> Row {
+    Row(columns, values)
+}
+
+pub fn columns(r: Row) -> [String] {
+    case r { Row(cs, _) -> cs }
+}
+
+pub fn values(r: Row) -> [Value] {
+    case r { Row(_, vs) -> vs }
+}
+
+pub fn get(r: Row, name: String) -> Result(Value, String) {
+    case r {
+        Row(cs, vs) -> case cs.zip(vs).find(fn(p) { p.0 == name }) {
+            Some((_, v)) -> Ok(v)
+            None -> Err("no column #{name}")
+        }
+    }
+}
+
+fn kind(v: Value) -> String {
+    case v {
+        Null -> "NULL"
+        Int(_) -> "Int"
+        Float(_) -> "Float"
+        Text(_) -> "Text"
+        Blob(_) -> "Blob"
+    }
+}
+
+fn decode(r: Row, name: String, want: String, f: fn(Value) -> Option(a)) -> Result(a, String) {
+    case get(r, name) {
+        Err(e) -> Err(e)
+        Ok(v) -> case f(v) {
+            Some(x) -> Ok(x)
+            None -> Err("#{name}: expected #{want}, got #{kind(v)}")
+        }
+    }
+}
+
+pub fn decode_int(r: Row, name: String) -> Result(Int, String) {
+    decode(r, name, "Int", fn(v) {
+        case v {
+            Int(n) -> Some(n)
+            _ -> None
+        }
+    })
+}
+
+pub fn decode_float(r: Row, name: String) -> Result(Float, String) {
+    decode(r, name, "Float", fn(v) {
+        case v {
+            Float(x) -> Some(x)
+            Int(n) -> Some(math.to_float(n))
+            _ -> None
+        }
+    })
+}
+
+pub fn decode_string(r: Row, name: String) -> Result(String, String) {
+    decode(r, name, "Text", fn(v) {
+        case v {
+            Text(s) -> Some(s)
+            _ -> None
+        }
+    })
+}
+
+pub fn decode_bytes(r: Row, name: String) -> Result(Bytes, String) {
+    decode(r, name, "Blob", fn(v) {
+        case v {
+            Blob(b) -> Some(b)
+            _ -> None
+        }
+    })
+}
+
+pub fn decode_bool(r: Row, name: String) -> Result(Bool, String) {
+    decode(r, name, "Bool", fn(v) {
+        case v {
+            Int(0) -> Some(false)
+            Int(1) -> Some(true)
+            _ -> None
+        }
+    })
+}
+
+pub fn decode_option(r: Row, name: String, item: fn(Row, String) -> Result(a, String)) -> Result(
+    Option(a),
+    String
+) {
+    case get(r, name) {
+        Ok(Null) -> Ok(None)
+        Ok(_) -> item(r, name).map(Some)
+        Err(e) -> Err(e)
+    }
+}

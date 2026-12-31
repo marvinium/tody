@@ -1,0 +1,22 @@
+import std/io
+import std/list
+
+type Shape {
+    Dot
+    Square(side: Int)
+    Rect(w: Int, h: Int)
+}
+
+fn area(s) {
+    case s {
+        Dot -> 0
+        Square(n) -> n * n
+        Rect(w, h) -> w * h
+    }
+}
+
+pub fn main() {
+    let shapes = list.range(0, 3000)
+        .map(fn(i) { if i % 100 == 0 { Square(i) } else if i % 7 == 0 { Dot } else { Rect(i, 2) } })
+    io.println("#{shapes.fold(0, fn(acc, s) { acc + area(s) })}")
+}

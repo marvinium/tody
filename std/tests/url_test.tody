@@ -1,0 +1,95 @@
+// OUTPUT: ok encode space
+// OUTPUT: ok encode unreserved
+// OUTPUT: ok encode reserved
+// OUTPUT: ok encode plus
+// OUTPUT: ok encode two-byte
+// OUTPUT: ok encode three-byte
+// OUTPUT: ok encode four-byte
+// OUTPUT: ok encode empty
+// OUTPUT: ok encode_component space
+// OUTPUT: ok decode plus
+// OUTPUT: ok decode pct
+// OUTPUT: ok decode utf8
+// OUTPUT: ok decode raw non-ascii
+// OUTPUT: ok decode bad escape kept
+// OUTPUT: ok decode invalid utf8
+// OUTPUT: ok decode truncated utf8
+// OUTPUT: ok decode overlong
+// OUTPUT: ok decode surrogate
+// OUTPUT: ok roundtrip
+// OUTPUT: ok roundtrip component
+// OUTPUT: ok parse_query
+// OUTPUT: ok parse_query leading ?
+// OUTPUT: ok parse_query value with =
+// OUTPUT: ok parse_query empty
+// OUTPUT: ok encode_query
+// OUTPUT: ok query roundtrip
+// OUTPUT: 26/26 url checks passed
+import std/io
+import std/list
+import std/string
+import std/url
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " url checks passed")
+}
+
+pub fn main() {
+    let mixed = "héllo 中 world 🎉 a+b=c&d"
+    report(
+        [
+            ("encode space", url.encode("a b") == "a+b"),
+            ("encode unreserved", url.encode("AZaz09-._~") == "AZaz09-._~"),
+            ("encode reserved", url.encode("a/b?c=d&e") == "a%2Fb%3Fc%3Dd%26e"),
+            ("encode plus", url.encode("1+1") == "1%2B1"),
+            ("encode two-byte", url.encode("é") == "%C3%A9"),
+            ("encode three-byte", url.encode("中") == "%E4%B8%AD"),
+            ("encode four-byte", url.encode("🎉") == "%F0%9F%8E%89"),
+            ("encode empty", url.encode("") == ""),
+            ("encode_component space", url.encode_component("a b") == "a%20b"),
+            ("decode plus", url.decode("a+b") == "a b"),
+            ("decode pct", url.decode("a%2Fb%3d") == "a/b="),
+            ("decode utf8", url.decode("%E4%B8%AD") == "中" and url.decode("caf%C3%A9") == "café"),
+            ("decode raw non-ascii", url.decode("中%20x") == "中 x"),
+            (
+                "decode bad escape kept",
+                url.decode("100%") == "100%" and url.decode("%zz%4") == "%zz%4"
+            ),
+            ("decode invalid utf8", url.decode("%FFa") == string.from_codepoint(65533) + "a"),
+            (
+                "decode truncated utf8",
+                url.decode("%E4%B8") == string.from_codepoint(65533) + string.from_codepoint(65533)
+            ),
+            (
+                "decode overlong",
+                url.decode("%C0%AF") == string.from_codepoint(65533) + string.from_codepoint(65533)
+            ),
+            ("decode surrogate", url.decode("%ED%A0%80") == string.from_codepoint(65533).repeat(3)),
+            ("roundtrip", url.decode(url.encode(mixed)) == mixed),
+            ("roundtrip component", url.decode(url.encode_component(mixed)) == mixed),
+            (
+                "parse_query",
+                url.parse_query("a=1&b=x+y&c") == [("a", "1"), ("b", "x y"), ("c", "")]
+            ),
+            (
+                "parse_query leading ?",
+                url.parse_query("?q=%E4%B8%AD&&q=2") == [("q", "中"), ("q", "2")]
+            ),
+            ("parse_query value with =", url.parse_query("k=a=b") == [("k", "a=b")]),
+            ("parse_query empty", url.parse_query("") == []),
+            ("encode_query", url.encode_query([("q", "a b"), ("x", "&=")]) == "q=a+b&x=%26%3D"),
+            (
+                "query roundtrip",
+                url.parse_query(url.encode_query([("k", mixed), ("", "")])) == [
+                    ("k", mixed),
+                    ("", "")
+                ]
+            )
+        ]
+    )
+}

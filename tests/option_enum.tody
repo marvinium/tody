@@ -1,0 +1,11 @@
+// OUTPUT: 1
+// OUTPUT: 42
+
+import std/io
+import std/option
+
+pub fn main() {
+    let some_val = Some(42)
+    io.println(if some_val.is_some() { "1" } else { "0" })
+    io.println(some_val.unwrap_or(0))
+}

@@ -1,0 +1,39 @@
+import std/assert
+import std/bytes
+import std/crypto/md5
+import std/crypto/sha1
+import std/list
+import std/string
+
+fn hex(b) {
+    b.to_list().map(fn(x) { x.to_base(16).pad_left(2, "0") }).join("")
+}
+
+fn str(s) {
+    bytes.from_string(s)
+}
+
+test "sha1 matches the FIPS 180-1 vectors" {
+    assert.eq(hex(sha1.sum(str(""))), "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    assert.eq(hex(sha1.sum(str("abc"))), "a9993e364706816aba3e25717850c26c9cd0d89d")
+    assert.eq(
+        hex(sha1.sum(str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))),
+        "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+    )
+}
+
+test "md5 matches the RFC 1321 vectors" {
+    assert.eq(hex(md5.sum(str(""))), "d41d8cd98f00b204e9800998ecf8427e")
+    assert.eq(hex(md5.sum(str("abc"))), "900150983cd24fb0d6963f7d28e17f72")
+    assert.eq(hex(md5.sum(str("message digest"))), "f96b697d7cb7938d525a2f31aaf161d0")
+    assert.eq(
+        hex(
+            md5.sum(
+                str(
+                    "12345678901234567890123456789012345678901234567890123456789012345678901234567890"
+                )
+            )
+        ),
+        "57edf4a22be3c955ac49da2e2107b67a"
+    )
+}

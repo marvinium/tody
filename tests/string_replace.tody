@@ -1,0 +1,10 @@
+// OUTPUT: hello world
+// OUTPUT: aXbXc
+
+import std/io
+import std/string
+
+pub fn main() {
+    io.println("hello tody".replace("tody", "world"))
+    io.println("a-b-c".replace("-", "X"))
+}

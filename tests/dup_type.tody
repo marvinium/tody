@@ -1,0 +1,8 @@
+// ERROR: duplicate definition of 'Foo'
+type Foo { A }
+
+type Foo { B }
+
+pub fn main() {
+    ()
+}

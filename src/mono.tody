@@ -1,0 +1,203 @@
+import std/dict
+import std/list
+import std/option
+import std/string
+import core
+import infer
+import descs
+import hof
+import flatten
+import owned
+import values
+
+const GENERIC_OPS: [String] = [
+    "%eq",
+    "%ne",
+    "%lt",
+    "%le",
+    "%gt",
+    "%ge",
+    "%add",
+    "%sub",
+    "%mul",
+    "%div",
+    "%neg",
+    "%add_any",
+    "%show",
+    "%show_d",
+    "%some"
+]
+
+const SPECS_PER_FUNCTION: Int = 24
+
+pub fn specialize(ctxs, cms: [core.Module], reqs: [infer.Spec_Req]) -> [core.Module] {
+    specialize_and_report(ctxs, cms, reqs).0
+}
+
+pub fn specialize_and_report(
+    ctxs,
+    cms: [core.Module],
+    reqs: [infer.Spec_Req]
+) -> ([core.Module], [owned.Site]) {
+    let aliases = ctxs.map(fn(c) { c.alias })
+    let wanted = dispatching(aliases, cms)
+    let types = ctxs.fold(dict.new(), fn(acc, c) {
+        c.env.types.fold(acc, fn(a, k, v) { if a.has_key(k) { a } else { a.insert(k, v) } })
+    })
+    let seen_all = ctxs.map(fn(c) {
+        { ..c, env: { ..c.env, types: c.env.types.fold(types, fn(a, k, v) { a.insert(k, v) }) } }
+    })
+    let (names, extras) = drain(seen_all, wanted, reqs, dict.new(), dict.new(), dict.new())
+    let renamed = aliases.zip_with(cms, fn(alias, cm) {
+        let added = extras.get(alias).unwrap_or([]).reverse()
+        { decls: cm.decls.append(added).map(fn(d) { rename_decl(names, d) }) }
+    })
+    let cloned = hof.inline_function_arguments(aliases.zip(descs.resolve(aliases.zip(renamed))))
+    let flat = flatten.flatten_tuple_parameters(aliases.zip(cloned))
+    let (updated, sites) = owned.update_and_report(aliases.zip(flat))
+    (values.return_multiple_values(aliases.zip(updated)), sites)
+}
+
+fn fn_key(module, name) {
+    "#{module}\t#{name}"
+}
+
+fn dispatching(aliases, cms) {
+    let defs = aliases.zip(cms)
+        .flat_map(fn(ac) {
+            let (alias, cm) = ac
+            cm.decls.flat_map(fn(d) {
+                case d {
+                    core.Def(_, name, _, core.Lambda(_, _, body, _), _) -> [
+                        (fn_key(alias, name), has_generic_dispatch(body), plain_refs(body, []))
+                    ]
+                    _ -> []
+                }
+            })
+        })
+    let direct = defs.fold(dict.new(), fn(acc, d) {
+        let (k, here, _) = d
+        if here { acc.insert(k, true) } else { acc }
+    })
+    close_over_calls(defs, direct)
+}
+
+fn close_over_calls(defs, marked) {
+    let grown = defs.fold(marked, fn(acc, d) {
+        let (k, _, refs) = d
+        if !acc.has_key(k) and refs.any(fn(r) { acc.has_key(r) }) {
+            acc.insert(k, true)
+        } else {
+            acc
+        }
+    })
+    if grown.length() == marked.length() { marked } else { close_over_calls(defs, grown) }
+}
+
+fn has_generic_dispatch(e) {
+    case e {
+        core.Var(core.Prim(p), _) -> GENERIC_OPS.contains(p) or p.starts_with("%record_with:")
+        core.Field(obj, name, idx, _) -> idx < 0 and
+            name.parse_int()
+            .is_none() or
+            has_generic_dispatch(obj)
+        core.Lambda(_, _, body, _) -> has_generic_dispatch(body)
+        core.Call(callee, args, _) -> has_generic_dispatch(callee) or args.any(has_generic_dispatch)
+        core.Let(_, _, v, b, _) -> has_generic_dispatch(v) or has_generic_dispatch(b)
+        core.Case(subj, arms, _) -> has_generic_dispatch(subj) or
+            arms.any(fn(a) { has_generic_dispatch(a.body) })
+        _ -> false
+    }
+}
+
+fn plain_refs(e, acc) {
+    case e {
+        core.Var(core.Global(m, n), _) -> if n.contains(infer.SPECIALIZED) {
+            acc
+        } else {
+            [fn_key(m, n.substring(0, n.length() - infer.targs_suffix(n).length())), ..acc]
+        }
+        core.Field(obj, _, _, _) -> plain_refs(obj, acc)
+        core.Lambda(_, _, body, _) -> plain_refs(body, acc)
+        core.Call(callee, args, _) -> args.fold(plain_refs(callee, acc), fn(a, x) {
+            plain_refs(x, a)
+        })
+        core.Let(_, _, v, b, _) -> plain_refs(b, plain_refs(v, acc))
+        core.Case(subj, arms, _) -> arms.fold(plain_refs(subj, acc), fn(a, arm) {
+            plain_refs(arm.body, a)
+        })
+        _ -> acc
+    }
+}
+
+fn drain(ctxs, wanted, queue, names, counts, extras) {
+    case queue {
+        [] -> (names, extras)
+        [req, ..rest] -> {
+            let k = fn_key(req.module, req.name)
+            let full = "#{k}\t#{req.key}"
+            let count = counts.get(k).unwrap_or(0)
+            if names.has_key(full) {
+                drain(ctxs, wanted, rest, names, counts, extras)
+            } else if !wanted.has_key(k) or count >= SPECS_PER_FUNCTION {
+                drain(ctxs, wanted, rest, names.insert(full, ""), counts, extras)
+            } else {
+                let new_name = "#{req.name}$#{count + 1}"
+                let made = ctxs.find(fn(c) { c.alias == req.module })
+                    .flat_map(fn(c) {
+                        infer.specialize_fn(c.view, c.env, req.name, req.ty, new_name)
+                    })
+                case made {
+                    None -> drain(ctxs, wanted, rest, names.insert(full, ""), counts, extras)
+                    Some((decl, more)) -> drain(
+                        ctxs,
+                        wanted,
+                        more.append(rest),
+                        names.insert(full, new_name),
+                        counts.insert(k, count + 1),
+                        extras.insert(req.module, [decl, ..extras.get(req.module).unwrap_or([])])
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn rename_decl(names, d) {
+    case d {
+        core.Def(is_pub, name, ann, value, sp) -> core.Def(
+            is_pub,
+            name,
+            ann,
+            rename(names, value),
+            sp
+        )
+        _ -> d
+    }
+}
+
+fn rename(names, e) {
+    let go = fn(x) { rename(names, x) }
+    case e {
+        core.Var(core.Global(m, n), sp) -> case n.index_of(infer.SPECIALIZED) {
+            None -> e
+            Some(i) -> {
+                let suffix = infer.targs_suffix(n)
+                let base = n.substring(0, i)
+                let key = n.substring(i + infer.SPECIALIZED.length(), n.length() - suffix.length())
+                let chosen = names.get("#{fn_key(m, base)}\t#{key}").unwrap_or("")
+                core.Var(core.Global(m, if chosen == "" { base + suffix } else { chosen }), sp)
+            }
+        }
+        core.Field(obj, name, idx, sp) -> core.Field(go(obj), name, idx, sp)
+        core.Lambda(ps, ret, body, sp) -> core.Lambda(ps, ret, go(body), sp)
+        core.Call(callee, args, sp) -> core.Call(go(callee), args.map(go), sp)
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, go(v), go(b), sp)
+        core.Case(subj, arms, sp) -> core.Case(
+            go(subj),
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            sp
+        )
+        _ -> e
+    }
+}

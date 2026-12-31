@@ -1,0 +1,22 @@
+// OUTPUT: inlined false, called true
+import std/io
+import std/list
+import std/option
+import std/process
+import std/string
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    case process.run_capture(
+        "'#{tody}' emit '#{home}/tests/helpers/calls_a_located_callee.tody' 2>/dev/null"
+    ) {
+        Ok((_, out, _)) -> {
+            let main = out.lines().find(fn(l) { l.starts_with("(define main:main ") }).unwrap_or("")
+            io.println(
+                "inlined #{main.contains("%hof")}, called #{main.contains("(located_callee:count_while ")}"
+            )
+        }
+        Err(e) -> io.println("error #{e}")
+    }
+}

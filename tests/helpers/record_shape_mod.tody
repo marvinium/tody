@@ -1,0 +1,7 @@
+pub fn point(x: Int, y: Int) {
+    { x: x, y: y }
+}
+
+pub fn moved(p, dx) {
+    { ..p, x: p.x + dx }
+}

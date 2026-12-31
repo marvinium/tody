@@ -1,0 +1,15 @@
+# aarch64-linux dev/test image, for running with apple/container on Apple Silicon.
+#   container build -t tody-dev -f scripts/Dockerfile.linux-dev .
+#   container run --rm -m 8G -v "$PWD":/work -w /work tody-dev sh -c 'bash build.sh && ./tody test'
+#
+# Toolchain: Chez Scheme 10 (tody's backend) + gcc/binutils (links the boot file into a single ELF file)
+# + the zlib / lz4 / uuid / ncurses dev packages needed to link the Chez kernel. libsqlite3-0 is for std/sqlite,
+# python3 for the zero-comment check in ./tody test.
+FROM debian:stable-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        chezscheme chezscheme-dev gcc binutils libc6-dev \
+        zlib1g-dev liblz4-dev uuid-dev libncurses-dev libsqlite3-0 python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work

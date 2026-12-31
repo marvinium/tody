@@ -1,0 +1,13 @@
+// OUTPUT: 1
+// OUTPUT: 2
+
+import std/io
+import std/dict
+import std/list
+import std/option
+
+pub fn main() {
+    let d = dict.from_list(["a", "b"].zip([1, 2]))
+    io.println(d.get("a").unwrap_or(0))
+    io.println(d.get("b").unwrap_or(0))
+}

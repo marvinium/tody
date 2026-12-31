@@ -1,0 +1,36 @@
+// OUTPUT: 7
+// OUTPUT: none
+// OUTPUT: sum=5
+import std/io
+import std/string
+
+type Pair { P(a: Int, b: Int) }
+
+fn describe(o) {
+    case o {
+        Some(_) -> "7"
+        None -> "none"
+    }
+}
+
+fn sum(o) {
+    case o {
+        Some(P(a, b)) -> a + b
+        None -> 0
+    }
+}
+
+fn pick(o) {
+    case o {
+        Some(n) if n > 0 -> n
+        Some(_) | None -> 0
+    }
+}
+
+pub fn main() {
+    io.println(describe(Some(3)))
+    io.println(describe(None))
+    io.println("sum=#{string.show(sum(Some(P(2, 3))))}")
+    let _ = pick(Some(9))
+    ()
+}

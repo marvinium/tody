@@ -1,0 +1,37 @@
+import std/io
+import std/list
+import std/string
+
+type Signup = { name: String, age: Int, email: String }
+
+fn check_name(s: Signup) -> Result(Signup, String) {
+    if s.name == "" { Err("name is required") } else { Ok(s) }
+}
+
+fn check_age(s: Signup) -> Result(Signup, String) {
+    if s.age < 13 or s.age > 120 { Err("age out of range: #{s.age}") } else { Ok(s) }
+}
+
+fn check_email(s: Signup) -> Result(Signup, String) {
+    if s.email.contains("@") { Ok(s) } else { Err("invalid email: #{s.email}") }
+}
+
+fn validate(s: Signup) -> Result(Signup, String) {
+    let a = check_name(s)?
+    let b = check_age(a)?
+    check_email(b)
+}
+
+pub fn main() {
+    let signups = [
+        { name: "ana", age: 30, email: "ana@x.io" },
+        { name: "bo", age: 9, email: "bo@x.io" },
+        { name: "", age: 40, email: "nobody" }
+    ]
+    signups.each(fn(s) {
+        case validate(s) {
+            Ok(v) -> io.println("ok #{v.name}")
+            Err(e) -> io.println("rejected: #{e}")
+        }
+    })
+}

@@ -1,0 +1,11 @@
+// ERROR: error[non_exhaustive_case]: `case` on `Opt` does not cover `Yes(false)`. Add an arm for it.
+
+type Opt { Yes(v: Bool), No }
+
+pub fn main() {
+    let x = Yes(true)
+    let _r = case x {
+        Yes(true) -> 1
+        No -> 2
+    }
+}

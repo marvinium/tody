@@ -1,0 +1,10 @@
+// ERROR: expects 1 arguments
+import std/process
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int {
+    f(x, x)
+}
+
+pub fn main() {
+    process.exit(apply(fn(a: Int) -> Int { a }, 1))
+}

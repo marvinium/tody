@@ -1,0 +1,38 @@
+// OUTPUT: 1
+// OUTPUT: 0
+// OUTPUT: 2
+// OUTPUT: 3
+
+import std/io
+
+pub fn main() {
+    let list1 = [1, 2, 3, 4]
+    let result1 = case list1 {
+        [h1, ..t1] -> h1
+        [] -> 0
+    }
+    io.println(result1)
+
+    let list2 = []
+    let result2 = case list2 {
+        [h2, ..t2] -> h2
+        [] -> 0
+    }
+    io.println(result2)
+
+    let list3 = [1, 2, 3]
+    let result3 = case list3 {
+        [first, second, ..rest] -> second
+        [single] -> single
+        [] -> 0
+    }
+    io.println(result3)
+
+    let list4 = [3]
+    let result4 = case list4 {
+        [f4, s4, ..r4] -> s4
+        [s] -> s
+        [] -> 0
+    }
+    io.println(result4)
+}

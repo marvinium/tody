@@ -1,0 +1,6 @@
+import std/io
+import located_callee
+
+pub fn main() {
+    io.println(located_callee.count_while(0, fn(i) { i < 3 }))
+}

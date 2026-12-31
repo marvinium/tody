@@ -1,0 +1,19 @@
+// OUTPUT: 1
+// OUTPUT: 4
+// OUTPUT: 11
+import std/io
+
+pub fn main() {
+    let pair1 = (1, 2)
+    let pair2 = (3, 4)
+    let pair3 = (5, 6)
+
+    let r1 = case pair1 { (x, _) -> x }
+    io.println(r1)
+
+    let r2 = case pair2 { (_, y) -> y }
+    io.println(r2)
+
+    let r3 = case pair3 { (a, b) -> a + b }
+    io.println(r3)
+}

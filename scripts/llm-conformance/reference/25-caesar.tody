@@ -1,0 +1,23 @@
+import std/io
+import std/list
+import std/option
+import std/string
+
+const ALPHABET: String = "abcdefghijklmnopqrstuvwxyz"
+
+fn shift_char(c: String, k: Int) -> String {
+    case ALPHABET.index_of(c) {
+        Some(i) -> ALPHABET.char_at((i + k) % 26).unwrap_or(c)
+        None -> c
+    }
+}
+
+fn caesar(s: String, k: Int) -> String {
+    s.chars().map(fn(c) { shift_char(c, k) }).join("")
+}
+
+pub fn main() {
+    let secret = caesar("hello, world!", 3)
+    io.println(secret)
+    io.println(caesar(secret, 23))
+}

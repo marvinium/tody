@@ -1,0 +1,5 @@
+import diamond_base as base
+
+pub fn left(n) {
+    base.twice(n) + 1
+}

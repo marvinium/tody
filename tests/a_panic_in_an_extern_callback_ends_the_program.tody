@@ -1,0 +1,18 @@
+// OUTPUT: before
+// OUTPUT: panic at tests/a_panic_in_an_extern_callback_ends_the_program.tody:12: compare failed
+// EXIT: 1
+
+import std/bytes
+import std/io
+
+extern "c" fn qsort(base: Bytes, n: Int, size: Int, cmp: fn(Ptr, Ptr) -> CInt) -> Unit
+
+fn compare(_a: Ptr, _b: Ptr) -> CInt {
+    io.println("before")
+    panic("compare failed")
+}
+
+pub fn main() {
+    qsort(bytes.new(16), 4, 4, compare)
+    io.println("not reached")
+}

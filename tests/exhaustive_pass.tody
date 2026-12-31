@@ -1,0 +1,67 @@
+// OUTPUT: 7
+// OUTPUT: circle
+// OUTPUT: yes
+// OUTPUT: 42
+// OUTPUT: red
+
+import std/io
+import std/string
+
+type Shape {
+    Rect(w: Int, h: Int)
+    Circle(r: Int)
+}
+
+type Color {
+    Red
+    Green
+    Blue
+}
+
+fn test_adt_full() {
+    let s = Rect(3, 4)
+    case s {
+        Rect(w, h) -> w + h
+        Circle(r) -> r
+    }
+}
+
+fn test_adt_wildcard() {
+    let s = Circle(5)
+    case s {
+        Rect(_, _) -> "rect"
+        _ -> "circle"
+    }
+}
+
+fn test_bool_full() {
+    let flag = true
+    case flag {
+        true -> "yes"
+        false -> "no"
+    }
+}
+
+fn test_int_wildcard() {
+    let x = 42
+    case x {
+        0 -> 0
+        _ -> 42
+    }
+}
+
+fn test_or_pattern() {
+    let c = Red
+    case c {
+        Red | Green -> "red"
+        Blue -> "blue"
+    }
+}
+
+pub fn main() {
+    io.println(string.show(test_adt_full()))
+    io.println(test_adt_wildcard())
+    io.println(test_bool_full())
+    io.println(string.show(test_int_wildcard()))
+    io.println(test_or_pattern())
+}

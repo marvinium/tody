@@ -1,0 +1,15 @@
+import std/io
+import std/list
+
+fn fizzbuzz(n: Int) -> String {
+    case n % 3, n % 5 {
+        0, 0 -> "FizzBuzz"
+        0, _ -> "Fizz"
+        _, 0 -> "Buzz"
+        _, _ -> "#{n}"
+    }
+}
+
+pub fn main() {
+    list.range(1, 16).each(fn(n) { io.println(fizzbuzz(n)) })
+}

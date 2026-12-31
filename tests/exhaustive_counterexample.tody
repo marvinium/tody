@@ -1,0 +1,15 @@
+// ERROR: error[non_exhaustive_case]: `case` on `IntList` does not cover `Cons(_, Cons(_, Cons(_, _)))`. Add an arm for it.
+
+type IntList {
+    Nil
+    Cons(head: Int, tail: IntList)
+}
+
+pub fn main() {
+    let xs = Nil
+    let _r = case xs {
+        Nil -> 0
+        Cons(_, Nil) -> 1
+        Cons(_, Cons(_, Nil)) -> 2
+    }
+}

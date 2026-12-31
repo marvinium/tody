@@ -1,0 +1,22 @@
+// OUTPUT: panic at tests/test_block_panic_in_extern_callback_ends_the_run.tody:15: plain
+// OUTPUT: FAIL a plain panic is a failed test: plain
+// OUTPUT: panic at tests/test_block_panic_in_extern_callback_ends_the_run.tody:11: compare failed
+// EXIT: 1
+
+import std/bytes
+
+extern "c" fn qsort(base: Bytes, n: Int, size: Int, cmp: fn(Ptr, Ptr) -> CInt) -> Unit
+
+fn compare(_a: Ptr, _b: Ptr) -> CInt {
+    panic("compare failed")
+}
+
+test "a plain panic is a failed test" {
+    panic("plain")
+}
+
+test "a panic in an extern callback ends the run" {
+    qsort(bytes.new(16), 4, 4, compare)
+}
+
+test "never runs" { }

@@ -1,0 +1,27 @@
+// OUTPUT: broken: rc 1, stdout bytes 0, reports the error true
+// OUTPUT: legacy operators: rc 0, rewritten true
+import std/io
+import std/option
+import std/process
+import std/string
+
+fn format(tody, file) {
+    process.run_capture("'#{tody}' format '#{file}'")
+}
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    case format(tody, "#{home}/tests/helpers/does_not_parse.tody") {
+        Ok((rc, out, err)) -> io.println(
+            "broken: rc #{rc}, stdout bytes #{out.length()}, reports the error #{err.contains("expected ')', got '-'")}"
+        )
+        Err(e) -> io.println("error #{e}")
+    }
+    case format(tody, "#{home}/tests/double_ampersand_is_written_and.tody") {
+        Ok((rc, out, _)) -> io.println(
+            "legacy operators: rc #{rc}, rewritten #{out.contains("a and b or a")}"
+        )
+        Err(e) -> io.println("error #{e}")
+    }
+}

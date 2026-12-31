@@ -1,0 +1,71 @@
+import std/array
+import std/option
+
+pub type UnionFindNode = {
+    parent: Option(Int),
+    bb: Option(Int),
+    loop: Option(Int),
+    dfs_number: Int
+}
+
+pub type Nodes = array.Array(Option(UnionFindNode))
+
+pub fn new() -> UnionFindNode {
+    { parent: None, bb: None, loop: None, dfs_number: 0 }
+}
+
+pub fn node_at(nodes: Nodes, id: Int) -> UnionFindNode {
+    case nodes.get(id).flat_map(fn(n) { n }) {
+        Some(n) -> n
+        None -> panic("no union-find node with this id")
+    }
+}
+
+fn put(nodes: Nodes, id: Int, node: UnionFindNode) -> Nodes {
+    nodes.set(id, Some(node))
+}
+
+pub fn init_node(nodes: Nodes, id: Int, bb: Int, dfs_number: Int) -> Nodes {
+    put(nodes, id, { parent: Some(id), bb: Some(bb), dfs_number: dfs_number, loop: None })
+}
+
+fn parent_of(nodes: Nodes, id: Int) -> Int {
+    case node_at(nodes, id).parent {
+        Some(p) -> p
+        None -> panic("union-find node has no parent")
+    }
+}
+
+fn collect_path(nodes: Nodes, node: Int, node_list: array.Array(Int)) -> (Int, array.Array(Int)) {
+    if node == parent_of(nodes, node) {
+        (node, node_list)
+    } else {
+        let parent = parent_of(nodes, node)
+        let node_list = if parent != parent_of(nodes, parent) {
+            node_list.push(node)
+        } else {
+            node_list
+        }
+        collect_path(nodes, parent, node_list)
+    }
+}
+
+fn union_each(nodes: Nodes, node_list: array.Array(Int), i: Int, parent: Int) -> Nodes {
+    case node_list.get(i) {
+        None -> nodes
+        Some(iter) -> union_each(union(nodes, iter, parent), node_list, i + 1, parent)
+    }
+}
+
+pub fn find_set(nodes: Nodes, id: Int) -> (Nodes, Int) {
+    let (node, node_list) = collect_path(nodes, id, array.from_list([]))
+    (union_each(nodes, node_list, 0, parent_of(nodes, id)), node)
+}
+
+pub fn union(nodes: Nodes, id: Int, basic_block: Int) -> Nodes {
+    put(nodes, id, { ..node_at(nodes, id), parent: Some(basic_block) })
+}
+
+pub fn set_loop(nodes: Nodes, id: Int, lp: Int) -> Nodes {
+    put(nodes, id, { ..node_at(nodes, id), loop: Some(lp) })
+}

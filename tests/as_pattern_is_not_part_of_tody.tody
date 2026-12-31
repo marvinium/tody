@@ -1,0 +1,9 @@
+// ERROR: `as` is not part of Tody; use the value the `case` matches
+fn f(o: Option(Int)) -> Int {
+    case o {
+        Some(v) as whole -> v
+        None -> 0
+    }
+}
+
+pub fn main() { let _ = f(None) }

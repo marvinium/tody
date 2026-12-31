@@ -1,0 +1,103 @@
+// OUTPUT: ok length
+// OUTPUT: ok length empty
+// OUTPUT: ok is_empty
+// OUTPUT: ok first
+// OUTPUT: ok last
+// OUTPUT: ok get
+// OUTPUT: ok get out of range
+// OUTPUT: ok append
+// OUTPUT: ok append empty
+// OUTPUT: ok reverse
+// OUTPUT: ok take
+// OUTPUT: ok drop
+// OUTPUT: ok map
+// OUTPUT: ok filter
+// OUTPUT: ok fold order
+// OUTPUT: ok any
+// OUTPUT: ok all
+// OUTPUT: ok find
+// OUTPUT: ok contains
+// OUTPUT: ok contains structural
+// OUTPUT: ok range
+// OUTPUT: ok sum
+// OUTPUT: ok max
+// OUTPUT: ok min
+// OUTPUT: ok flat_map
+// OUTPUT: ok concat
+// OUTPUT: ok zip
+// OUTPUT: ok zip_with
+// OUTPUT: ok sort_by
+// OUTPUT: ok sort_by stable
+// OUTPUT: ok sort_by empty
+// OUTPUT: ok long list
+// OUTPUT: ok long map
+// OUTPUT: 33/33 list checks passed
+// OUTPUT: 1
+// OUTPUT: 2
+import std/io
+import std/list
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " list checks passed")
+}
+
+fn less_by_first(a: (_, _), b: (_, _)) {
+    a.0 < b.0
+}
+
+pub fn main() {
+    let xs = [1, 2, 3, 4, 5]
+    let sorted = [(2, "a"), (1, "b"), (2, "c"), (1, "d"), (0, "e")].sort_by(less_by_first)
+    report(
+        [
+            ("length", xs.length() == 5),
+            ("length empty", [].length() == 0),
+            ("is_empty", [].is_empty() and !xs.is_empty()),
+            ("first", xs.first() == Some(1) and [].first() == None),
+            ("last", xs.last() == Some(5) and [].last() == None),
+            ("get", xs.get(2) == Some(3)),
+            ("get out of range", xs.get(5) == None and xs.get(-1) == None),
+            ("append", [1, 2].append([3]) == [1, 2, 3]),
+            ("append empty", [].append(xs) == xs and xs.append([]) == xs),
+            ("reverse", xs.reverse() == [5, 4, 3, 2, 1]),
+            ("take", xs.take(2) == [1, 2] and xs.take(10) == xs and xs.take(0) == []),
+            ("drop", xs.drop(2) == [3, 4, 5] and xs.drop(10) == [] and xs.drop(-1) == xs),
+            ("map", xs.map(fn(x) { x * 2 }) == [2, 4, 6, 8, 10]),
+            ("filter", xs.filter(fn(x) { x % 2 == 1 }) == [1, 3, 5]),
+            ("fold order", xs.fold("", fn(acc, x) { acc + string.show(x) }) == "12345"),
+            ("any", xs.any(fn(x) { x > 4 }) and !xs.any(fn(x) { x > 5 })),
+            (
+                "all",
+                xs.all(fn(x) { x > 0 }) and !xs.all(fn(x) { x > 1 }) and [].all(fn(x) { false })
+            ),
+            ("find", xs.find(fn(x) { x > 2 }) == Some(3) and xs.find(fn(x) { x > 9 }) == None),
+            ("contains", xs.contains(3) and !xs.contains(9)),
+            ("contains structural", [(1, "a"), (2, "b")].contains((2, "b"))),
+            (
+                "range",
+                list.range(0, 4) == [0, 1, 2, 3] and
+                    list.range(3, 3) == [] and
+                    list.range(5, 2) == []
+            ),
+            ("sum", xs.sum() == 15 and [].sum() == 0),
+            ("max", xs.max() == Some(5) and [3, 9, 1].max() == Some(9) and [].max() == None),
+            ("min", xs.min() == Some(1) and [3, -9, 1].min() == Some(-9) and [].min() == None),
+            ("flat_map", [1, 2, 3].flat_map(fn(x) { [x, x] }) == [1, 1, 2, 2, 3, 3]),
+            ("concat", [[1], [], [2, 3], [4]].concat() == [1, 2, 3, 4]),
+            ("zip", [1, 2, 3].zip(["a", "b"]) == [(1, "a"), (2, "b")]),
+            ("zip_with", [1, 2].zip_with([10, 20, 30], fn(a, b) { a + b }) == [11, 22]),
+            ("sort_by", [3, 1, 2].sort_by(fn(a, b) { a < b }) == [1, 2, 3]),
+            ("sort_by stable", sorted == [(0, "e"), (1, "b"), (1, "d"), (2, "a"), (2, "c")]),
+            ("sort_by empty", [].sort_by(fn(a, b) { a < b }) == []),
+            ("long list", list.range(0, 100000).length() == 100000),
+            ("long map", list.range(0, 100000).map(fn(x) { 1 }).sum() == 100000)
+        ]
+    )
+    [1, 2].each(fn(x) { io.println(x) })
+}

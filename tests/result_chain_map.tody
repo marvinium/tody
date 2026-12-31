@@ -1,0 +1,21 @@
+// OUTPUT: 20
+
+import std/io
+import std/result
+
+fn get_five() {
+    Ok(5)
+}
+
+fn double(x) {
+    Ok(x * 2)
+}
+
+pub fn main() {
+    let result = get_five().flat_map(fn(x) { double(x) }).map(fn(y) { y + 10 })
+
+    case result {
+        Ok(value) -> io.println(value)
+        Err(error) -> io.println(error)
+    }
+}

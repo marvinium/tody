@@ -1,0 +1,100 @@
+// OUTPUT: 3
+// OUTPUT: 65
+// OUTPUT: 66
+// OUTPUT: 67
+// OUTPUT: 5
+// OUTPUT: hello
+// OUTPUT: ell
+// OUTPUT: foobar
+// OUTPUT: foobarbaz
+// OUTPUT: bat
+// OUTPUT: Some(2)
+// OUTPUT: None
+// OUTPUT: Some(3)
+// OUTPUT: -1
+// OUTPUT: 0
+// OUTPUT: A000E
+// OUTPUT: HI
+// OUTPUT: [72, 73]
+// OUTPUT: test
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: xyst
+// OUTPUT: 3735928559 61374 48879
+// OUTPUT: -2 18446744073709551614
+// OUTPUT: -5 4294967291
+// OUTPUT: 258 66051
+// OUTPUT: true
+// OUTPUT: héllo 6
+
+import std/bytes
+import std/io
+
+pub fn main() {
+    let b = bytes.new(3)
+    bytes.set(b, 0, 65)
+    bytes.set(b, 1, 66)
+    bytes.set(b, 2, 67)
+    io.println(bytes.length(b))
+    io.println(bytes.get(b, 0))
+    io.println(bytes.get(b, 1))
+    io.println(bytes.get(b, 2))
+
+    let s = bytes.from_string("hello")
+    io.println(bytes.length(s))
+    io.println(bytes.to_string(s))
+
+    io.println(bytes.to_string(bytes.slice(s, 1, 4)))
+
+    let foo = bytes.from_string("foo")
+    let bar = bytes.from_string("bar")
+    io.println(bytes.to_string(bytes.concat(foo, bar)))
+    io.println(bytes.to_string(bytes.join([foo, bar, bytes.from_string("baz")])))
+
+    let d = bytes.from_string("cat")
+    bytes.set(d, 0, 98)
+    io.println(bytes.to_string(d))
+
+    io.println(s.index_of(108))
+    io.println(s.index_of(122))
+    io.println(s.index_of_from(108, 3))
+
+    io.println(bytes.compare(bytes.from_string("abc"), bytes.from_string("abd")))
+    io.println(bytes.compare(foo, bytes.from_string("foo")))
+
+    let f = bytes.from_string("ABCDE")
+    bytes.fill(f, 48, 1, 4)
+    io.println(bytes.to_string(f))
+
+    let g = bytes.from_list([72, 73])
+    io.println(bytes.to_string(g))
+    io.println(bytes.to_list(g))
+
+    let h = bytes.from_string("test")
+    let h2 = bytes.copy(h)
+    io.println(bytes.to_string(h2))
+    bytes.set(h2, 0, 120)
+    io.println(h == h2)
+    io.println(bytes.equal(h, bytes.from_string("test")))
+
+    bytes.blit(bytes.from_string("xy"), 0, h, 0, 2)
+    io.println(bytes.to_string(h))
+
+    let n = bytes.new(16)
+    bytes.write_u32(n, 0, 0xDEADBEEF)
+    bytes.write_u16_be(n, 4, 0xBEEF)
+    io.println("#{bytes.read_u32(n, 0)} #{bytes.read_u16_be(n, 0)} #{bytes.read_u16_be(n, 4)}")
+    bytes.write_i64(n, 8, -2)
+    io.println("#{bytes.read_i64(n, 8)} #{bytes.read_u64(n, 8)}")
+    bytes.write_i32(n, 0, -5)
+    io.println("#{bytes.read_i32(n, 0)} #{bytes.read_u32(n, 0)}")
+    let be = bytes.from_list([0, 1, 2, 3])
+    io.println("#{bytes.read_u16_be(be, 1)} #{bytes.read_u32_be(be, 0)}")
+
+    let slot = bytes.new(8)
+    bytes.write_ptr(slot, 0, bytes.null())
+    io.println(bytes.is_null(bytes.read_ptr(slot, 0)))
+
+    let u = bytes.from_string("héllo")
+    io.println("#{bytes.to_string(u)} #{bytes.length(u)}")
+}

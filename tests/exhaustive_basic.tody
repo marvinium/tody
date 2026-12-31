@@ -1,0 +1,11 @@
+// ERROR: error[non_exhaustive_case]: `case` on `Shape` does not cover `Circle(_)`. Add an arm for it.
+
+type Shape {
+    Rect(w: Int, h: Int)
+    Circle(r: Int)
+}
+
+pub fn main() {
+    let s = Rect(3, 4)
+    let _r = case s { Rect(w, h) -> w + h }
+}

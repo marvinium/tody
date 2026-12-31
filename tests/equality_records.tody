@@ -1,0 +1,48 @@
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: true
+// OUTPUT: false
+
+import std/io
+
+type Point = { x: Int, y: Int }
+
+type Color {
+    Red
+    Green
+    Blue
+}
+
+fn points_equal(a, b) {
+    case a { { x: ax, y: ay } -> case b { { x: bx, y: by } -> ax == bx and ay == by } }
+}
+
+fn colors_equal(a, b) {
+    case a {
+        Red -> case b {
+            Red -> true
+            _ -> false
+        }
+        Green -> case b {
+            Green -> true
+            _ -> false
+        }
+        Blue -> case b {
+            Blue -> true
+            _ -> false
+        }
+    }
+}
+
+pub fn main() {
+    io.println(if points_equal({ x: 1, y: 2 }, { x: 1, y: 2 }) { "true" } else { "false" })
+    io.println(if points_equal({ x: 1, y: 2 }, { x: 3, y: 4 }) { "true" } else { "false" })
+
+    io.println(if colors_equal(Red, Red) { "true" } else { "false" })
+    io.println(if colors_equal(Red, Blue) { "true" } else { "false" })
+
+    io.println(if colors_equal(Green, Green) { "true" } else { "false" })
+    io.println(if colors_equal(Blue, Red) { "true" } else { "false" })
+}

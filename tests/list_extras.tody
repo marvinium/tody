@@ -1,0 +1,17 @@
+// OUTPUT: 1
+// OUTPUT: 4
+// OUTPUT: 9
+// OUTPUT: 10
+// OUTPUT: 20
+// OUTPUT: 30
+
+import std/io
+import std/list
+
+pub fn main() {
+    let squares = [1, 2, 3].flat_map(fn(x) { [x * x] })
+    squares.each(fn(x) { io.println(x) })
+
+    let products = [1, 2, 3].zip_with([10, 10, 10], fn(a, b) { a * b })
+    products.each(fn(x) { io.println(x) })
+}

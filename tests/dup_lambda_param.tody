@@ -1,0 +1,5 @@
+// ERROR: duplicate parameter 'a'
+pub fn main() {
+    let g = fn(a: Int, a: Int) -> Int { a }
+    ()
+}

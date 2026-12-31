@@ -1,0 +1,86 @@
+import std/assert
+import std/dict
+import std/list
+import std/option
+
+const MAX_FIXNUM = 1152921504606846975
+
+fn next(seed) {
+    (seed * 1103515245 + 12345) % 2147483648
+}
+
+fn pick_key(r) {
+    case r % 70 {
+        64 -> -1
+        65 -> MAX_FIXNUM
+        n -> n % 64
+    }
+}
+
+fn model_get(model: [(Int, Int)], key) {
+    case model.find(fn(kv) { kv.0 == key }) {
+        Some(kv) -> Some(kv.1)
+        None -> None
+    }
+}
+
+fn model_delete(model: [(Int, Int)], key) {
+    model.filter(fn(kv) { kv.0 != key })
+}
+
+fn model_insert(model, key, value) {
+    [(key, value), ..model_delete(model, key)]
+}
+
+fn agrees(d: dict.Dict(Int, Int), model: [(Int, Int)]) {
+    d.length() == model.length() and model.all(fn(kv) { d.get(kv.0) == Some(kv.1) })
+}
+
+fn step(d, model, seed, i, n) {
+    if i >= n {
+        assert.eq(d.is_empty(), model.is_empty())
+    } else {
+        let r = next(seed)
+        let key = pick_key(r / 7)
+        let (d2, model2) = case r % 4 {
+            0 -> (d.delete(key), model_delete(model, key))
+            1 -> {
+                let bumped = model_get(model, key).unwrap_or(0) + 1
+                (d.update(key, fn(old) { old.unwrap_or(0) + 1 }), model_insert(model, key, bumped))
+            }
+            _ -> (d.insert(key, i), model_insert(model, key, i))
+        }
+        assert.eq(agrees(d2, model2), true)
+        step(d2, model2, r, i + 1, n)
+    }
+}
+
+fn drain(d, keys) {
+    case keys {
+        [] -> assert.eq(d.length(), 0)
+        [k, ..rest] -> {
+            let d2 = d.delete(k)
+            assert.eq(d2.get(k), None)
+            assert.eq(d2.length(), d.length() - 1)
+            drain(d2, rest)
+        }
+    }
+}
+
+test "insert, update and delete keep length and contents equal to a list model" {
+    step(dict.new(), [], 42, 0, 4000)
+}
+
+test "deleting every key one by one leaves an empty dict that accepts new keys" {
+    let keys = list.range(0, 3000).map(fn(i) { i * 7919 })
+    let full = keys.fold(dict.new(), fn(acc, k) { acc.insert(k, k) })
+    drain(full, keys)
+    let emptied = keys.fold(full, fn(acc, k) { acc.delete(k) })
+    assert.eq(emptied.insert(5, 5).get(5), Some(5))
+}
+
+test "deleting a missing key leaves length unchanged" {
+    let d = dict.new().insert(1, "a").insert(-1, "b").insert(MAX_FIXNUM, "c")
+    assert.eq(d.delete(2).length(), 3)
+    assert.eq(d.delete(2) == d, true)
+}

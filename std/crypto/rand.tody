@@ -1,0 +1,37 @@
+import std/bytes as b
+import std/math
+
+extern "c" fn getentropy(buf: Bytes, n: Int) -> CInt
+
+fn fill(out, offset, n) {
+    if offset < n {
+        let chunk = math.min(256, n - offset)
+        let buf = b.new(chunk)
+        if getentropy(buf, chunk) != 0 { panic("crypto/rand: getentropy failed") } else { () }
+        b.blit(buf, 0, out, offset, chunk)
+        fill(out, offset + 256, n)
+    } else {
+        ()
+    }
+}
+
+pub fn bytes(n: Int) -> Bytes {
+    let out = b.new(n)
+    fill(out, 0, n)
+    out
+}
+
+fn to_int(data, i, acc) {
+    if i >= data.length() { acc } else { to_int(data, i + 1, acc * 256 + data.get(i)) }
+}
+
+pub fn int(n: Int) -> Int {
+    if n <= 0 {
+        panic("crypto/rand.int: bound must be positive")
+    } else {
+        let width = (math.bit_length(n - 1) + 7) / 8
+        let limit = math.pow_int(256, width) / n * n
+        let x = to_int(bytes(width), 0, 0)
+        if x < limit { x % n } else { int(n) }
+    }
+}

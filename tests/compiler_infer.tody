@@ -1,0 +1,541 @@
+import std/assert
+import std/list
+import std/string
+import infer
+import ast
+import driver
+
+fn unifies(a, b) {
+    case infer.unify(infer.subst_empty(), a, b) {
+        Some(_) -> true
+        None -> false
+    }
+}
+
+fn solved_to(a, b, probe, expected) {
+    case infer.unify(infer.subst_empty(), a, b) {
+        Some(s) -> infer.zonk(s, probe).itype_eq(expected)
+        None -> false
+    }
+}
+
+test "unify identical primitives" {
+    assert.ok(unifies(infer.TInt, infer.TInt), "Int ~ Int")
+    assert.ok(unifies(infer.TBool, infer.TBool), "Bool ~ Bool")
+}
+
+test "unify mismatched primitives fails" {
+    assert.ok(!unifies(infer.TInt, infer.TBool), "Int ~ Bool fails")
+    assert.ok(!unifies(infer.TString, infer.TUnit), "String ~ Unit fails")
+}
+
+test "meta solves to a concrete type" {
+    assert.ok(
+        solved_to(infer.TMeta(0), infer.TInt, infer.TMeta(0), infer.TInt),
+        "Meta(0) ~ Int => Meta(0) = Int"
+    )
+}
+
+test "meta solution propagates through Fn" {
+    let f1 = infer.TFn([infer.TMeta(0)], infer.TMeta(0))
+    let f2 = infer.TFn([infer.TInt], infer.TInt)
+    assert.ok(solved_to(f1, f2, infer.TMeta(0), infer.TInt), "Meta0 propagates to Int")
+}
+
+test "meta unifies through List" {
+    assert.ok(
+        solved_to(
+            infer.TList(infer.TMeta(1)),
+            infer.TList(infer.TString),
+            infer.TMeta(1),
+            infer.TString
+        ),
+        "List(Meta1) ~ List(String) => Meta1 = String"
+    )
+}
+
+test "occurs check rejects infinite type" {
+    assert.ok(!unifies(infer.TMeta(0), infer.TList(infer.TMeta(0))), "occurs check fires")
+}
+
+test "Named arity and name must match" {
+    let opt_int = infer.TNamed("Option", [infer.TInt])
+    let opt_bool = infer.TNamed("Option", [infer.TBool])
+    let res_int = infer.TNamed("Result", [infer.TInt])
+    assert.ok(unifies(opt_int, infer.TNamed("Option", [infer.TInt])), "Option(Int) ~ Option(Int)")
+    assert.ok(!unifies(opt_int, opt_bool), "Option(Int) !~ Option(Bool)")
+    assert.ok(!unifies(opt_int, res_int), "Option(Int) !~ Result(Int)")
+}
+
+test "Error absorbs without cascading" {
+    assert.ok(unifies(infer.TError, infer.TInt), "Error ~ Int succeeds (absorb)")
+    assert.ok(unifies(infer.TBool, infer.TError), "Bool ~ Error succeeds (absorb)")
+}
+
+test "rigid generics only unify with themselves" {
+    assert.ok(unifies(infer.TGeneric("a"), infer.TGeneric("a")), "a ~ a")
+    assert.ok(!unifies(infer.TGeneric("a"), infer.TGeneric("b")), "a !~ b (rigid)")
+    assert.ok(!unifies(infer.TGeneric("a"), infer.TInt), "a !~ Int (rigid)")
+}
+
+test "tuple unifies elementwise and propagates" {
+    let t1 = infer.TTuple([infer.TMeta(2), infer.TBool])
+    let t2 = infer.TTuple([infer.TInt, infer.TBool])
+    assert.ok(solved_to(t1, t2, infer.TMeta(2), infer.TInt), "tuple Meta2 = Int")
+    assert.ok(
+        !unifies(infer.TTuple([infer.TInt]), infer.TTuple([infer.TInt, infer.TBool])),
+        "tuple arity mismatch fails"
+    )
+}
+
+test "instantiate replaces generics with consistent fresh metas" {
+    let sch = infer.TFn([infer.TGeneric("a")], infer.TGeneric("a"))
+    let (t, _st) = infer.instantiate(infer.infer_new(), ["a"], sch)
+    assert.ok(t.itype_eq(infer.TFn([infer.TMeta(0)], infer.TMeta(0))), "a -> Meta0 consistently")
+}
+
+test "instantiate gives distinct vars distinct metas" {
+    let sch = infer.TTuple([infer.TGeneric("a"), infer.TGeneric("b")])
+    let (t, _st) = infer.instantiate(infer.infer_new(), ["a", "b"], sch)
+    assert.ok(t.itype_eq(infer.TTuple([infer.TMeta(0), infer.TMeta(1)])), "a -> Meta0, b -> Meta1")
+}
+
+fn sp() {
+    { start: 0, end: 0, expn: 0 }
+}
+
+fn any_ann() {
+    ast.Named("_", [], sp())
+}
+
+fn ivar(n) {
+    ast.Var(n, sp())
+}
+
+fn iint() {
+    ast.Int("5", sp())
+}
+
+fn run_t(env, e) {
+    let (t, _, st) = infer.infer_expr(env, infer.st_new(), e)
+    infer.zonk(st.sub, t)
+}
+
+fn run_err_count(env, e) {
+    let (_t, _, st) = infer.infer_expr(env, infer.st_new(), e)
+    st.errs.length()
+}
+
+fn id_env() {
+    infer.tenv_add_scheme(
+        infer.tenv_empty(),
+        "id",
+        infer.plain_scheme(["a"], infer.TFn([infer.TGeneric("a")], infer.TGeneric("a")))
+    )
+}
+
+fn apply_env() {
+    infer.tenv_add_scheme(
+        infer.tenv_empty(),
+        "apply",
+        infer.plain_scheme(
+            ["a", "b"],
+            infer.TFn(
+                [infer.TFn([infer.TGeneric("a")], infer.TGeneric("b")), infer.TGeneric("a")],
+                infer.TGeneric("b")
+            )
+        )
+    )
+}
+
+test "literal int infers Int" {
+    assert.ok(run_t(infer.tenv_empty(), iint()).itype_eq(infer.TInt), "5 : Int")
+}
+
+test "polymorphic id applied to Int yields Int" {
+    let call = ast.Call(ivar("id"), [iint()], sp())
+    assert.ok(run_t(id_env(), call).itype_eq(infer.TInt), "id(5) : Int")
+}
+
+test "unknown name reports an error" {
+    assert.ok(run_err_count(infer.tenv_empty(), ivar("nope")) > 0, "unknown name errs")
+}
+
+test "lambda checked against Fn binds its param (apply id)" {
+    let lam = ast.Lambda([{ name: "x", ann: any_ann() }], any_ann(), [ivar("x")], sp())
+    let call = ast.Call(ivar("apply"), [lam, iint()], sp())
+    assert.ok(run_t(apply_env(), call).itype_eq(infer.TInt), "apply(id, 5) : Int")
+}
+
+test "lambda body arithmetic checked through binding" {
+    let body = ast.Bin(ast.Add, ivar("x"), ast.Int("1", sp()), sp())
+    let lam = ast.Lambda([{ name: "x", ann: any_ann() }], any_ann(), [body], sp())
+    let call = ast.Call(ivar("apply"), [lam, iint()], sp())
+    assert.ok(run_t(apply_env(), call).itype_eq(infer.TInt), "apply(fn(x){x+1}, 5) : Int")
+}
+
+test "monomorphic arg type mismatch reported" {
+    let env = infer.tenv_add_scheme(
+        infer.tenv_empty(),
+        "inc",
+        infer.plain_scheme([], infer.TFn([infer.TInt], infer.TInt))
+    )
+    let call = ast.Call(ivar("inc"), [ast.Bool(true, sp())], sp())
+    assert.ok(run_err_count(env, call) > 0, "inc(true) errs")
+}
+
+test "list elements must agree (walk)" {
+    let bad = ast.List([ast.Int("1", sp()), ast.Bool(true, sp())], sp())
+    assert.ok(run_err_count(infer.tenv_empty(), bad) > 0, "[1, true] errs")
+    let ok = ast.List([ast.Int("1", sp()), ast.Int("2", sp())], sp())
+    assert.ok(run_t(infer.tenv_empty(), ok).itype_eq(infer.TList(infer.TInt)), "[1,2] : [Int]")
+}
+
+fn box_ti() {
+    {
+        name: "Box",
+        generics: ["a"],
+        variants: [{ name: "Box", field_names: ["v"], field_types: [infer.TGeneric("a")] }],
+        module: "",
+        opaque: false
+    }
+}
+
+fn box_env(elem) {
+    infer.tenv_add_scheme(
+        infer.tenv_empty(),
+        "b",
+        infer.plain_scheme([], infer.TRecord([("v", elem)], infer.TRowNil))
+    )
+}
+
+test "field access on a variant type is rejected" {
+    let e = infer.tenv_add_type(infer.tenv_empty(), box_ti())
+    let env = infer.tenv_add_scheme(
+        e,
+        "b",
+        infer.plain_scheme([], infer.TNamed("Box", [infer.TInt]))
+    )
+    assert.ok(run_err_count(env, ast.Field(ivar("b"), "v", sp())) > 0, "Box.v errs")
+}
+
+test "record field resolves to the field's type" {
+    let acc = ast.Field(ivar("b"), "v", sp())
+    assert.ok(run_t(box_env(infer.TInt), acc).itype_eq(infer.TInt), "Box(Int).v : Int")
+    assert.ok(run_t(box_env(infer.TString), acc).itype_eq(infer.TString), "Box(String).v : String")
+}
+
+test "unknown field on record rejected" {
+    let acc = ast.Field(ivar("b"), "nope", sp())
+    assert.ok(run_err_count(box_env(infer.TInt), acc) > 0, "Box.nope errs")
+}
+
+test "field access on a concrete non-record rejected (c5)" {
+    let env = infer.tenv_add_scheme(infer.tenv_empty(), "n", infer.plain_scheme([], infer.TInt))
+    let acc = ast.Field(ivar("n"), "foo", sp())
+    assert.ok(run_err_count(env, acc) > 0, "Int.foo errs")
+}
+
+test "tuple .N field access resolves and bounds-checks" {
+    let env = infer.tenv_add_scheme(
+        infer.tenv_empty(),
+        "t",
+        infer.plain_scheme([], infer.TTuple([infer.TInt, infer.TBool]))
+    )
+    assert.ok(
+        run_t(env, ast.Field(ivar("t"), "1", sp())).itype_eq(infer.TBool),
+        "(Int,Bool).1 : Bool"
+    )
+    assert.ok(run_err_count(env, ast.Field(ivar("t"), "5", sp())) > 0, ".5 out of range errs")
+}
+
+fn option_env() {
+    let ti = {
+        name: "Option",
+        generics: ["a"],
+        variants: [
+            { name: "Some", field_names: ["value"], field_types: [infer.TGeneric("a")] },
+            { name: "None", field_names: [], field_types: [] }
+        ],
+        module: "%prelude",
+        opaque: false
+    }
+    infer.tenv_add_type(infer.tenv_empty(), ti)
+}
+
+fn opt_int_env() {
+    infer.tenv_add_scheme(
+        option_env(),
+        "o",
+        infer.plain_scheme([], infer.TNamed("Option", [infer.TInt]))
+    )
+}
+
+test "case binds constructor field and unifies arms" {
+    let pats = [
+        ast.Constructor("Option", "Some", [ast.Bind("x", sp())], sp()),
+        ast.Constructor("Option", "None", [], sp())
+    ]
+    let guards = [ast.Bool(true, sp()), ast.Bool(true, sp())]
+    let bodies = [ivar("x"), ast.Int("0", sp())]
+    let c = ast.Case(ivar("o"), pats, guards, bodies, sp())
+    assert.ok(run_t(opt_int_env(), c).itype_eq(infer.TInt), "case : Int")
+}
+
+test "case arms must agree" {
+    let pats = [
+        ast.Constructor("Option", "Some", [ast.Bind("x", sp())], sp()),
+        ast.Constructor("Option", "None", [], sp())
+    ]
+    let guards = [ast.Bool(true, sp()), ast.Bool(true, sp())]
+    let bodies = [ivar("x"), ast.String("no", sp())]
+    let c = ast.Case(ivar("o"), pats, guards, bodies, sp())
+    assert.ok(run_err_count(opt_int_env(), c) > 0, "Int vs String arms err")
+}
+
+test "unknown constructor in pattern rejected" {
+    let pats = [ast.Constructor("Option", "Nope", [ast.Bind("x", sp())], sp())]
+    let guards = [ast.Bool(true, sp())]
+    let bodies = [ivar("x")]
+    let c = ast.Case(ivar("o"), pats, guards, bodies, sp())
+    assert.ok(run_err_count(opt_int_env(), c) > 0, "Option.Nope pattern errs")
+}
+
+test "wildcard and literal patterns constrain the subject" {
+    let pats = [ast.PInt("0", sp()), ast.Wildcard(sp())]
+    let guards = [ast.Bool(true, sp()), ast.Bool(true, sp())]
+    let bodies = [ast.Bool(true, sp()), ast.Bool(false, sp())]
+    let c = ast.Case(iint(), pats, guards, bodies, sp())
+    assert.ok(run_t(infer.tenv_empty(), c).itype_eq(infer.TBool), "literal case : Bool")
+}
+
+test "tuple pattern binds elements" {
+    let env = infer.tenv_add_scheme(
+        infer.tenv_empty(),
+        "t",
+        infer.plain_scheme([], infer.TTuple([infer.TInt, infer.TBool]))
+    )
+    let pats = [ast.PTuple([ast.Bind("a", sp()), ast.Bind("b", sp())], sp())]
+    let guards = [ast.Bool(true, sp())]
+    let bodies = [ivar("a")]
+    let c = ast.Case(ivar("t"), pats, guards, bodies, sp())
+    assert.ok(run_t(env, c).itype_eq(infer.TInt), "(a,b)->a : Int")
+}
+
+test "record update keeps type and checks fields" {
+    let env = box_env(infer.TInt)
+    let ok = ast.Record_Update("", ivar("b"), ["v"], [iint()], sp())
+    assert.ok(
+        run_t(env, ok).itype_eq(infer.TRecord([("v", infer.TInt)], infer.TRowNil)),
+        "update : {v: Int}"
+    )
+    let bad = ast.Record_Update("", ivar("b"), ["nope"], [iint()], sp())
+    assert.ok(run_err_count(env, bad) > 0, "update bad field errs")
+    let badty = ast.Record_Update("", ivar("b"), ["v"], [ast.Bool(true, sp())], sp())
+    assert.ok(run_err_count(env, badty) > 0, "update wrong type errs")
+}
+
+test "module: if expands to a case but reports errors as an if" {
+    assert.eq(module_errs("fn f(b: Bool) -> Int { if b { 1 } else { 2 } }"), 0)
+    assert.ok(
+        module_err_has(
+            "fn f(b: Bool) -> Int { if b { 1 } else { true } }",
+            "if branches must agree"
+        ),
+        "branch mismatch"
+    )
+    assert.ok(
+        module_err_has("fn f(n: Int) -> Int { if n { 1 } else { 2 } }", "the condition of an `if`"),
+        "non-Bool condition"
+    )
+    assert.ok(
+        module_err_has("fn f(b: Bool) -> Unit { if b { 1 } }", "if without else must be Unit"),
+        "if without else"
+    )
+    assert.eq(module_errs("fn f(n: Int) -> Int { if n { 1 } else { 2 } }"), 1)
+}
+
+test "module: a case the user wrote on Bool is still a case" {
+    assert.ok(
+        module_err_has(
+            "fn f(b: Bool) -> Int {\n    case b {\n        true -> 1\n        false -> \"x\"\n    }\n}",
+            "all arms of a `case`"
+        ),
+        "case arms"
+    )
+}
+
+test "module: let with a tuple of names destructures the rest of the block" {
+    assert.eq(module_errs("fn f(t: (Int, Bool)) -> Int {\n    let (a, b) = t\n    a\n}"), 0)
+    assert.ok(
+        module_err_has("fn f(t: (Int, Bool)) -> Bool {\n    let (a, b) = t\n    a\n}", "Bool"),
+        "a is Int"
+    )
+    assert.ok(
+        module_err_has(
+            "fn f(t: (Int, Int, Int)) -> Int {\n    let (a, b) = t\n    a\n}",
+            "tuple destructuring arity"
+        ),
+        "arity"
+    )
+    assert.eq(module_errs("fn f(t: (Int, Int, Int)) -> Int {\n    let (a, b) = t\n    a\n}"), 1)
+}
+
+test "module: and / or are Bool operators that short-circuit" {
+    assert.eq(module_errs("fn f(a: Bool, b: Bool) -> Bool { a and b or !a }"), 0)
+    assert.ok(module_err_has("fn f(a: Int, b: Bool) -> Bool { a and b }", "and"), "and")
+    assert.ok(module_err_has("fn f(a: Bool, b: String) -> Bool { a or b }", "or"), "or")
+    assert.eq(module_errs("fn f(a: Int, b: Bool) -> Bool { a and b }"), 1)
+}
+
+test "module: a method call is a call with the receiver first" {
+    let inc = "fn inc(n: Int) -> Int { n + 1 }\n"
+    assert.eq(module_errs(inc + "fn f(x: Int) -> Int { x.inc() }"), 0)
+    assert.eq(module_errs(inc + "fn f(x: Int) -> Int { x.inc().inc() }"), 0)
+    assert.ok(module_errs(inc + "fn f(b: Bool) -> Int { b.inc() }") > 0, "Bool.inc errs")
+}
+
+fn module_errs(src) {
+    infer.check_module(driver.parse_text(src)).length()
+}
+
+fn module_err_has(src, needle) {
+    infer.check_module(driver.parse_text(src)).any(fn(e) { e.msg.contains(needle) })
+}
+
+test "module: unannotated polymorphic recursion is rejected" {
+    assert.ok(
+        module_err_has(
+            "type Nest(a) { NNil, NCons(v: a, rest: Nest((a, a))) }
+fn depth(n) { case n {\n NNil -> 0\n NCons(_, r) -> 1 + depth(r)\n } }",
+            "polymorphic recursion requires a type annotation on 'depth'"
+        ),
+        "unannotated poly recursion diagnosed"
+    )
+}
+
+test "module: annotated polymorphic recursion is accepted" {
+    assert.eq(
+        module_errs(
+            "type Nest(a) { NNil, NCons(v: a, rest: Nest((a, a))) }
+fn depth(n: Nest(a)) -> Int { case n {\n NNil -> 0\n NCons(_, r) -> 1 + depth(r)\n } }"
+        ),
+        0
+    )
+}
+
+test "module: a function returning itself is an infinite type" {
+    assert.ok(
+        module_err_has("fn f(x: Int) { f }", "infinite type"),
+        "self-returning fn diagnosed as infinite type"
+    )
+}
+
+test "module: omega gets the infinite-type diagnostic" {
+    assert.ok(
+        module_err_has("fn omega(x) { x(x) }", "infinite type"),
+        "x(x) diagnosed as infinite type, not 'callee is not a function'"
+    )
+}
+
+test "module: monomorphic and mutual recursion stay accepted" {
+    assert.eq(module_errs("fn fact(n) { if n <= 1 { 1 } else { n * fact(n - 1) } }"), 0)
+    assert.eq(
+        module_errs(
+            "fn ev(n) { if n == 0 { true } else { od(n - 1) } }
+fn od(n) { if n == 0 { false } else { ev(n - 1) } }"
+        ),
+        0
+    )
+}
+
+test "module: correct polymorphic program type-checks" {
+    assert.eq(module_errs("fn id(x: a) -> a { x }
+fn u() -> Int { id(5) }"), 0)
+}
+
+test "module: correct record field access type-checks" {
+    assert.eq(module_errs("fn get(b: { v: Int }) -> Int { b.v }"), 0)
+}
+
+test "module: c5 field access on Int rejected" {
+    assert.ok(module_errs("fn main() -> Int { let x = 5
+  x.foo }") > 0, "c5 caught")
+}
+
+test "module: c7 unknown variant rejected" {
+    assert.ok(module_errs("fn main() -> Option(Int) { Nope(1) }") > 0, "c7 caught")
+}
+
+test "module: return type mismatch rejected" {
+    assert.ok(module_errs("fn f() -> Bool { 5 }") > 0, "ret mismatch caught")
+}
+
+test "module: case over Option type-checks" {
+    assert.eq(
+        module_errs("fn f(o: Option(Int)) -> Int { case o {\n Some(x) -> x\n None -> 0\n } }"),
+        0
+    )
+}
+
+test "module: positional ctor field built inside a case (no meta-id collision)" {
+    assert.eq(
+        module_errs(
+            "type Conn { Conn(buf: Int) }
+type Take { NeedMore, Ready(Conn) }
+fn g(c: Conn) -> Take { case c { Conn(buf) -> Ready(Conn(buf)) } }"
+        ),
+        0
+    )
+}
+
+test "module: a qualified call to a module that is not imported is reported as such" {
+    assert.ok(
+        module_err_has("fn f() -> Unit { io.println(5) }", "module 'io' is not imported"),
+        "missing import named"
+    )
+}
+
+fn int_ann() {
+    ast.Named("Int", [], sp())
+}
+
+test "imported pub fn resolves bare and qualified" {
+    let imp = {
+        decls: [
+            ast.Fn(
+                true,
+                "helper",
+                [{ name: "x", ann: int_ann() }],
+                int_ann(),
+                [],
+                [ivar("x")],
+                sp()
+            )
+        ],
+        expansions: []
+    }
+    let base = infer.tenv_add_import(infer.prelude_tenv(), "h", "h", imp, infer.prelude_tenv())
+    let m = {
+        decls: [
+            ast.Fn(true, "u", [], int_ann(), [], [ast.Call(ivar("h.helper"), [iint()], sp())], sp())
+        ],
+        expansions: []
+    }
+    assert.eq(infer.check_module_with_env(m, base).length(), 0)
+    let bad = {
+        decls: [
+            ast.Fn(
+                true,
+                "u",
+                [],
+                int_ann(),
+                [],
+                [ast.Call(ivar("helper"), [ast.Bool(true, sp())], sp())],
+                sp()
+            )
+        ],
+        expansions: []
+    }
+    assert.ok(infer.check_module_with_env(bad, base).length() > 0, "helper(true) errs")
+}

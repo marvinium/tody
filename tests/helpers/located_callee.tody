@@ -1,0 +1,3 @@
+pub fn count_while(n: Int, ok: fn(Int) -> Bool) -> Int {
+    if ok(n) { count_while(n + 1, ok) } else { panic("ran out at #{n}") }
+}

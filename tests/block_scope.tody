@@ -1,0 +1,24 @@
+// OUTPUT: 10
+// OUTPUT: 20
+// OUTPUT: 5
+
+import std/io
+
+fn branch_result(cond, a, b) {
+    if cond {
+        let tmp = a
+        tmp
+    } else {
+        let tmp = b
+        tmp
+    }
+}
+
+pub fn main() {
+    let outer = 5
+    let r1 = branch_result(true, 10, 20)
+    let r2 = branch_result(false, 10, 20)
+    io.println(r1)
+    io.println(r2)
+    io.println(outer)
+}

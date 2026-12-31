@@ -1,0 +1,5709 @@
+import std/dict
+import std/list
+import std/string
+import ast
+import aliases
+import unparse
+import std/option
+import buf
+import core
+import core_build as cb
+import match_compile
+import elim_try
+import descs
+
+pub type Type {
+    TInt
+    TFloat
+    TString
+    TBool
+    TUnit
+    TNamed(name: String, args: [Type])
+    TFn(params: [Type], ret: Type)
+    TList(elem: Type)
+    TTuple(elems: [Type])
+    TRecord(fields: [(String, Type)], rest: Type)
+    TRowNil
+    TGeneric(name: String)
+    TMeta(id: Int)
+    TError
+}
+
+pub type Subst = { map: dict.Dict(Int, Type), next: Int, fixed: dict.Dict(String, Type) }
+
+pub fn subst_empty() {
+    { map: dict.new(), next: -1, fixed: dict.new() }
+}
+
+fn subst_extend(s, id, t) {
+    { ..s, map: s.map.insert(id, t) }
+}
+
+fn subst_fresh(s) {
+    (TMeta(s.next), { ..s, next: s.next - 1 })
+}
+
+fn sort_fields(fs) {
+    fs.sort_by(fn(a: (String, Type), b: (String, Type)) { a.0.compare(b.0) < 0 })
+}
+
+fn map_fields(fs, f) {
+    list.map(fs, fn(x: (String, Type)) { (x.0, f(x.1)) })
+}
+
+fn field_type(fs, name) {
+    fs.find(fn(x: (String, Type)) { x.0 == name }).map(fn(x) { x.1 })
+}
+
+fn record_text(fs, rest, show) {
+    let shown = fs.map(fn(x: (String, Type)) { "#{x.0}: #{show(x.1)}" })
+    let tail = case rest {
+        TRowNil -> []
+        TGeneric(n) -> ["..#{n}"]
+        _ -> [".."]
+    }
+    "{" + string.join(shown.append(tail), ", ") + "}"
+}
+
+pub fn zonk(s, t) {
+    case t {
+        TMeta(id) -> case dict.get(s.map, id) {
+            Some(t2) -> zonk(s, t2)
+            None -> t
+        }
+        TGeneric(n) -> case s.fixed.get(n) {
+            Some(t2) -> zonk(s, t2)
+            None -> t
+        }
+        TNamed(n, args) -> TNamed(n, args.map(fn(a) { zonk(s, a) }))
+        TFn(ps, r) -> TFn(ps.map(fn(p) { zonk(s, p) }), zonk(s, r))
+        TList(e) -> TList(zonk(s, e))
+        TTuple(es) -> TTuple(es.map(fn(e) { zonk(s, e) }))
+        TRecord(fs, r) -> {
+            let fs2 = map_fields(fs, fn(x) { zonk(s, x) })
+            case zonk(s, r) {
+                TRecord(more, r2) -> TRecord(sort_fields(fs2.append(more)), r2)
+                r2 -> TRecord(fs2, r2)
+            }
+        }
+        _ -> t
+    }
+}
+
+pub fn occurs(s, id, t) {
+    case zonk(s, t) {
+        TMeta(j) -> id == j
+        TNamed(_, args) -> args.any(fn(a) { occurs(s, id, a) })
+        TFn(ps, r) -> ps.any(fn(p) { occurs(s, id, p) }) or occurs(s, id, r)
+        TList(e) -> occurs(s, id, e)
+        TTuple(es) -> es.any(fn(e) { occurs(s, id, e) })
+        TRecord(fs, r) -> fs.any(fn(x: (String, Type)) { occurs(s, id, x.1) }) or occurs(s, id, r)
+        _ -> false
+    }
+}
+
+fn occurs_conflict(s, a, b) {
+    let a2 = zonk(s, a)
+    let b2 = zonk(s, b)
+    case a2 {
+        TMeta(i) -> case b2 {
+            TMeta(_) -> None
+            _ -> if occurs(s, i, b2) { Some((i, b2)) } else { None }
+        }
+        _ -> case b2 {
+            TMeta(j) -> if occurs(s, j, a2) { Some((j, a2)) } else { None }
+            _ -> occurs_conflict_con(s, a2, b2)
+        }
+    }
+}
+
+fn occurs_conflict_con(s, a, b) {
+    case a {
+        TNamed(n1, as1) -> case b {
+            TNamed(n2, as2) -> if n1 == n2 { occurs_conflict_list(s, as1, as2) } else { None }
+            _ -> None
+        }
+        TList(e1) -> case b {
+            TList(e2) -> occurs_conflict(s, e1, e2)
+            _ -> None
+        }
+        TTuple(es1) -> case b {
+            TTuple(es2) -> occurs_conflict_list(s, es1, es2)
+            _ -> None
+        }
+        TFn(p1, r1) -> case b {
+            TFn(p2, r2) -> case occurs_conflict_list(s, p1, p2) {
+                Some(x) -> Some(x)
+                None -> occurs_conflict(s, r1, r2)
+            }
+            _ -> None
+        }
+        _ -> None
+    }
+}
+
+fn occurs_conflict_list(s, a, b) {
+    occurs_conflict_list_at(s, a, b, 0, a.length())
+}
+
+fn occurs_conflict_list_at(s, a, b, i, n) {
+    if i >= n {
+        None
+    } else {
+        case occurs_conflict(s, a.get(i).unwrap_or(TError), b.get(i).unwrap_or(TError)) {
+            Some(x) -> Some(x)
+            None -> occurs_conflict_list_at(s, a, b, i + 1, n)
+        }
+    }
+}
+
+fn infinite_type_msg(s, a, b) {
+    case occurs_conflict(s, a, b) {
+        Some(pair) -> {
+            let (id, t) = pair
+            Some("infinite type: '#{meta_name(id)}' occurs in '#{itype_show_ids(zonk(s, t))}'")
+        }
+        None -> None
+    }
+}
+
+fn meta_name(id) {
+    "t#{string.show(id)}"
+}
+
+fn itype_show_ids(t) {
+    case t {
+        TMeta(id) -> meta_name(id)
+        TList(e) -> "[#{itype_show_ids(e)}]"
+        TTuple(es) -> "(" + string.join(es.map(fn(x) { itype_show_ids(x) }), ", ") + ")"
+        TNamed(n, args) -> if args.length() == 0 {
+            n
+        } else {
+            n + "(" + string.join(args.map(fn(x) { itype_show_ids(x) }), ", ") + ")"
+        }
+        TFn(ps, r) -> "fn(" + string.join(
+            ps.map(fn(x) { itype_show_ids(x) }),
+            ", "
+        ) + ") -> " + itype_show_ids(r)
+        TRecord(fs, r) -> record_text(fs, r, itype_show_ids)
+        _ -> itype_show(t)
+    }
+}
+
+pub fn unify(s, a, b) {
+    let a2 = zonk(s, a)
+    let b2 = zonk(s, b)
+    case a2 {
+        TError -> Some(s)
+        TMeta(i) -> bind_meta(s, i, b2)
+        _ -> case b2 {
+            TError -> Some(s)
+            TMeta(j) -> bind_meta(s, j, a2)
+            _ -> unify_con(s, a2, b2)
+        }
+    }
+}
+
+fn bind_meta(s, id, t) {
+    case t {
+        TMeta(j) -> if id == j { Some(s) } else { Some(subst_extend(s, id, t)) }
+        _ -> if occurs(s, id, t) { None } else { Some(subst_extend(s, id, t)) }
+    }
+}
+
+fn unify_con(s, a, b) {
+    case a {
+        TInt -> case b {
+            TInt -> Some(s)
+            _ -> None
+        }
+        TFloat -> case b {
+            TFloat -> Some(s)
+            _ -> None
+        }
+        TString -> case b {
+            TString -> Some(s)
+            _ -> None
+        }
+        TBool -> case b {
+            TBool -> Some(s)
+            _ -> None
+        }
+        TUnit -> case b {
+            TUnit -> Some(s)
+            _ -> None
+        }
+        TGeneric(n1) -> case b {
+            TGeneric(n2) -> if n1 == n2 { Some(s) } else { None }
+            _ -> None
+        }
+        TList(e1) -> case b {
+            TList(e2) -> unify(s, e1, e2)
+            _ -> None
+        }
+        TNamed(n1, a1) -> case b {
+            TNamed(n2, a2) -> if n1 == n2 { unify_list(s, a1, a2) } else { None }
+            _ -> None
+        }
+        TTuple(e1) -> case b {
+            TTuple(e2) -> unify_list(s, e1, e2)
+            _ -> None
+        }
+        TRowNil -> case b {
+            TRowNil -> Some(s)
+            _ -> None
+        }
+        TRecord(f1, r1) -> case b {
+            TRecord(f2, r2) -> unify_records(s, f1, r1, f2, r2)
+            _ -> None
+        }
+        TFn(p1, r1) -> case b {
+            TFn(p2, r2) -> case unify_list(s, p1, p2) {
+                Some(s2) -> unify(s2, r1, r2)
+                None -> None
+            }
+            _ -> None
+        }
+        _ -> None
+    }
+}
+
+fn unify_records(s, f1, r1, f2, r2) {
+    let common = f1.fold(Some(s), fn(acc, x: (String, Type)) {
+        case acc {
+            None -> None
+            Some(s1) -> case field_type(f2, x.0) {
+                Some(t2) -> unify(s1, x.1, t2)
+                None -> Some(s1)
+            }
+        }
+    })
+    let only1 = f1.filter(fn(x: (String, Type)) { field_type(f2, x.0).is_none() })
+    let only2 = f2.filter(fn(x: (String, Type)) { field_type(f1, x.0).is_none() })
+    case common {
+        None -> None
+        Some(s1) -> if only1.is_empty() and only2.is_empty() {
+            unify(s1, r1, r2)
+        } else if only2.is_empty() {
+            unify(s1, r2, TRecord(only1, r1))
+        } else if only1.is_empty() {
+            unify(s1, r1, TRecord(only2, r2))
+        } else {
+            let (rho, s2) = subst_fresh(s1)
+            case unify(s2, r1, TRecord(only2, rho)) {
+                Some(s3) -> unify(s3, r2, TRecord(only1, rho))
+                None -> None
+            }
+        }
+    }
+}
+
+fn unify_list(s, a, b) {
+    if a.length() != b.length() { None } else { unify_list_at(s, a, b, 0, a.length()) }
+}
+
+fn unify_list_at(s, a, b, i, n) {
+    if i >= n {
+        Some(s)
+    } else {
+        let ta = a.get(i).unwrap_or(TError)
+        let tb = b.get(i).unwrap_or(TError)
+        case unify(s, ta, tb) {
+            Some(s2) -> unify_list_at(s2, a, b, i + 1, n)
+            None -> None
+        }
+    }
+}
+
+pub type Infer = { next_id: Int }
+
+pub fn infer_new() {
+    { next_id: 0 }
+}
+
+pub fn fresh(st) {
+    (TMeta(st.next_id), { next_id: st.next_id + 1 })
+}
+
+pub fn instantiate(st, vars, t) {
+    let (m, st2) = fresh_for_each(st, vars, 0, vars.length(), dict.new())
+    (subst_generics(t, m), st2)
+}
+
+fn fresh_for_each(st, vars, i, n, acc) {
+    if i >= n {
+        (acc, st)
+    } else {
+        let v = list.get(vars, i).unwrap_or("")
+        let (ft, st2) = fresh(st)
+        fresh_for_each(st2, vars, i + 1, n, acc.insert(v, ft))
+    }
+}
+
+fn subst_generics(t, m) {
+    case t {
+        TGeneric(n) -> case m.get(n) {
+            Some(ft) -> ft
+            None -> t
+        }
+        TNamed(n, args) -> TNamed(n, args.map(fn(a) { subst_generics(a, m) }))
+        TFn(ps, r) -> TFn(ps.map(fn(p) { subst_generics(p, m) }), subst_generics(r, m))
+        TList(e) -> TList(subst_generics(e, m))
+        TTuple(es) -> TTuple(es.map(fn(e) { subst_generics(e, m) }))
+        TRecord(fs, r) -> TRecord(
+            map_fields(fs, fn(x) { subst_generics(x, m) }),
+            subst_generics(r, m)
+        )
+        _ -> t
+    }
+}
+
+pub fn itype_eq(a, b) {
+    case a {
+        TInt -> case b {
+            TInt -> true
+            _ -> false
+        }
+        TFloat -> case b {
+            TFloat -> true
+            _ -> false
+        }
+        TString -> case b {
+            TString -> true
+            _ -> false
+        }
+        TBool -> case b {
+            TBool -> true
+            _ -> false
+        }
+        TUnit -> case b {
+            TUnit -> true
+            _ -> false
+        }
+        TError -> case b {
+            TError -> true
+            _ -> false
+        }
+        TMeta(i) -> case b {
+            TMeta(j) -> i == j
+            _ -> false
+        }
+        TGeneric(n1) -> case b {
+            TGeneric(n2) -> n1 == n2
+            _ -> false
+        }
+        TList(e1) -> case b {
+            TList(e2) -> itype_eq(e1, e2)
+            _ -> false
+        }
+        TNamed(n1, a1) -> case b {
+            TNamed(n2, a2) -> n1 == n2 and itype_list_eq(a1, a2)
+            _ -> false
+        }
+        TTuple(e1) -> case b {
+            TTuple(e2) -> itype_list_eq(e1, e2)
+            _ -> false
+        }
+        TRowNil -> case b {
+            TRowNil -> true
+            _ -> false
+        }
+        TRecord(f1, r1) -> case b {
+            TRecord(f2, r2) -> f1.map(fn(x: (String, Type)) { x.0 }) == f2.map(
+                fn(x: (String, Type)) { x.0 }
+            ) and
+                itype_list_eq(
+                    f1.map(fn(x: (String, Type)) { x.1 }),
+                    f2.map(fn(x: (String, Type)) { x.1 })
+                ) and
+                itype_eq(r1, r2)
+            _ -> false
+        }
+        TFn(p1, r1) -> case b {
+            TFn(p2, r2) -> itype_list_eq(p1, p2) and itype_eq(r1, r2)
+            _ -> false
+        }
+    }
+}
+
+fn itype_list_eq(a, b) {
+    if a.length() != b.length() { false } else { itype_list_eq_at(a, b, 0, a.length()) }
+}
+
+fn itype_list_eq_at(a, b, i, n) {
+    if i >= n {
+        true
+    } else {
+        let ta = a.get(i).unwrap_or(TError)
+        let tb = b.get(i).unwrap_or(TError)
+        if itype_eq(ta, tb) { itype_list_eq_at(a, b, i + 1, n) } else { false }
+    }
+}
+
+fn is_lower_first(s) {
+    case s.char_at(0) {
+        None -> false
+        Some(ch) -> if ch == "_" {
+            true
+        } else {
+            case "abcdefghijklmnopqrstuvwxyz".index_of(ch) {
+                Some(_) -> true
+                None -> false
+            }
+        }
+    }
+}
+
+fn is_type_var(n) {
+    is_lower_first(n) and !n.contains(".")
+}
+
+pub fn itype_of_ann(st, ta) {
+    case ta {
+        ast.Unit(_) -> (TUnit, st)
+        ast.ListType(e, _) -> {
+            let (et, st2) = itype_of_ann(st, e)
+            (TList(et), st2)
+        }
+        ast.TupleType(es, _) -> {
+            let (ets, st2) = itype_of_ann_list(st, es)
+            (TTuple(ets), st2)
+        }
+        ast.RecordType(fs, rest, _) -> {
+            let (ts, st2) = itype_of_ann_list(st, ast.field_anns(fs))
+            let fields = sort_fields(fs.map(fn(f: ast.Param) { f.name }).zip(ts))
+            let (rt, st3) = if rest == "" {
+                (TRowNil, st2)
+            } else if rest == "_" {
+                fresh(st2)
+            } else {
+                (TGeneric(rest), st2)
+            }
+            (TRecord(fields, rt), st3)
+        }
+        ast.FnType(ps, ret, _) -> {
+            let (pts, st2) = itype_of_ann_list(st, ps)
+            let (rt, st3) = itype_of_ann(st2, ret)
+            (TFn(pts, rt), st3)
+        }
+        ast.Named(n, args, _) -> if n.starts_with("@arity:") {
+            fresh(st)
+        } else if n == "_" {
+            fresh(st)
+        } else if n == "Int" or n == "CInt" {
+            (TInt, st)
+        } else if n == "Float" {
+            (TFloat, st)
+        } else if n == "String" {
+            (TString, st)
+        } else if n == "Bool" {
+            (TBool, st)
+        } else if n == "Unit" {
+            (TUnit, st)
+        } else {
+            let (args_t, st2) = itype_of_ann_list(st, args)
+            if args.length() == 0 and is_type_var(n) {
+                (TGeneric(n), st2)
+            } else {
+                (TNamed(n, args_t), st2)
+            }
+        }
+    }
+}
+
+fn ann_free_var(ta) {
+    case ta {
+        ast.Named(n, args, _) -> if n == "_" or (args.length() == 0 and is_type_var(n)) {
+            Some(n)
+        } else {
+            first_free_var(args)
+        }
+        ast.Unit(_) -> None
+        ast.FnType(ps, ret, _) -> first_free_var(ps.append([ret]))
+        ast.ListType(e, _) -> ann_free_var(e)
+        ast.TupleType(es, _) -> first_free_var(es)
+        ast.RecordType(fs, rest, _) -> case first_free_var(ast.field_anns(fs)) {
+            Some(v) -> Some(v)
+            None -> if rest == "" { None } else { Some(if rest == "_" { ".." } else { rest }) }
+        }
+    }
+}
+
+fn first_free_var(tas) {
+    case tas {
+        [] -> None
+        [a, ..rest] -> case ann_free_var(a) {
+            Some(v) -> Some(v)
+            None -> first_free_var(rest)
+        }
+    }
+}
+
+fn itype_of_ann_list(st, tas) {
+    case tas {
+        [] -> ([], st)
+        [ta, ..rest] -> {
+            let (t, st2) = itype_of_ann(st, ta)
+            let (ts, st3) = itype_of_ann_list(st2, rest)
+            ([t, ..ts], st3)
+        }
+    }
+}
+
+pub type Scheme = { vars: [String], ty: Type, cons: [Pend] }
+
+pub type Variant = { name: String, field_names: [String], field_types: [Type] }
+
+pub type TypeInfo = {
+    name: String,
+    generics: [String],
+    variants: [Variant],
+    module: String,
+    opaque: Bool
+}
+
+pub type TEnv = {
+    schemes: dict.Dict(String, Scheme),
+    locals: dict.Dict(String, Type),
+    params: dict.Dict(String, Type),
+    types: dict.Dict(String, TypeInfo),
+    ctor_conflicts: dict.Dict(String, [String]),
+    refs: dict.Dict(String, Ref_Info),
+    key: String,
+    expansions: dict.Dict(Int, String),
+    refined: dict.Dict(String, Bool),
+    loose: dict.Dict(Int, Bool),
+    names: [(Type, String, [String])]
+}
+
+pub type Ref_Info = { ref: core.Ref, is_const: Bool }
+
+pub fn tenv_empty() {
+    {
+        schemes: dict.new(),
+        locals: dict.new(),
+        params: dict.new(),
+        types: dict.new(),
+        ctor_conflicts: dict.new(),
+        refs: dict.new(),
+        key: "",
+        expansions: dict.new(),
+        refined: dict.new(),
+        loose: dict.new(),
+        names: []
+    }
+}
+
+fn module_env(base, m) {
+    let ids = list.range(1, m.expansions.length() + 1)
+    let expansions = ids.zip(m.expansions)
+        .fold(dict.new(), fn(d, x) { d.insert(x.0, x.1.macro_name) })
+    let env = m.decls.fold(
+        { ..base, expansions: expansions },
+        fn(e, d) { register_decl_tenv(e, d) }
+    )
+    let open = m.decls.filter(fn(d) {
+        case d {
+            ast.Const(_, _, ann, _, _) -> is_inferred_ann(ann)
+            _ -> false
+        }
+    })
+    open.fold(env, fn(e, _) { infer_const_types(e, open) })
+}
+
+fn is_inferred_ann(ann) {
+    case ann {
+        ast.Named("_", [], sp) -> sp.start == sp.end
+        _ -> false
+    }
+}
+
+fn infer_const_types(env, consts) {
+    consts.fold(env, fn(e, d) {
+        case d {
+            ast.Const(_, name, _, value, _) -> {
+                let (vt, _, st1) = infer_expr(e, st_in(e), value)
+                let st2 = default_nums(e, st1)
+                let t = zonk(st2.sub, vt)
+                let known = st2.errs.is_empty() and metas_in(st2.sub, t, []).is_empty()
+                tenv_add_scheme(e, name, scheme_of(if known { t } else { TError }))
+            }
+            _ -> e
+        }
+    })
+}
+
+pub fn tenv_add_scheme(e, name, sch) {
+    { ..e, schemes: e.schemes.insert(name, sch) }
+}
+
+fn tenv_add_ref(e, name, ri) {
+    { ..e, refs: e.refs.insert(name, ri) }
+}
+
+fn tenv_add_local(e, name, t) {
+    { ..e, locals: e.locals.insert(name, t) }
+}
+
+fn tenv_add_param(e, name, t) {
+    { ..e, locals: e.locals.insert(name, t), params: e.params.insert(name, t) }
+}
+
+pub fn tenv_add_type(e, ti) {
+    let types1 = e.types.insert(ti.name, ti)
+    { ..e, types: types1, ctor_conflicts: compute_ctor_conflicts(types1) }
+}
+
+pub fn tenv_with_key(e, key) {
+    { ..e, key: key }
+}
+
+fn ctor_ref(ti, v) {
+    let bare = case ast.split_ctor_name(ti.name) {
+        Some(pair) -> pair.1
+        None -> ti.name
+    }
+    core.Ctor(ti.module, bare, v.name, v.field_names)
+}
+
+fn decl_ref(module, d) {
+    case d {
+        ast.Fn(_, name, _, _, _, _, _) -> Some({ ref: core.Global(module, name), is_const: false })
+        ast.Const(_, name, _, _, _) -> Some({ ref: core.Global(module, name), is_const: true })
+        ast.Extern_Fn(_, name, _, _, binding, lib, _, _) -> if lib == "" {
+            Some({ ref: core.Prim(binding), is_const: false })
+        } else {
+            Some({ ref: core.Global(module, name), is_const: false })
+        }
+        _ -> None
+    }
+}
+
+fn compute_ctor_conflicts(types) {
+    let owners_by_name = types.values()
+        .fold(dict.new(), fn(acc, ti) {
+            ti.variants.fold(acc, fn(a, v) {
+                let owners = case a.get(v.name) {
+                    Some(ns) -> ns
+                    None -> []
+                }
+                if name_in(owners, ti.name) { a } else { a.insert(v.name, [ti.name, ..owners]) }
+            })
+        })
+    owners_by_name.filter(fn(_k, owners) { owners.length() > 1 })
+}
+
+fn ambiguous_ctor_owners(env, name) {
+    dict.get(env.ctor_conflicts, name)
+}
+
+fn ambiguous_ctor_msg(name, owners) {
+    let sorted = owners.sort_by(fn(a, b) { a.compare(b) < 0 })
+    "ambiguous constructor '#{name}': defined in #{string.join(sorted, ", ")} — constructor names must be unique within a module"
+}
+
+pub type InfErr = { span: ast.Span, msg: String }
+
+pub type St = {
+    inf: Infer,
+    sub: Subst,
+    errs: [InfErr],
+    warns: [InfErr],
+    pend: [Pend],
+    defer: Bool,
+    givens: [Pend],
+    discards: [(Type, ast.Span)],
+    loose: [Int],
+    chained: [Int],
+    names: [(Type, String, [String])]
+}
+
+pub type Pend {
+    Field_Pend(recv: Type, name: String, res: Type, span: ast.Span, who: String)
+    Num_Pend(ty: Type, strings: Bool, msg: String, span: ast.Span)
+    Method_Pend(recv: Type, name: String, call: Type, span: ast.Span, cands: [String], who: Who)
+}
+
+pub type Who = { text: String, param: Bool, more: Bool }
+
+pub fn st_errs(st) {
+    st.errs.reverse()
+}
+
+fn st_warns(st) {
+    st.warns.reverse()
+}
+
+const ADD: String = "%add"
+
+const CONCAT: String = "%concat"
+
+const ADD_ANY: String = "%add_any"
+
+fn st_in(env) {
+    { ..st_new(), names: env.names }
+}
+
+pub fn st_new() {
+    {
+        inf: infer_new(),
+        sub: subst_empty(),
+        errs: [],
+        warns: [],
+        pend: [],
+        defer: true,
+        givens: [],
+        discards: [],
+        loose: [],
+        chained: [],
+        names: []
+    }
+}
+
+fn st_fresh(st) {
+    let (t, inf2) = fresh(st.inf)
+    (t, { ..st, inf: inf2 })
+}
+
+fn st_error(st, sp, msg) {
+    { ..st, errs: [{ span: sp, msg: msg }, ..st.errs] }
+}
+
+fn st_warn(st, sp, msg) {
+    { ..st, warns: [{ span: sp, msg: msg }, ..st.warns] }
+}
+
+fn want(st, a, b, sp, msg) {
+    case unify(st.sub, a, b) {
+        Some(s2) -> { ..st, sub: s2 }
+        None -> case infinite_type_msg(st.sub, a, b) {
+            Some(im) -> st_error(st, sp, im)
+            None -> st_error(
+                st,
+                sp,
+                "#{msg}: expected #{show_zonk_ids(st, b)}, got #{show_zonk_ids(st, a)}"
+            )
+        }
+    }
+}
+
+fn want_numeric(st, t, sp, msg) {
+    want_num(st, t, false, sp, msg)
+}
+
+fn want_num(st, t, strings, sp, msg) {
+    case zonk(st.sub, t) {
+        TMeta(_) if st.defer -> { ..st, pend: [Num_Pend(t, strings, msg, sp), ..st.pend] }
+        zt -> num_now(st, zt, strings, sp, msg)
+    }
+}
+
+fn num_now(st, t, strings, sp, msg) {
+    case t {
+        TInt -> st
+        TFloat -> st
+        TError -> st
+        TString if strings -> st
+        TMeta(_) -> want(st, t, TInt, sp, msg)
+        TGeneric(n) if given_num(st, n, strings) -> st
+        TGeneric(n) -> st_error(
+            st,
+            sp,
+            "#{msg}: got '#{n}'; declare it with `where #{n}: #{if strings { "Ord" } else { "Num" }}`"
+        )
+        other -> st_error(st, sp, "#{msg}: got #{itype_show(other)}")
+    }
+}
+
+fn given_num(st, n, strings) {
+    st.givens.any(fn(g) {
+        case g {
+            Num_Pend(TGeneric(m), gs, _, _) -> m == n and (strings or !gs)
+            _ -> false
+        }
+    })
+}
+
+fn ord_only(st, t) {
+    case zonk(st.sub, t) {
+        TGeneric(n) -> !given_num(st, n, false)
+        _ -> false
+    }
+}
+
+fn add_prim(st, t) {
+    case zonk(st.sub, t) {
+        TString -> CONCAT
+        TGeneric(_) if ord_only(st, t) -> ADD_ANY
+        _ -> ADD
+    }
+}
+
+fn fn_kind_name(name) {
+    "function '#{name}'"
+}
+
+fn want_ret(st, name, got, ret, sp) {
+    case unify(st.sub, got, ret) {
+        Some(s2) -> { ..st, sub: s2 }
+        None -> st_error(
+            st,
+            sp,
+            "#{fn_kind_name(name)} returns #{show_zonk(st, got)} but is declared to return #{show_zonk(st, ret)}"
+        )
+    }
+}
+
+fn want_let_ann(st, name, got, ann, sp) {
+    case unify(st.sub, got, ann) {
+        Some(s2) -> { ..st, sub: s2 }
+        None -> st_error(
+            st,
+            sp,
+            "let '#{name}' is annotated #{show_zonk(st, ann)} but its value is #{show_zonk(st, got)}"
+        )
+    }
+}
+
+fn collect_igenerics(t, acc) {
+    case t {
+        TGeneric(n) -> if acc.any(fn(s) { s == n }) { acc } else { [n, ..acc] }
+        TNamed(_, args) -> args.fold(acc, fn(a, x) { collect_igenerics(x, a) })
+        TFn(ps, r) -> collect_igenerics(r, ps.fold(acc, fn(a, x) { collect_igenerics(x, a) }))
+        TList(e) -> collect_igenerics(e, acc)
+        TTuple(es) -> es.fold(acc, fn(a, x) { collect_igenerics(x, a) })
+        TRecord(fs, r) -> collect_igenerics(
+            r,
+            fs.fold(acc, fn(a, x: (String, Type)) { collect_igenerics(x.1, a) })
+        )
+        _ -> acc
+    }
+}
+
+fn scheme_of(ty) {
+    let ty2 = metas_to_generics(ty)
+    { vars: collect_igenerics(ty2, []).reverse(), ty: ty2, cons: [] }
+}
+
+pub fn plain_scheme(vars, ty) {
+    { vars: vars, ty: ty, cons: [] }
+}
+
+fn scheme_with(ty, cons) {
+    let ty2 = metas_to_generics(ty)
+    let cons2 = dedupe_cons(cons.map(fn(c) { map_pend(c, metas_to_generics) }))
+    let vars = cons2.fold(collect_igenerics(ty2, []), fn(acc, c) {
+        pend_types(c).fold(acc, fn(a, t) { collect_igenerics(t, a) })
+    })
+    { vars: vars.reverse(), ty: ty2, cons: cons2 }
+}
+
+fn map_pend(c, f) {
+    case c {
+        Field_Pend(r, n, res, sp, who) -> Field_Pend(f(r), n, f(res), sp, who)
+        Num_Pend(t, strings, msg, sp) -> Num_Pend(f(t), strings, msg, sp)
+        Method_Pend(r, n, c, sp, cs, who) -> Method_Pend(f(r), n, f(c), sp, cs, who)
+    }
+}
+
+fn pend_types(c) {
+    case c {
+        Field_Pend(r, _, res, _, _) -> [r, res]
+        Num_Pend(t, _, _, _) -> [t]
+        Method_Pend(r, _, c, _, _, _) -> [r, c]
+    }
+}
+
+fn dedupe_cons(cons) {
+    cons.fold([], fn(acc, c) {
+        case c {
+            Num_Pend(t, true, _, _) if acc.append(cons)
+                .any(fn(o) {
+                    case o {
+                        Num_Pend(u, false, _, _) -> itype_eq(u, t)
+                        _ -> false
+                    }
+                }) -> acc
+            _ -> if acc.any(fn(o) { same_con(o, c) }) { acc } else { acc.append([c]) }
+        }
+    })
+}
+
+fn same_con(a, b) {
+    case a, b {
+        Num_Pend(t1, s1, _, _), Num_Pend(t2, s2, _, _) -> s1 == s2 and itype_eq(t1, t2)
+        _, _ -> false
+    }
+}
+
+fn instantiate_scheme(st, sch, name, sp) {
+    let (m, inf2) = fresh_for_each(st.inf, sch.vars, 0, sch.vars.length(), dict.new())
+    let t = subst_generics(sch.ty, m)
+    let st1 = { ..st, inf: inf2 }
+    let cons = sch.cons.map(fn(c) {
+        case map_pend(c, fn(x) { subst_generics(x, m) }) {
+            Num_Pend(u, strings, _, _) -> Num_Pend(u, strings, need_msg(name, strings), sp)
+            other -> other
+        }
+    })
+    (t, { ..st1, pend: cons.reverse().append(st1.pend) })
+}
+
+fn need_msg(name, strings) {
+    if strings {
+        "'#{name}' needs Ord (Int, Float or String)"
+    } else {
+        "'#{name}' needs Num (Int or Float)"
+    }
+}
+
+fn meta_gen_name(i) {
+    "$m#{i}"
+}
+
+fn metas_to_generics(t) {
+    metas_to_generics_except(t, [])
+}
+
+fn metas_to_generics_except(t, keep) {
+    case t {
+        TMeta(i) -> if keep.contains(i) { t } else { TGeneric(meta_gen_name(i)) }
+        TNamed(n, args) -> TNamed(n, args.map(fn(a) { metas_to_generics_except(a, keep) }))
+        TFn(ps, r) -> TFn(
+            ps.map(fn(p) { metas_to_generics_except(p, keep) }),
+            metas_to_generics_except(r, keep)
+        )
+        TList(e) -> TList(metas_to_generics_except(e, keep))
+        TTuple(es) -> TTuple(es.map(fn(e) { metas_to_generics_except(e, keep) }))
+        TRecord(fs, r) -> TRecord(
+            map_fields(fs, fn(x) { metas_to_generics_except(x, keep) }),
+            metas_to_generics_except(r, keep)
+        )
+        _ -> t
+    }
+}
+
+fn freshen_generics(st, seen, t) {
+    case t {
+        TGeneric(n) -> case seen.get(n) {
+            Some(ft) -> (ft, st, seen)
+            None -> {
+                let (ft, st2) = st_fresh(st)
+                (ft, st2, seen.insert(n, ft))
+            }
+        }
+        TNamed(n, args) -> {
+            let (a2, st2, s2) = freshen_generics_list(st, seen, args)
+            (TNamed(n, a2), st2, s2)
+        }
+        TList(e) -> {
+            let (e2, st2, s2) = freshen_generics(st, seen, e)
+            (TList(e2), st2, s2)
+        }
+        TFn(ps, r) -> {
+            let (p2, st2, s2) = freshen_generics_list(st, seen, ps)
+            let (r2, st3, s3) = freshen_generics(st2, s2, r)
+            (TFn(p2, r2), st3, s3)
+        }
+        TTuple(es) -> {
+            let (e2, st2, s2) = freshen_generics_list(st, seen, es)
+            (TTuple(e2), st2, s2)
+        }
+        TRecord(fs, r) -> {
+            let (ts, st2, s2) = freshen_generics_list(
+                st,
+                seen,
+                fs.map(fn(x: (String, Type)) { x.1 })
+            )
+            let (r2, st3, s3) = freshen_generics(st2, s2, r)
+            (TRecord(fs.map(fn(x: (String, Type)) { x.0 }).zip(ts), r2), st3, s3)
+        }
+        _ -> (t, st, seen)
+    }
+}
+
+fn freshen_generics_list(st, seen, ts) {
+    case ts {
+        [] -> ([], st, seen)
+        [t, ..rest] -> {
+            let (t2, st2, seen2) = freshen_generics(st, seen, t)
+            let (ts2, st3, seen3) = freshen_generics_list(st2, seen2, rest)
+            ([t2, ..ts2], st3, seen3)
+        }
+    }
+}
+
+fn fn_type_of(params, ret) {
+    let st = infer_new()
+    let (pts, st1) = itype_of_ann_list(st, params.map(fn(p) { p.ann }))
+    let (rt, _st2) = itype_of_ann(st1, ret)
+    TFn(pts, rt)
+}
+
+pub fn prelude_tenv() {
+    let opt = {
+        name: "Option",
+        generics: ["a"],
+        variants: [
+            { name: "Some", field_names: ["value"], field_types: [TGeneric("a")] },
+            { name: "None", field_names: [], field_types: [] }
+        ],
+        module: "%prelude",
+        opaque: false
+    }
+    let res = {
+        name: "Result",
+        generics: ["a", "b"],
+        variants: [
+            { name: "Ok", field_names: ["value"], field_types: [TGeneric("a")] },
+            { name: "Err", field_names: ["error"], field_types: [TGeneric("b")] }
+        ],
+        module: "%prelude",
+        opaque: false
+    }
+    let e0 = tenv_add_type(tenv_add_type(tenv_empty(), opt), res)
+    let e1 = register_type_ctors(e0, opt)
+    register_type_ctors(e1, res)
+}
+
+fn register_type_ctors(env, ti) {
+    let result_ty = TNamed(ti.name, ti.generics.map(fn(g) { TGeneric(g) }))
+    ti.variants.fold(env, fn(e, v) {
+        let cty = if v.field_types.length() == 0 {
+            result_ty
+        } else {
+            TFn(v.field_types, result_ty)
+        }
+        tenv_add_ref(
+            tenv_add_scheme(e, v.name, scheme_of(cty)),
+            v.name,
+            { ref: ctor_ref(ti, v), is_const: false }
+        )
+    })
+}
+
+fn itypeinfo_of_decl(name, opaque, generics, vnames, vfields) {
+    let vs = build_variants(vnames, vfields)
+    let module = case ast.split_ctor_name(name) {
+        Some(pair) -> pair.0
+        None -> ""
+    }
+    { name: name, generics: generics, variants: vs, module: module, opaque: opaque }
+}
+
+fn build_variants(vnames, vfields) {
+    vnames.zip(vfields)
+        .map(fn(vf) {
+            let (vn, fs) = vf
+            let fnames = fs.map(fn(p) { p.name })
+            let st = infer_new()
+            let (ftys0, _st) = itype_of_ann_list(st, fs.map(fn(p) { p.ann }))
+            let ftys = ftys0.map(fn(t) { metas_to_generics(t) })
+            { name: vn, field_names: fnames, field_types: ftys }
+        })
+}
+
+fn ann_span(ta) {
+    case ta {
+        ast.Named(_, _, sp) -> sp
+        ast.Unit(sp) -> sp
+        ast.FnType(_, _, sp) -> sp
+        ast.ListType(_, sp) -> sp
+        ast.TupleType(_, sp) -> sp
+        ast.RecordType(_, _, sp) -> sp
+    }
+}
+
+fn ann_display(ta) {
+    case ta {
+        ast.Named(n, args, _) -> if args.length() == 0 {
+            n
+        } else {
+            let inner = string.join(args.map(fn(a) { ann_display(a) }), ", ")
+            "#{n}(#{inner})"
+        }
+        ast.Unit(_) -> "Unit"
+        ast.FnType(ps, ret, _) -> {
+            let inner = string.join(ps.map(fn(a) { ann_display(a) }), ", ")
+            "fn(#{inner}) -> #{ann_display(ret)}"
+        }
+        ast.ListType(elem, _) -> "[#{ann_display(elem)}]"
+        ast.TupleType(es, _) -> {
+            let inner = string.join(es.map(fn(a) { ann_display(a) }), ", ")
+            "(#{inner})"
+        }
+        ast.RecordType(_, _, _) -> unparse.type_ann(ta)
+    }
+}
+
+fn lib_scalar(ta) {
+    case ta {
+        ast.Named(n, [], _) -> n == "Int" or
+            n == "CInt" or
+            n == "Float" or
+            n == "Bool" or
+            n == "Ptr" or
+            n == "Foreign"
+        _ -> false
+    }
+}
+
+fn lib_is_unit(ta) {
+    case ta {
+        ast.Unit(_) -> true
+        ast.Named("Unit", [], _) -> true
+        _ -> false
+    }
+}
+
+fn lib_is_named(ta, name) {
+    case ta {
+        ast.Named(n, [], _) -> n == name
+        _ -> false
+    }
+}
+
+fn lib_cross_err(ta, where, allowed) {
+    let ty = ann_display(ta)
+    if ty == "_" {
+        {
+            span: ann_span(ta),
+            msg: "extern #{where} needs a type annotation: the types decide how values cross to C"
+        }
+    } else {
+        {
+            span: ann_span(ta),
+            msg: "type '#{ty}' cannot cross the C boundary as an extern #{where} (allowed: #{allowed})"
+        }
+    }
+}
+
+fn lib_param_errs(p) {
+    case p.ann {
+        ast.FnType(ps, rt, _) -> {
+            let pe = ps.flat_map(fn(a) {
+                if lib_scalar(a) or lib_is_named(a, "String") {
+                    []
+                } else {
+                    [
+                        lib_cross_err(
+                            a,
+                            "callback parameter",
+                            "Int, CInt, Float, Bool, String, Ptr, Foreign"
+                        )
+                    ]
+                }
+            })
+            if lib_scalar(rt) or lib_is_unit(rt) {
+                pe
+            } else {
+                pe.append(
+                    [
+                        lib_cross_err(
+                            rt,
+                            "callback result",
+                            "Int, CInt, Float, Bool, Ptr, Foreign, Unit"
+                        )
+                    ]
+                )
+            }
+        }
+        _ -> if lib_scalar(p.ann) or lib_is_named(p.ann, "String") or lib_is_named(p.ann, "Bytes") {
+            []
+        } else {
+            [
+                lib_cross_err(
+                    p.ann,
+                    "parameter",
+                    "Int, CInt, Float, Bool, String, Bytes, Ptr, Foreign, fn(...) -> r"
+                )
+            ]
+        }
+    }
+}
+
+fn extern_lib_errs(params, ret) {
+    let perrs = params.flat_map(lib_param_errs)
+    if lib_scalar(ret) or lib_is_unit(ret) or lib_is_named(ret, "String") {
+        perrs
+    } else {
+        perrs.append(
+            [lib_cross_err(ret, "result", "Int, CInt, Float, Bool, String, Ptr, Foreign, Unit")]
+        )
+    }
+}
+
+fn register_decl_tenv(env, d) {
+    case d {
+        ast.Type_Alias(_, name, gens, target, _) -> {
+            let shown = if env.key != "" and name.starts_with(env.key + ".") {
+                name.substring(env.key.length() + 1, name.length())
+            } else {
+                name
+            }
+            { ..env, names: [(itype_of_ann(infer_new(), target).0, shown, gens), ..env.names] }
+        }
+        ast.Type(_, opaque, name, generics, vnames, vfields, _) -> {
+            let ti = itypeinfo_of_decl(name, opaque, generics, vnames, vfields)
+            register_type_ctors(tenv_add_type(env, ti), ti)
+        }
+        ast.Fn(_, name, params, ret, ws, _, _) -> add_own(
+            env,
+            name,
+            decl_scheme(params, ret, ws),
+            d
+        )
+        ast.Extern_Fn(_, name, params, ret, _, _, _, _) -> add_own(
+            env,
+            name,
+            scheme_of(fn_type_of(params, ret)),
+            d
+        )
+        ast.Const(_, name, ann, _, _) -> {
+            let t = if is_inferred_ann(ann) { TError } else { itype_of_ann(infer_new(), ann).0 }
+            add_own(env, name, scheme_of(t), d)
+        }
+        _ -> env
+    }
+}
+
+fn add_own(env, name, sch, d) {
+    let e1 = tenv_add_scheme(env, name, sch)
+    case decl_ref(env.key, d) {
+        Some(ri) -> tenv_add_ref(e1, name, ri)
+        None -> e1
+    }
+}
+
+pub fn tenv_add_import(env, alias, key, m: ast.Module, self_env) {
+    with_types_seen_by(
+        m.decls.fold(env, fn(e, d) { register_import_decl(e, alias, key, d) }),
+        self_env
+    )
+}
+
+fn with_types_seen_by(env, self_env) {
+    {
+        ..env,
+        types: dict.to_list(self_env.types)
+            .fold(env.types, fn(ts, kv) {
+                if ts.has_key(kv.0) { ts } else { ts.insert(kv.0, kv.1) }
+            })
+    }
+}
+
+fn register_import_decl(env, alias, key, d) {
+    case d {
+        ast.Type(is_pub, opaque, name, generics, vnames, vfields, _) -> {
+            let ti = itypeinfo_of_decl(name, opaque, generics, vnames, vfields)
+            let e1 = register_type_ctors(tenv_add_type(env, ti), ti)
+            if is_pub and !opaque { register_alias_ctors(e1, alias, ti) } else { e1 }
+        }
+        ast.Fn(is_pub, name, params, ret, ws, _, _) -> if is_pub {
+            add_qualified(env, alias, key, d, name, decl_scheme(params, ret, ws))
+        } else {
+            env
+        }
+        ast.Extern_Fn(is_pub, name, params, ret, _, _, _, _) -> if is_pub {
+            add_qualified(env, alias, key, d, name, scheme_of(fn_type_of(params, ret)))
+        } else {
+            env
+        }
+        ast.Const(is_pub, name, ann, _, _) -> if is_pub {
+            let st = infer_new()
+            let (t, _st) = itype_of_ann(st, ann)
+            add_qualified(env, alias, key, d, name, scheme_of(t))
+        } else {
+            env
+        }
+        _ -> env
+    }
+}
+
+fn add_qualified(env, alias, key, d, name, sch) {
+    let e1 = tenv_add_scheme(env, "#{alias}.#{name}", sch)
+    case decl_ref(key, d) {
+        Some(ri) -> tenv_add_ref(e1, "#{alias}.#{name}", ri)
+        None -> e1
+    }
+}
+
+pub fn module_needs_refine(m: ast.Module) {
+    m.decls.any(fn(d) {
+        case d {
+            ast.Fn(_, _, params, ret, _, _, _) -> fn_needs_refine(params, ret)
+            ast.Const(_, _, ann, _, _) -> is_inferred_ann(ann)
+            _ -> false
+        }
+    })
+}
+
+pub fn module_self_env(m, base) {
+    refine_module_schemes_e(module_env(base, m), m.decls)
+}
+
+pub fn tenv_add_import_refined(env, alias, key, m: ast.Module, self_env) {
+    with_types_seen_by(
+        m.decls.fold(env, fn(e, d) { register_import_decl_refined(e, alias, key, d, self_env) }),
+        self_env
+    )
+}
+
+fn register_import_decl_refined(env, alias, key, d, self_env) {
+    case d {
+        ast.Fn(is_pub, name, params, ret, ws, _, _) -> if is_pub {
+            add_qualified(
+                env,
+                alias,
+                key,
+                d,
+                name,
+                refined_scheme_or(self_env, name, decl_scheme(params, ret, ws))
+            )
+        } else {
+            env
+        }
+        ast.Extern_Fn(is_pub, name, params, ret, _, _, _, _) -> if is_pub {
+            add_qualified(
+                env,
+                alias,
+                key,
+                d,
+                name,
+                refined_scheme_or(self_env, name, scheme_of(fn_type_of(params, ret)))
+            )
+        } else {
+            env
+        }
+        ast.Const(is_pub, name, ann, _, _) -> if is_pub {
+            let st = infer_new()
+            let (t, _st) = itype_of_ann(st, ann)
+            add_qualified(env, alias, key, d, name, refined_scheme_or(self_env, name, scheme_of(t)))
+        } else {
+            env
+        }
+        _ -> register_import_decl(env, alias, key, d)
+    }
+}
+
+fn refined_scheme_or(self_env, name, fallback) {
+    dict.get(self_env.schemes, name).unwrap_or(fallback)
+}
+
+fn decl_scheme(params, ret, ws) {
+    scheme_with(fn_type_of(params, ret), where_cons(ws))
+}
+
+fn where_cons(ws) {
+    list.map(ws, fn(w) {
+        case w { ast.Where_Is(v, c, sp) -> Num_Pend(TGeneric(v), c == "Ord", "", sp) }
+    })
+}
+
+fn where_errs(params, ret, ws) {
+    let vars = ann_generic_names(params.map(fn(p) { p.ann }).append([ret]), [])
+    ws.flat_map(fn(w) {
+        let (v, sp) = case w { ast.Where_Is(v, _, sp) -> (v, sp) }
+        if vars.contains(v) {
+            []
+        } else {
+            [
+                {
+                    span: sp,
+                    msg: "`where` names '#{v}', which is not a type variable of this signature"
+                }
+            ]
+        }
+    })
+}
+
+fn ann_generic_names(anns, acc) {
+    anns.fold(acc, fn(a, t) {
+        case t {
+            ast.Named(n, args, _) -> ann_generic_names(
+                args,
+                if args.length() == 0 and is_type_var(n) and !a.contains(n) { [n, ..a] } else { a }
+            )
+            ast.ListType(e, _) -> ann_generic_names([e], a)
+            ast.TupleType(es, _) -> ann_generic_names(es, a)
+            ast.RecordType(fs, rest, _) -> ann_generic_names(
+                ast.field_anns(fs),
+                if rest != "" and rest != "_" and !a.contains(rest) { [rest, ..a] } else { a }
+            )
+            ast.FnType(ps, r, _) -> ann_generic_names(ps.append([r]), a)
+            _ -> a
+        }
+    })
+}
+
+fn register_alias_ctors(env, alias, ti) {
+    let result_ty = TNamed(ti.name, ti.generics.map(fn(g) { TGeneric(g) }))
+    ti.variants.fold(env, fn(e, v) {
+        let cty = if v.field_types.length() == 0 {
+            result_ty
+        } else {
+            TFn(v.field_types, result_ty)
+        }
+        tenv_add_ref(
+            tenv_add_scheme(e, "#{alias}.#{v.name}", scheme_of(cty)),
+            "#{alias}.#{v.name}",
+            { ref: ctor_ref(ti, v), is_const: false }
+        )
+    })
+}
+
+pub fn build_tenv(m) {
+    refine_module_schemes(module_env(prelude_tenv(), m), m.decls)
+}
+
+fn ann_has_wild(ta) {
+    case ta {
+        ast.Unit(_) -> false
+        ast.ListType(e, _) -> ann_has_wild(e)
+        ast.TupleType(es, _) -> es.any(fn(x) { ann_has_wild(x) })
+        ast.RecordType(fs, rest, _) -> rest == "_" or
+            ast.field_anns(fs)
+            .any(fn(x) { ann_has_wild(x) })
+        ast.FnType(ps, r, _) -> ps.any(fn(x) { ann_has_wild(x) }) or ann_has_wild(r)
+        ast.Named(n, args, _) -> if n == "_" { true } else { args.any(fn(x) { ann_has_wild(x) }) }
+    }
+}
+
+fn fn_needs_refine(params, ret) {
+    params.any(fn(p) { ann_has_wild(p.ann) }) or ann_has_wild(ret)
+}
+
+fn push_str_unique(acc, n) {
+    if acc.any(fn(s) { s == n }) { acc } else { [n, ..acc] }
+}
+
+fn collect_refs_expr(names, e, acc) {
+    case e {
+        ast.Var(n, _) -> if names.has_key(n) { push_str_unique(acc, n) } else { acc }
+        ast.Field(obj, _, _) -> collect_refs_expr(names, obj, acc)
+        ast.Call(ast.Field(obj, m, _), args, _) if names.has_key(m) and
+            !is_import_ref(names, obj) -> collect_refs_exprs(
+                names,
+                args,
+                collect_refs_expr(names, obj, push_str_unique(acc, m))
+            )
+        ast.Call(callee, args, _) -> collect_refs_exprs(
+            names,
+            args,
+            collect_refs_expr(names, callee, acc)
+        )
+        ast.Bin(_, l, r, _) -> collect_refs_expr(names, r, collect_refs_expr(names, l, acc))
+        ast.Unary(_, x, _) -> collect_refs_expr(names, x, acc)
+        ast.Let(_, _, v, _) -> collect_refs_expr(names, v, acc)
+        ast.List(es, _) -> collect_refs_exprs(names, es, acc)
+        ast.ListCons(hs, t, _) -> collect_refs_expr(names, t, collect_refs_exprs(names, hs, acc))
+        ast.Tuple(es, _) -> collect_refs_exprs(names, es, acc)
+        ast.Lambda(_, _, body, _) -> collect_refs_body(names, body, acc)
+        ast.Case(subj, _p, guards, bodies, _) -> collect_refs_exprs(
+            names,
+            bodies,
+            collect_refs_exprs(names, guards, collect_refs_expr(names, subj, acc))
+        )
+        ast.Block(b, _) -> collect_refs_body(names, b, acc)
+        ast.Panic(msg, _) -> collect_refs_body(names, msg, acc)
+        ast.Record_Update(_, src, _on, ovals, _) -> collect_refs_exprs(
+            names,
+            ovals,
+            collect_refs_expr(names, src, acc)
+        )
+        ast.Record_Construct(_, _, vals, _) -> collect_refs_exprs(names, vals, acc)
+        ast.Try(inner, _) -> collect_refs_expr(names, inner, acc)
+        _ -> acc
+    }
+}
+
+fn collect_refs_exprs(names, es, acc) {
+    es.fold(acc, fn(a, e) { collect_refs_expr(names, e, a) })
+}
+
+const IMPORT_MARK: String = "%import:"
+
+fn is_import_ref(names, obj) {
+    case obj {
+        ast.Var(q, _) -> names.has_key(IMPORT_MARK + q)
+        _ -> false
+    }
+}
+
+fn collect_refs_body(names, body, acc) {
+    collect_refs_exprs(names, body, acc)
+}
+
+type RMInfo = {
+    name: String,
+    params: [ast.Param],
+    body: [ast.Expr],
+    span: ast.Span,
+    ptypes: [Type],
+    rett: Type
+}
+
+fn refine_module_schemes(env, decls) {
+    let (e, _errs) = refine_module_schemes_e(env, decls)
+    e
+}
+
+fn refine_module_schemes_e(env, decls) {
+    let need = decls.any(fn(d) {
+        case d {
+            ast.Fn(_, _, params, ret, _, _, _) -> fn_needs_refine(params, ret)
+            _ -> false
+        }
+    })
+    if !need {
+        (env, [])
+    } else {
+        let fns = decls.filter(fn(d) {
+            case d {
+                ast.Fn(_, _, _, _, _, _, _) -> true
+                _ -> false
+            }
+        })
+        let names = decls.fold(dict.new(), fn(s, d) {
+            case d {
+                ast.Fn(_, nm, _, _, _, _, _) -> s.insert(nm, true)
+                ast.Import(path, alias, _) -> s.insert(
+                    IMPORT_MARK + if alias == "" {
+                        path.split("/").last().unwrap_or(path)
+                    } else {
+                        alias
+                    },
+                    false
+                )
+                _ -> s
+            }
+        })
+        let fn_decls = (fns)
+            .fold(dict.new(), fn(m, d) {
+                case d {
+                    ast.Fn(_, nm, _, _, _, _, _) -> m.insert(nm, d)
+                    _ -> m
+                }
+            })
+        let nodes = names.keys().filter(fn(n) { !n.starts_with(IMPORT_MARK) })
+        let adj = build_call_adj(names, fns)
+        let tadj = build_transpose(nodes, adj)
+        let sccs = scc_order(nodes, adj, tadj)
+        let seed = (env, infer_new(), [])
+        let (env_out, _, chunks) = sccs.fold(seed, fn(acc, grp) {
+            let (e, inf, errs) = acc
+            let (e2, inf2, gerrs) = refine_group(e, inf, grp, fn_decls)
+            (e2, inf2, [gerrs, ..errs])
+        })
+        (env_out, chunks.reverse().concat())
+    }
+}
+
+fn build_call_adj(names, fns) {
+    (fns)
+        .fold(dict.new(), fn(acc, d) {
+            case d {
+                ast.Fn(_, nm, _, _, _, body, _) -> acc.insert(
+                    nm,
+                    collect_refs_body(names, body, []).reverse()
+                )
+                _ -> acc
+            }
+        })
+}
+
+fn build_transpose(nodes, adj) {
+    let rev = nodes.fold(dict.new(), fn(t, u) {
+        dict.get(adj, u)
+            .unwrap_or([])
+            .fold(t, fn(t2, v) { t2.insert(v, [u, ..dict.get(t2, v).unwrap_or([])]) })
+    })
+    rev.map_values(list.reverse)
+}
+
+fn scc_order(nodes, adj, tadj) {
+    let seed = (dict.new(), buf.new())
+    let (_vis, order) = nodes.fold(seed, fn(st, node) {
+        let (vis, ord) = st
+        scc_finish(adj, node, vis, ord)
+    })
+    let rorder = order.to_list().reverse()
+    let seed2 = (dict.new(), buf.new())
+    let (_v2, sccs) = rorder.fold(seed2, fn(st, node) {
+        let (vis, acc) = st
+        if vis.has_key(node) {
+            st
+        } else {
+            let (vis2, comp) = scc_collect(tadj, node, vis, buf.new())
+            (vis2, acc.push(comp.to_list()))
+        }
+    })
+    sccs.to_list().reverse()
+}
+
+fn scc_finish(adj, node, vis, order) {
+    if vis.has_key(node) {
+        (vis, order)
+    } else {
+        let seed = (vis.insert(node, true), order)
+        let (vis2, order2) = dict.get(adj, node)
+            .unwrap_or([])
+            .fold(seed, fn(st, succ) {
+                let (v, o) = st
+                scc_finish(adj, succ, v, o)
+            })
+        (vis2, order2.push(node))
+    }
+}
+
+fn scc_collect(tadj, node, vis, comp) {
+    if vis.has_key(node) {
+        (vis, comp)
+    } else {
+        let seed = (vis.insert(node, true), comp.push(node))
+        dict.get(tadj, node)
+            .unwrap_or([])
+            .fold(seed, fn(st, pred) {
+                let (v, c) = st
+                scc_collect(tadj, pred, v, c)
+            })
+    }
+}
+
+fn refine_group(env, inf, group, fn_decls) {
+    let rms = collect_rm_decls(group, fn_decls)
+    if rms.length() == 0 {
+        (env, inf, [])
+    } else {
+        let (infos, inf1) = build_rminfos(inf, rms)
+        let genv = infos.fold(env, fn(e, ri) {
+            tenv_add_local(e, ri.name, TFn(ri.ptypes, ri.rett))
+        })
+        let wcons = rms.flat_map(fn(d) {
+            case d {
+                ast.Fn(_, _, _, _, ws, _, _) -> where_cons(ws)
+                _ -> []
+            }
+        })
+        let st0 = { ..st_in(genv), inf: inf1, givens: wcons }
+        let (st1, gerrs) = infer_group_bodies(genv, st0, infos, group, [])
+        let st2 = settle_discards(settle_methods(genv, solve_pend(genv, st1)))
+        let sigs = infos.map(fn(ri) { zonk(st2.sub, TFn(ri.ptypes, ri.rett)) })
+        let reached = sigs.fold([], fn(acc, t) { metas_in(st2.sub, t, acc) })
+        let orphans = st2.pend.filter(fn(pd) { !reaches(st2.sub, pd, reach_closure(st2, reached)) })
+        let st3 = default_nums(genv, { ..st2, pend: orphans })
+        let out_env = infos.zip(sigs)
+            .fold(env, fn(e, x) {
+                let (ri, _) = x
+                let solved = zonk(st3.sub, TFn(ri.ptypes, ri.rett))
+                let mine = reach_closure(st2, metas_in(st2.sub, solved, []))
+                let cons = st2.pend.filter(fn(pd) {
+                    reaches(st2.sub, pd, mine) and is_num_pend(pd)
+                })
+                let own = case (fn_decls).get(ri.name) {
+                    Some(ast.Fn(_, _, _, _, ws, _, _)) -> where_cons(ws)
+                    _ -> []
+                }
+                let e2 = tenv_add_scheme(
+                    e,
+                    ri.name,
+                    scheme_with(
+                        solved,
+                        own.append(cons.map(fn(c) { map_pend(c, fn(t) { zonk(st3.sub, t) }) }))
+                    )
+                )
+                if st3.errs.is_empty() and !st2.pend.any(is_field_pend) {
+                    { ..e2, refined: e2.refined.insert(ri.name, true) }
+                } else {
+                    e2
+                }
+            })
+        let loose = st3.loose.fold(out_env.loose, fn(d, at) { d.insert(at, true) })
+        ({ ..out_env, loose: loose }, st3.inf, gerrs)
+    }
+}
+
+fn reaches(s, pd, metas) {
+    pend_metas(s, pd, []).any(fn(i) { metas.contains(i) })
+}
+
+fn reach_closure(st, metas) {
+    let grown = st.pend.fold(metas, fn(acc, pd) {
+        if reaches(st.sub, pd, acc) { pend_metas(st.sub, pd, acc) } else { acc }
+    })
+    if grown.length() == metas.length() { metas } else { reach_closure(st, grown) }
+}
+
+fn metas_in(s, t, acc) {
+    case zonk(s, t) {
+        TMeta(i) -> if acc.contains(i) { acc } else { [i, ..acc] }
+        TNamed(_, args) -> args.fold(acc, fn(a, x) { metas_in(s, x, a) })
+        TFn(ps, r) -> metas_in(s, r, ps.fold(acc, fn(a, x) { metas_in(s, x, a) }))
+        TList(e) -> metas_in(s, e, acc)
+        TTuple(es) -> es.fold(acc, fn(a, x) { metas_in(s, x, a) })
+        TRecord(fs, r) -> metas_in(
+            s,
+            r,
+            fs.fold(acc, fn(a, x: (String, Type)) { metas_in(s, x.1, a) })
+        )
+        _ -> acc
+    }
+}
+
+fn rm_is_recursive(ri, group) {
+    if list.length(group) > 1 {
+        true
+    } else {
+        let names = dict.new().insert(ri.name, true)
+        collect_refs_body(names, ri.body, []).any(fn(s) { s == ri.name })
+    }
+}
+
+fn occurs_errs_since(errs, before) {
+    errs.take(errs.length() - before).reverse().filter(fn(e) { e.msg.starts_with("infinite type") })
+}
+
+fn collect_rm_decls(group, fn_decls) {
+    group.flat_map(fn(nm) {
+        case dict.get(fn_decls, nm) {
+            Some(d) -> case d {
+                ast.Fn(_, _, params, ret, _, _, _) -> if fn_needs_refine(params, ret) {
+                    [d]
+                } else {
+                    []
+                }
+                _ -> []
+            }
+            None -> []
+        }
+    })
+}
+
+fn build_rminfos(inf, rms) {
+    case rms {
+        [] -> ([], inf)
+        [ast.Fn(_, name, params, ret, _, body, fsp), ..rest] -> {
+            let (ptypes, inf1) = itype_of_ann_list(inf, params.map(fn(p) { p.ann }))
+            let (rett, inf2) = itype_of_ann(inf1, ret)
+            let (more, inf3) = build_rminfos(inf2, rest)
+            (
+                [
+                    {
+                        name: name,
+                        params: params,
+                        body: body,
+                        span: fsp,
+                        ptypes: ptypes,
+                        rett: rett
+                    },
+                    ..more
+                ],
+                inf3
+            )
+        }
+        [_, ..rest] -> build_rminfos(inf, rest)
+    }
+}
+
+fn infer_group_bodies(genv, st, infos, group, gerrs) {
+    case infos {
+        [] -> (st, gerrs.reverse())
+        [ri, ..more] -> {
+            let (benv, st1) = bind_params_to(genv, st, ri.params, ri.ptypes, 0, ri.params.length())
+            let before_body = st1.errs.length()
+            let (bt, _, st2) = infer_body(with_ret(benv, ri.rett), st1, ri.body)
+            let g1 = if occurs_errs_since(st2.errs, before_body)
+                .length() > 0 and
+                rm_is_recursive(ri, group) {
+                [
+                    {
+                        span: ri.span,
+                        msg: "polymorphic recursion requires a type annotation on '#{ri.name}'"
+                    },
+                    ..gerrs
+                ]
+            } else {
+                gerrs
+            }
+            let before_ret = st2.errs.length()
+            let st3 = want(st2, bt, ri.rett, ri.span, "function body type")
+            let g2 = occurs_errs_since(st3.errs, before_ret).fold(g1, fn(a, e) { [e, ..a] })
+            infer_group_bodies(genv, st3, more, group, g2)
+        }
+    }
+}
+
+pub fn check_module_with_env(m, base) {
+    check_module_in(m, module_self_env(m, base))
+}
+
+pub fn check_module_in(m, self_env) {
+    let (env, refine_errs) = self_env
+    let structural = circular_alias_errs(m.decls)
+        .append(const_cycle_errs(m.decls))
+        .append(duplicate_decl_errs(m.decls).append(refine_errs))
+    structural.append(check_module_decls(env, m.decls))
+}
+
+fn circular_alias_errs(decls) {
+    let al = aliases.collect_aliases(decls)
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Type_Alias(_, name, _, target, sp) -> if aliases.ann_references_self(
+                target,
+                name,
+                al,
+                [name]
+            ) {
+                [{ span: sp, msg: "circular type alias '#{name}'" }]
+            } else {
+                []
+            }
+            _ -> []
+        }
+    })
+}
+
+fn const_cycle_errs(decls) {
+    let names = const_names(decls)
+    let graph = const_graph(decls, names)
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Const(_, name, _, _, sp) -> if const_reaches(
+                graph,
+                const_deps_of(graph, name),
+                name,
+                [name]
+            ) {
+                [{ span: sp, msg: "const '#{name}' has a cyclic initializer (references itself)" }]
+            } else {
+                []
+            }
+            _ -> []
+        }
+    })
+}
+
+fn const_names(decls) {
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Const(_, name, _, _, _) -> [name]
+            _ -> []
+        }
+    })
+}
+
+fn const_graph(decls, names) {
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Const(_, name, _, value, _) -> [(name, const_deps(value, names, [], []))]
+            _ -> []
+        }
+    })
+}
+
+fn const_deps_of(graph, name) {
+    graph.fold([], fn(acc, e) {
+        let (n, deps) = e
+        if n == name { deps } else { acc }
+    })
+}
+
+fn const_reaches(graph, frontier, goal, visited) {
+    frontier.any(fn(n) {
+        if n == goal {
+            true
+        } else if visited.any(fn(v) { v == n }) {
+            false
+        } else {
+            const_reaches(graph, const_deps_of(graph, n), goal, [n, ..visited])
+        }
+    })
+}
+
+fn name_in(xs, n) {
+    xs.any(fn(x) { x == n })
+}
+
+fn const_deps(e, names, bound, acc) {
+    case e {
+        ast.Var(n, _) -> if name_in(names, n) and !name_in(bound, n) and !name_in(acc, n) {
+            [n, ..acc]
+        } else {
+            acc
+        }
+        ast.Field(obj, _, _) -> const_deps(obj, names, bound, acc)
+        ast.Call(c, args, _) -> const_deps_seq(args, names, bound, const_deps(c, names, bound, acc))
+        ast.Bin(_, l, r, _) -> const_deps(r, names, bound, const_deps(l, names, bound, acc))
+        ast.Unary(_, x, _) -> const_deps(x, names, bound, acc)
+        ast.List(es, _) -> const_deps_seq(es, names, bound, acc)
+        ast.ListCons(hs, t, _) -> const_deps(t, names, bound, const_deps_seq(hs, names, bound, acc))
+        ast.Tuple(es, _) -> const_deps_seq(es, names, bound, acc)
+        ast.Lambda(params, _, body, _) -> const_deps_block(
+            body,
+            names,
+            param_names(params).append(bound),
+            acc
+        )
+        ast.Case(s, pats, guards, bodies, _) -> {
+            let b2 = pattern_binds_all(pats).append(bound)
+            const_deps_block(
+                bodies,
+                names,
+                b2,
+                const_deps_block(guards, names, b2, const_deps(s, names, bound, acc))
+            )
+        }
+        ast.Block(body, _) -> const_deps_block(body, names, bound, acc)
+        ast.Panic(msg, _) -> const_deps_block(msg, names, bound, acc)
+        ast.Let(_, _, v, _) -> const_deps(v, names, bound, acc)
+        ast.Record_Update(_, src, _, vs, _) -> const_deps_seq(
+            vs,
+            names,
+            bound,
+            const_deps(src, names, bound, acc)
+        )
+        ast.Record_Construct(_, _, vs, _) -> const_deps_seq(vs, names, bound, acc)
+        ast.Try(inner, _) -> const_deps(inner, names, bound, acc)
+        _ -> acc
+    }
+}
+
+fn const_deps_seq(es, names, bound, acc) {
+    es.fold(acc, fn(a, e) { const_deps(e, names, bound, a) })
+}
+
+fn const_deps_block(es, names, bound, acc) {
+    let (_b, out) = es.fold((bound, acc), fn(state, e) {
+        let (b, a) = state
+        let a2 = const_deps(e, names, b, a)
+        case e {
+            ast.Let(nm, _, _, _) -> ([nm, ..b], a2)
+            _ -> (b, a2)
+        }
+    })
+    out
+}
+
+fn param_names(params) {
+    list.map(params, fn(p) { p.name })
+}
+
+fn pattern_binds_all(pats) {
+    pats.flat_map(pattern_binds)
+}
+
+fn pattern_binds(p) {
+    case p {
+        ast.Bind(n, _) -> [n]
+        ast.Constructor(_, _, fields, _) -> pattern_binds_all(fields)
+        ast.PTuple(ps, _) -> pattern_binds_all(ps)
+        ast.PRecord(_, ps, _, _) -> pattern_binds_all(ps)
+        ast.PList(heads, tail, _) -> if tail == "" or tail == "_" {
+            pattern_binds_all(heads)
+        } else {
+            pattern_binds_all(heads).append([tail])
+        }
+        ast.POr(alts, _) -> pattern_binds_all(alts)
+        _ -> []
+    }
+}
+
+fn duplicate_decl_errs(decls) {
+    dup_value_errs(decls)
+        .append(dup_type_errs(decls))
+        .append(dup_ctor_errs(decls).append(dup_field_errs(decls).append(dup_param_errs(decls))))
+}
+
+fn dup_name_scan(items, kind) {
+    let seed = (dict.new(), buf.new())
+    let (_seen, errs) = items.fold(seed, fn(state, it) {
+        let (seen, errs) = state
+        let (nm, sp) = it
+        if seen.has_key(nm) {
+            (seen, errs.push({ span: sp, msg: "duplicate #{kind} of '#{nm}'" }))
+        } else {
+            (seen.insert(nm, true), errs)
+        }
+    })
+    errs.to_list()
+}
+
+fn dup_value_errs(decls) {
+    dup_name_scan(
+        decls.flat_map(fn(d) {
+            case d {
+                ast.Fn(_, name, _, _, _, _, sp) -> [(name, sp)]
+                ast.Const(_, name, _, _, sp) -> [(name, sp)]
+                ast.Extern_Fn(_, name, _, _, _, _, _, sp) -> [(name, sp)]
+                _ -> []
+            }
+        }),
+        "definition"
+    )
+}
+
+fn dup_type_errs(decls) {
+    dup_name_scan(
+        decls.flat_map(fn(d) {
+            case d {
+                ast.Type(_, _, name, _, _, _, sp) -> [(name, sp)]
+                ast.Type_Alias(_, name, _, _, sp) -> [(name, sp)]
+                _ -> []
+            }
+        }),
+        "definition"
+    )
+}
+
+fn dup_ctor_errs(decls) {
+    let seed = (dict.new(), buf.new())
+    let (_seen, errs) = decls.fold(seed, fn(state, d) {
+        case d {
+            ast.Type(_, _, tname, _, vnames, _, sp) -> vnames.fold(state, fn(st2, vn) {
+                let (seen, e) = st2
+                case seen.get(vn) {
+                    Some(owner) -> {
+                        let msg = if owner == tname {
+                            "duplicate constructor '#{vn}' in type '#{tname}'"
+                        } else {
+                            "constructor '#{vn}' is declared by both '#{owner}' and '#{tname}' — constructor names must be unique within a module"
+                        }
+                        (seen, e.push({ span: sp, msg: msg }))
+                    }
+                    None -> (seen.insert(vn, tname), e)
+                }
+            })
+            _ -> state
+        }
+    })
+    errs.to_list()
+}
+
+fn field_dups(owner, fnames, sp) {
+    repeated_names(fnames, fn(nm) {
+        { span: sp, msg: "duplicate field '#{nm}' in constructor '#{owner}'" }
+    })
+}
+
+fn repeated_names(names, report) {
+    let seed = (dict.new(), [])
+    let (_seen, errs) = names.fold(seed, fn(state, nm) {
+        let (seen, errs) = state
+        if seen.has_key(nm) { (seen, [report(nm), ..errs]) } else { (seen.insert(nm, true), errs) }
+    })
+    errs.reverse()
+}
+
+fn dup_field_errs(decls) {
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Type(_, _, _, _, vnames, vfields, sp) -> vnames.zip(vfields)
+                .flat_map(fn(vf) {
+                    let (vn, fs) = vf
+                    field_dups(vn, param_names(fs), sp)
+                })
+            _ -> []
+        }
+    })
+}
+
+fn param_dups(pnames, sp) {
+    repeated_names(pnames, fn(nm) { { span: sp, msg: "duplicate parameter '#{nm}'" } })
+}
+
+fn pattern_binds_spanned(p) {
+    case p {
+        ast.Bind(n, s) -> [(n, s)]
+        ast.Constructor(_, _, fs, _) -> fs.flat_map(fn(q) { pattern_binds_spanned(q) })
+        ast.PTuple(ps, _) -> ps.flat_map(fn(q) { pattern_binds_spanned(q) })
+        ast.PRecord(_, ps, _, _) -> ps.flat_map(pattern_binds_spanned)
+        ast.PList(heads, tail, s) -> if tail == "" {
+            heads.flat_map(fn(q) { pattern_binds_spanned(q) })
+        } else {
+            heads.flat_map(fn(q) { pattern_binds_spanned(q) }).append([(tail, s)])
+        }
+        _ -> []
+    }
+}
+
+fn pat_bind_dups(p) {
+    let seed = (dict.new(), [])
+    let (_seen, errs) = pattern_binds_spanned(p)
+        .fold(seed, fn(state, it) {
+            let (seen, errs) = state
+            let (nm, sp) = it
+            if seen.has_key(nm) {
+                (seen, [{ span: sp, msg: "duplicate binding '#{nm}' in pattern" }, ..errs])
+            } else {
+                (seen.insert(nm, true), errs)
+            }
+        })
+    errs.reverse()
+}
+
+fn lambda_pat_errs_body(es) {
+    lp_exprs(es, []).reverse()
+}
+
+fn lambda_pat_errs_expr(e) {
+    lp_expr(e, []).reverse()
+}
+
+fn push_errs(errs, acc) {
+    errs.fold(acc, fn(a, er) { [er, ..a] })
+}
+
+fn lp_exprs(es, acc) {
+    es.fold(acc, fn(a, e) { lp_expr(e, a) })
+}
+
+fn lp_expr(e, acc) {
+    case e {
+        ast.Field(obj, _, _) -> lp_expr(obj, acc)
+        ast.Call(c, args, _) -> lp_exprs(args, lp_expr(c, acc))
+        ast.Bin(_, l, r, _) -> lp_expr(r, lp_expr(l, acc))
+        ast.Unary(_, x, _) -> lp_expr(x, acc)
+        ast.Let(_, _, v, _) -> lp_expr(v, acc)
+        ast.List(es, _) -> lp_exprs(es, acc)
+        ast.ListCons(hs, t, _) -> lp_expr(t, lp_exprs(hs, acc))
+        ast.Tuple(es, _) -> lp_exprs(es, acc)
+        ast.Lambda(params, _, body, sp) -> lp_exprs(
+            body,
+            params.param_names().param_dups(sp).push_errs(acc)
+        )
+        ast.Case(s, pats, guards, bodies, _) -> {
+            let a1 = pats.fold(lp_expr(s, acc), fn(a, p) { push_errs(pat_bind_dups(p), a) })
+            lp_exprs(bodies, lp_exprs(guards, a1))
+        }
+        ast.Block(b, _) -> lp_exprs(b, acc)
+        ast.Panic(msg, _) -> lp_exprs(msg, acc)
+        ast.Record_Update(_, src, _on, vals, _) -> lp_exprs(vals, lp_expr(src, acc))
+        ast.Record_Construct(_, _, vals, _) -> lp_exprs(vals, acc)
+        ast.Try(inner, _) -> lp_expr(inner, acc)
+        _ -> acc
+    }
+}
+
+fn dup_param_errs(decls) {
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Fn(_, _, params, _, _, body, sp) -> param_dups(param_names(params), sp)
+                .append(lambda_pat_errs_body(body))
+            ast.Extern_Fn(_, _, params, _, _, _, _, sp) -> param_dups(param_names(params), sp)
+            ast.Const(_, _, _, value, _) -> lambda_pat_errs_expr(value)
+            _ -> []
+        }
+    })
+}
+
+pub fn check_module(m) {
+    check_module_with_env(m, prelude_tenv())
+}
+
+pub fn elaborate_module(m, base, key) {
+    elaborate_module_in(m, module_env_for(m, base, key), key)
+}
+
+pub fn module_env_for(m, base, key) {
+    module_self_env(m, tenv_with_key(base, key)).0
+}
+
+pub fn elaborate_module_in(m, env, key) {
+    let cm = elaborate_module_reqs(m, env, key).0
+    descs.resolve([(key, { decls: cm.decls.map(unspecialize_decl) })]).first().unwrap_or(cm)
+}
+
+pub fn targs_suffix(n) {
+    case n.index_of(core.TARGS) {
+        Some(i) -> n.substring(i, n.length())
+        None -> ""
+    }
+}
+
+fn unspecialize_decl(d) {
+    case d {
+        core.Def(is_pub, name, ann, value, sp) -> core.Def(
+            is_pub,
+            name,
+            ann,
+            unspecialize(value),
+            sp
+        )
+        _ -> d
+    }
+}
+
+fn unspecialize(e) {
+    case e {
+        core.Var(core.Global(m, n), sp) -> case n.index_of(SPECIALIZED) {
+            Some(i) -> core.Var(core.Global(m, n.substring(0, i) + targs_suffix(n)), sp)
+            None -> e
+        }
+        core.Field(obj, name, idx, sp) -> core.Field(unspecialize(obj), name, idx, sp)
+        core.Lambda(ps, ret, body, sp) -> core.Lambda(ps, ret, unspecialize(body), sp)
+        core.Call(callee, args, sp) -> core.Call(unspecialize(callee), args.map(unspecialize), sp)
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, unspecialize(v), unspecialize(b), sp)
+        core.Case(subj, arms, sp) -> core.Case(
+            unspecialize(subj),
+            arms.map(fn(a) { { pat: a.pat, body: unspecialize(a.body) } }),
+            sp
+        )
+        _ -> e
+    }
+}
+
+pub fn elaborate_module_reqs(m, env, key) -> (core.Module, [Spec_Req]) {
+    let pieces = m.decls.map(fn(d) { elaborate_decl(env, key, d) })
+    ({ decls: pieces.flat_map(fn(p) { p.0 }) }, pieces.flat_map(fn(p) { p.1 }))
+}
+
+pub fn specialize_fn(m, env, fname, ty, new_name) -> Option((core.Decl, [Spec_Req])) {
+    let found = m.decls.find(fn(d) {
+        case d {
+            ast.Fn(_, name, _, _, _, _, _) -> name == fname
+            _ -> false
+        }
+    })
+    case found {
+        Some(ast.Fn(_, name, params, ret, ws, body, fsp)) -> elaborate_fn(
+            env,
+            name,
+            params,
+            ret,
+            ws,
+            body,
+            fsp,
+            Some(ty)
+        )
+            .map(fn(r) {
+                let (lam, reqs) = r
+                (core.Def(false, new_name, fn_ann(params, ret, fsp), lam, fsp), reqs)
+            })
+        _ -> None
+    }
+}
+
+fn elaborate_fn(env, name, params, ret, ws, body, fsp, seed) {
+    let (env2, pts, st1) = bind_params(env, st_in(env), params)
+    let (rt, inf2) = itype_of_ann(st1.inf, ret)
+    let st2 = seed_refined(env, name, params, ret, ws, TFn(pts, rt), { ..st1, inf: inf2 })
+    let seeded = case seed {
+        None -> Some(st2)
+        Some(t) -> {
+            let fixed = fix_generics(zonk(st2.sub, TFn(pts, rt)), t, st2.sub.fixed)
+            let sub = { ..st2.sub, fixed: fixed }
+            unify(sub, TFn(pts, rt), t).map(fn(s) { { ..st2, sub: s } })
+        }
+    }
+    seeded.flat_map(fn(st2s) {
+        let (bt, bc0, st3) = infer_body(with_ret(env2, rt), st2s, body)
+        let st4 = want(st3, bt, rt, fsp, "function body type")
+        let st5 = finish_pend(env, st4)
+        if seed.is_some() and !st5.errs.is_empty() {
+            None
+        } else {
+            let patched = patch_core(env, bc0, core_fixes(env, st5, st4.pend))
+            let sub = default_free(st5.sub, patched, TFn(pts, rt))
+            let reqs = spec_requests(sub, patched, []).reverse()
+            let (dmap, dparams) = case seed {
+                Some(_) -> (dict.new(), [])
+                None -> desc_params(env, name, sub, TFn(pts, rt), fsp)
+            }
+            let bc = resolve_prims(env, sub, dmap, patched)
+            Some((core.Lambda(dparams.append(params), ret, elim_try.elim_try(bc), fsp), reqs))
+        }
+    })
+}
+
+fn fix_generics(pattern, t, acc) {
+    case pattern, t {
+        TGeneric(n), _ -> if acc.has_key(n) { acc } else { acc.insert(n, t) }
+        TNamed(_, pa), TNamed(_, ta) -> fix_generics_list(pa, ta, acc)
+        TFn(pp, pr), TFn(tp, tr) -> fix_generics(pr, tr, fix_generics_list(pp, tp, acc))
+        TList(pe), TList(te) -> fix_generics(pe, te, acc)
+        TTuple(pe), TTuple(te) -> fix_generics_list(pe, te, acc)
+        TRecord(pf, prest), TRecord(tf, trest) -> {
+            let common = pf.fold(acc, fn(a, f: (String, Type)) {
+                case field_type(tf, f.0) {
+                    Some(ft) -> fix_generics(f.1, ft, a)
+                    None -> a
+                }
+            })
+            let extra = tf.filter(fn(f: (String, Type)) { field_type(pf, f.0).is_none() })
+            case prest {
+                TGeneric(_) -> fix_generics(prest, TRecord(extra, trest), common)
+                _ -> common
+            }
+        }
+        _, _ -> acc
+    }
+}
+
+fn fix_generics_list(ps, ts, acc) {
+    ps.zip(ts).fold(acc, fn(a, pt) { fix_generics(pt.0, pt.1, a) })
+}
+
+fn main_err_desc(env: TEnv, key, name, sp) {
+    case env.schemes.get(name) {
+        Some({ ty: TFn([], TNamed("Result", [_, e])), .. }) if key == "" and name == "main" -> {
+            let d = show_desc(env, e, [], dict.new())
+            if d == "#f" {
+                []
+            } else {
+                [
+                    core.Def(
+                        false,
+                        "%main_err_desc",
+                        ast.Unit(sp),
+                        cb.prim("%set_err_desc", [core.Var(core.Prim(core.DESC + d), sp)], sp),
+                        sp
+                    )
+                ]
+            }
+        }
+        _ -> []
+    }
+}
+
+fn field_desc_decls(env, name, bare, sp) {
+    case env.types.get(name) {
+        None -> []
+        Some(info) -> info.variants.flat_map(fn(v: Variant) {
+            let descs = v.field_types.map(fn(ft) { show_desc(env, ft, info.generics, dict.new()) })
+            if descs.all(fn(d) { d == "#f" }) {
+                []
+            } else {
+                let args = [
+                    cb.str(bare, sp),
+                    cb.str(v.name, sp),
+                    ..descs.map(fn(d) { core.Var(core.Prim(core.DESC + d), sp) })
+                ]
+                [
+                    core.Def(
+                        false,
+                        "%descs:#{bare}.#{v.name}",
+                        ast.Unit(sp),
+                        cb.prim("%register_descs", args, sp),
+                        sp
+                    )
+                ]
+            }
+        })
+    }
+}
+
+fn elaborate_decl(env, key, d) {
+    case d {
+        ast.Fn(is_pub, name, params, ret, ws, body, fsp) -> case elaborate_fn(
+            env,
+            name,
+            params,
+            ret,
+            ws,
+            body,
+            fsp,
+            None
+        ) {
+            Some((lam, reqs)) -> (
+                [
+                    core.Def(is_pub, name, fn_ann(params, ret, fsp), lam, fsp),
+                    ..main_err_desc(env, key, name, fsp)
+                ],
+                reqs
+            )
+            None -> ([], [])
+        }
+        ast.Const(is_pub, name, ann, value, csp) -> {
+            let (vt, vc0, st1) = infer_expr(env, st_in(env), value)
+            let (t, inf2) = itype_of_ann(st1.inf, ann)
+            let st2 = want({ ..st1, inf: inf2 }, vt, t, csp, "const value type")
+            let st3 = finish_pend(env, st2)
+            let patched = patch_core(env, vc0, core_fixes(env, st3, st2.pend))
+            let sub = default_free(st3.sub, patched, t)
+            let reqs = spec_requests(sub, patched, []).reverse()
+            let vc = resolve_prims(env, sub, dict.new(), patched)
+            ([core.Def(is_pub, name, ann, cb.prim("%const", [cb.thunk(vc, csp)], csp), csp)], reqs)
+        }
+        ast.Extern_Fn(is_pub, name, params, ret, binding, lib, va, sp) -> {
+            let value = if lib == "" {
+                cb.prim("%binding", [cb.str(binding, sp)], sp)
+            } else {
+                cb.prim("%extern", [cb.str(lib, sp), core.Lit(core.LInt("#{va}"), sp)], sp)
+            }
+            ([core.Def(is_pub, name, fn_ann(params, ret, sp), value, sp)], [])
+        }
+        ast.Type(is_pub, _, name, gens, vnames, vfields, sp) -> {
+            let bare = if key != "" and name.starts_with("#{key}.") {
+                name.substring(key.length() + 1, name.length())
+            } else {
+                name
+            }
+            let variants = vnames.zip_with(vfields, fn(vn, fs) { { name: vn, fields: fs } })
+            (
+                [
+                    core.Type(is_pub, bare, gens, variants, sp),
+                    ..field_desc_decls(env, name, bare, sp)
+                ],
+                []
+            )
+        }
+        ast.Import(path, alias, sp) -> ([core.Import(path, alias, sp)], [])
+        _ -> ([], [])
+    }
+}
+
+fn fn_ann(ps, ret, sp) {
+    ast.FnType(ps.map(fn(p) { p.ann }), ret, sp)
+}
+
+pub fn warnings_with_env(m, base) {
+    warnings_in(m, module_self_env(m, base).0)
+}
+
+pub fn warnings_in(m, env) {
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Fn(_, name, params, ret, ws, body, fsp) -> {
+                let (env2, pts, st1) = bind_params(env, st_in(env), params)
+                let (rt, inf2) = itype_of_ann(st1.inf, ret)
+                let st2 = seed_refined(
+                    env,
+                    name,
+                    params,
+                    ret,
+                    ws,
+                    TFn(pts, rt),
+                    { ..st1, inf: inf2 }
+                )
+                let (bt, _, st3) = infer_body(with_ret(env2, rt), st2, body)
+                let st4 = want(st3, bt, rt, fsp, "function body type")
+                st_warns(finish_pend(env, st4))
+            }
+            ast.Const(_, _name, _ann, value, _) -> {
+                let (_vt, _, st2) = infer_expr(env, st_in(env), value)
+                st_warns(finish_pend(env, st2))
+            }
+            _ -> []
+        }
+    })
+}
+
+fn seed_refined(env, name, params, ret, ws, ty, st0) {
+    let st = { ..st0, givens: where_cons(ws) }
+    if !fn_needs_refine(params, ret) or !env.refined.has_key(name) {
+        st
+    } else {
+        case dict.get(env.schemes, name) {
+            None -> st
+            Some(sch) -> case unify(st.sub, ty, sch.ty) {
+                Some(s2) -> { ..st, sub: s2, givens: sch.cons }
+                None -> st
+            }
+        }
+    }
+}
+
+fn check_module_decls(env, decls) {
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Fn(_, name, params, ret, ws, body, fsp) -> {
+                let stv = validate_fn_sig(env, st_in(env), params, ret)
+                let werrs = where_errs(params, ret, ws)
+                if werrs.length() > 0 {
+                    werrs
+                } else if stv.errs.length() > 0 {
+                    st_errs(stv)
+                } else {
+                    let (env2, pts, st1) = bind_params(env, stv, params)
+                    let (rt, inf2) = itype_of_ann(st1.inf, ret)
+                    let st2 = seed_refined(
+                        env,
+                        name,
+                        params,
+                        ret,
+                        ws,
+                        TFn(pts, rt),
+                        { ..st1, inf: inf2 }
+                    )
+                    let (bt, _, st3) = infer_body(with_ret(env2, rt), st2, body)
+                    let st4 = want_ret(st3, name, bt, rt, fsp)
+                    st_errs(finish_pend(env, st4))
+                }
+            }
+            ast.Const(_, name, ann, value, csp) if is_inferred_ann(ann) -> {
+                let (_, _, st1) = infer_expr(env, st_in(env), value)
+                let errs = st_errs(finish_pend(env, st1))
+                case errs, env.schemes.get(name) {
+                    [], Some({ ty: TError, .. }) -> [
+                        {
+                            span: csp,
+                            msg: "cannot work out a single type for const `#{name}`; annotate it as `const #{name}: Type = ...`"
+                        }
+                    ]
+                    _, _ -> errs
+                }
+            }
+            ast.Const(_, _name, ann, value, csp) -> {
+                let st = validate_type_ann(env, st_in(env), ann)
+                if st.errs.length() > 0 {
+                    st_errs(st)
+                } else {
+                    case ann_free_var(ann) {
+                        Some(v) -> [
+                            {
+                                span: csp,
+                                msg: "const type annotation may not contain '#{v}'; give it a concrete type"
+                            }
+                        ]
+                        None -> {
+                            let (t, inf2) = itype_of_ann(st.inf, ann)
+                            let st1 = { ..st, inf: inf2 }
+                            let (vt, _, st2) = infer_expr(env, st1, value)
+                            let st3 = want(st2, vt, t, csp, "const value type")
+                            st_errs(finish_pend(env, st3))
+                        }
+                    }
+                }
+            }
+            ast.Extern_Fn(_, _name, params, ret, _, lib, _, _) -> {
+                let stv = validate_fn_sig(env, st_in(env), params, ret)
+                if stv.errs.length() > 0 {
+                    st_errs(stv)
+                } else if lib != "" {
+                    extern_lib_errs(params, ret)
+                } else {
+                    []
+                }
+            }
+            _ -> []
+        }
+    })
+}
+
+fn check_panic_msgs(env, st, msgs) {
+    case msgs {
+        [] -> ([], st)
+        [m, ..rest] -> {
+            let (t, c, st2) = infer_expr(env, st, m)
+            let st3 = want(st2, t, TString, expr_span(m), "panic expects a String message")
+            let (cs, st4) = check_panic_msgs(env, st3, rest)
+            ([c, ..cs], st4)
+        }
+    }
+}
+
+pub fn infer_expr(env, st, e) {
+    case e {
+        ast.Int(t, sp) -> (TInt, core.Lit(core.LInt(t), sp), st)
+        ast.Float(t, sp) -> (TFloat, core.Lit(core.LFloat(t), sp), st)
+        ast.String(t, sp) -> (TString, cb.str(t, sp), st)
+        ast.Bool(v, sp) -> (TBool, cb.bool(v, sp), st)
+        ast.Var(n, sp) -> infer_var(env, st, n, sp)
+        ast.Call(ast.Var(n, _), args, sp) if n.starts_with(PRELUDE_REF) -> infer_prelude_call(
+            env,
+            st,
+            n,
+            args,
+            sp
+        )
+        ast.Call(ast.Field(obj, m, _), args, sp) if is_method_call(env, obj, m) -> infer_method(
+            env,
+            st,
+            obj,
+            m,
+            args,
+            sp
+        )
+        ast.Call(callee, args, sp) -> {
+            let st0 = chain_style(env, st, e)
+            let (t, c, st1) = infer_call(env, st0, callee, args, sp)
+            (t, c, method_style(env, st0, st1, callee, args, sp))
+        }
+        ast.Lambda(params, ret, body, sp) -> infer_lambda(env, st, params, ret, body, sp)
+        ast.Block(b, _) -> infer_body(env, st, b)
+        ast.Tuple(es, sp) -> if es.length() == 0 {
+            (TUnit, cb.unit(sp), st)
+        } else {
+            let (ets, cs, st2) = infer_exprs(env, st, es)
+            (TTuple(ets), cb.tuple(cs, sp), st2)
+        }
+        ast.List(es, sp) -> {
+            let (lt, cs, st2) = infer_list(env, st, es)
+            (lt, cb.cons_chain(cs, cb.nil(sp), sp), st2)
+        }
+        ast.ListCons(hs, t, sp) -> {
+            let (lt, hcs, st1) = infer_list(env, st, hs)
+            let (tt, tc, st2) = infer_expr(env, st1, t)
+            (
+                lt,
+                cb.cons_chain(hcs, tc, sp),
+                want(
+                    st2,
+                    tt,
+                    lt,
+                    expr_span(t),
+                    "the `..` tail must be a list of the same element type"
+                )
+            )
+        }
+        ast.Bin(op, l, r, sp) -> infer_bin(env, st, op, l, r, sp)
+        ast.Unary(op, x, sp) -> infer_unary(env, st, op, x, sp)
+        ast.Field(obj, name, sp) -> infer_field(env, st, obj, name, sp)
+        ast.Case(subj, pats, _, [t, _], sp) if from_bool_macro(
+            env,
+            pats,
+            sp,
+            "and"
+        ) -> infer_short_circuit(env, st, subj, t, "and", sp)
+        ast.Case(subj, pats, _, [_, e], sp) if from_bool_macro(
+            env,
+            pats,
+            sp,
+            "or"
+        ) -> infer_short_circuit(env, st, subj, e, "or", sp)
+        ast.Case(subj, [ast.PTuple(binds, _)], _, [body], sp) if expanded_by(
+            env,
+            sp
+        ) == "let" -> infer_let_tuple(env, st, subj, binds, body, sp)
+        ast.Case(subj, pats, _, [t, e], sp) if from_bool_macro(env, pats, sp, "if") -> infer_if(
+            env,
+            st,
+            subj,
+            t,
+            if is_generated_unit(e, sp) { None } else { Some(e) },
+            sp
+        )
+        ast.Case(subj, pats, guards, bodies, sp) -> infer_case(
+            env,
+            st,
+            subj,
+            pats,
+            guards,
+            bodies,
+            sp
+        )
+        ast.Record_Update(ctor, src, onames, ovalues, sp) -> infer_record_update(
+            env,
+            st,
+            ctor,
+            src,
+            onames,
+            ovalues,
+            sp
+        )
+        ast.Record_Construct(ctor, names, values, sp) -> infer_record_construct(
+            env,
+            st,
+            ctor,
+            names,
+            values,
+            sp
+        )
+        ast.Try(inner, sp) -> infer_try(env, st, inner, sp)
+        ast.Panic(msgs, sp) -> {
+            let (cs, st2) = check_panic_msgs(env, st, msgs)
+            let (t, st3) = st_fresh(st2)
+            (t, panic_of(cs, sp), st3)
+        }
+        ast.Let(_, _, value, sp) -> {
+            let (_, c, _) = infer_expr(env, st, value)
+            (TUnit, cb.seq(c, cb.unit(sp), sp), st)
+        }
+        ast.ErrorExpr(sp) -> (TUnit, cb.unit(sp), st)
+    }
+}
+
+fn panic_of(msgs, sp) {
+    let shown = msgs.map(fn(m) { cb.prim("%show", [m], sp) })
+    let msg = case shown {
+        [] -> cb.str("", sp)
+        [m] -> m
+        _ -> cb.prim("%concat_all", [cb.cons_chain(shown, cb.nil(sp), sp)], sp)
+    }
+    cb.prim("%panic", [msg], sp)
+}
+
+fn infer_record_update(env, st, _ctor, src, onames, ovalues, sp) {
+    infer_anon_update(env, st, src, onames, ovalues, sp)
+}
+
+fn infer_anon_record(env, st, names, values, sp) {
+    let (ts, cs, st1) = infer_exprs(env, st, values)
+    let st2 = case first_duplicate(names) {
+        Some(n) -> st_error(st1, sp, "field '#{n}' appears twice in a record")
+        None -> st1
+    }
+    let tmps = list.range(0, names.length()).map(fn(i) { "%r#{sp.start}_#{i}" })
+    let sorted = names.zip(tmps).sort_by(fn(a, b) { a.0.compare(b.0) < 0 })
+    let build = cb.prim(
+        record_prim(sorted.map(fn(x) { x.0 })),
+        sorted.map(fn(x) { cb.local(x.1, sp) }),
+        sp
+    )
+    let core_e = tmps.zip(cs)
+        .reverse()
+        .fold(build, fn(body, x) { core.Let(x.0, ast.Named("_", [], sp), x.1, body, sp) })
+    (TRecord(sort_fields(names.zip(ts)), TRowNil), core_e, st2)
+}
+
+fn record_prim(names) {
+    "%record:" + string.join(names, ".")
+}
+
+fn first_duplicate(names) {
+    names.find(fn(n) { names.filter(fn(m) { m == n }).length() > 1 })
+}
+
+fn infer_anon_update(env, st, src, names, values, sp) {
+    let (src_t, src_c, st0) = infer_expr(env, st, src)
+    let (rho, st0b) = st_fresh(st0)
+    let st1 = want(st0b, src_t, TRecord([], rho), sp, "`{ ..r }` copies an anonymous record")
+    let (vts, vcs, st2) = infer_exprs(env, st1, values)
+    let st3 = names.zip(vts)
+        .fold(st2, fn(s, x) {
+            let (ft, _, s2) = field_of(env, s, src_t, x.0, sp, "")
+            want(s2, x.1, ft, sp, "update of field '#{x.0}'")
+        })
+    let st4 = case first_duplicate(names) {
+        Some(n) -> st_error(st3, sp, "field '#{n}' appears twice in a record update")
+        None -> st3
+    }
+    let (shape, st5) = st_fresh(st4)
+    let st6 = want(st5, shape, src_t, sp, "`{ ..r }` copies an anonymous record")
+    let prim = case shape {
+        TMeta(id) -> "#{RECORD_WITH}#{string.join(names, ".")}@#{id}"
+        _ -> RECORD_WITH + string.join(names, ".")
+    }
+    (src_t, cb.prim(prim, [src_c, ..vcs], sp), st6)
+}
+
+const RECORD_WITH: String = "%record_with:"
+
+fn settle_record_with(sub, name, at) {
+    let updated = name.substring(RECORD_WITH.length(), at)
+    let id = name.substring(at + 1, name.length()).parse_int().unwrap_or(-1)
+    case zonk(sub, TMeta(id)) {
+        TRecord(fs, TRowNil) -> {
+            let all = fs.map(fn(f) { f.0 }).sort_by(fn(a, b) { a.compare(b) < 0 })
+            "%record_set:#{string.join(all, ".")}|#{updated}"
+        }
+        _ -> RECORD_WITH + updated
+    }
+}
+
+fn infer_record_construct(env, st, ctor, names, values, sp) {
+    if ctor == "" {
+        infer_anon_record(env, st, names, values, sp)
+    } else {
+        infer_call(env, st, ast.ctor_callee_expr(ctor, sp), values, sp)
+    }
+}
+
+fn infer_try(env, st, inner, sp) {
+    let (it, ic, st1) = infer_expr(env, st, inner)
+    case env.locals.get("$ret") {
+        None -> {
+            let (rv, st2) = st_fresh(
+                st_error(st1, sp, "`?` can only be used inside a function body")
+            )
+            (rv, ic, st2)
+        }
+        Some(ret_t) -> {
+            let (payload, st2) = st_fresh(st1)
+            let zi = zonk(st2.sub, it)
+            let zr = zonk(st2.sub, ret_t)
+            let kind = case zi {
+                TNamed(n, _) -> if n == "Option" or n == "Result" { n } else { "" }
+                TMeta(_) -> case zr {
+                    TNamed(n, _) -> if n == "Option" or n == "Result" { n } else { "" }
+                    _ -> ""
+                }
+                _ -> ""
+            }
+            if kind == "Option" {
+                let st3 = want(st2, it, TNamed("Option", [payload]), sp, "`?` operand")
+                let (ret_payload, st4) = st_fresh(st3)
+                let st5 = want_try_ret(st4, ret_t, TNamed("Option", [ret_payload]), sp)
+                (payload, cb.prim("%try_option", [ic], sp), st5)
+            } else if kind == "Result" {
+                let (err_t, st3) = st_fresh(st2)
+                let st4 = want(st3, it, TNamed("Result", [payload, err_t]), sp, "`?` operand")
+                let (ret_payload, st5) = st_fresh(st4)
+                let st6 = want_try_ret(st5, ret_t, TNamed("Result", [ret_payload, err_t]), sp)
+                (payload, cb.prim("%try_result", [ic], sp), st6)
+            } else {
+                case zi {
+                    TError -> (payload, ic, st2)
+                    _ -> (
+                        payload,
+                        ic,
+                        st_error(
+                            st2,
+                            sp,
+                            "`?` requires an Option or Result value, got #{show_zonk(st2, it)}"
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn want_try_ret(st, ret_t, want_t, sp) {
+    case unify(st.sub, ret_t, want_t) {
+        Some(s2) -> { ..st, sub: s2 }
+        None -> st_error(
+            st,
+            sp,
+            "`?` used in a function returning `#{show_zonk(st, ret_t)}`; `?` requires the enclosing function to return `#{show_zonk(st, want_t)}`. Change the return type or handle the value with `case`."
+        )
+    }
+}
+
+fn with_ret(env, rt) {
+    tenv_add_local(env, "$ret", rt)
+}
+
+fn infer_var(env, st, n, sp) {
+    if n.starts_with(PRELUDE_REF) {
+        prelude_ref(st, n.substring(PRELUDE_REF.length(), PRELUDE_REF.length() + n.length()), sp)
+    } else {
+        infer_scoped_var(env, st, n, sp)
+    }
+}
+
+const PRELUDE_REF: String = "%prelude:"
+
+fn prelude_ref(st, name, sp) {
+    case name {
+        "show" -> {
+            let (a, st2) = st_fresh(st)
+            let (prim, st3) = show_prim(st2, a, sp)
+            (TFn([a], TString), core.Var(core.Prim(prim), sp), st3)
+        }
+        "concat_all" -> (TFn([TList(TString)], TString), core.Var(core.Prim("%concat_all"), sp), st)
+        _ -> case PRELUDE.schemes.get(name) {
+            Some(sch) -> {
+                let (t, st2) = instantiate_scheme(st, sch, name, sp)
+                (t, ref_expr(PRELUDE, name, sp), st2)
+            }
+            None -> (TError, cb.unit(sp), st_error(st, sp, "the prelude has no binding '#{name}'"))
+        }
+    }
+}
+
+const PRELUDE: TEnv = prelude_tenv()
+
+fn infer_prelude_call(env, st, n, args, sp) {
+    case n.substring(PRELUDE_REF.length(), PRELUDE_REF.length() + n.length()), args {
+        "show", [x] -> {
+            let (t, c, st2) = infer_expr(env, st, x)
+            let (prim, st3) = show_prim(st2, t, sp)
+            (TString, cb.prim(prim, [c], sp), st3)
+        }
+        "concat_all", [ast.List(pieces, lsp)] -> {
+            let (ts, cs, st2) = infer_exprs(env, st, pieces)
+            let st3 = ts.fold(st2, fn(s2, t) { want(s2, t, TString, lsp, "interpolation piece") })
+            (TString, cb.prim("%concat_all", [cb.cons_chain(cs, cb.nil(lsp), lsp)], sp), st3)
+        }
+        _, _ -> infer_call(env, st, ast.Var(n, sp), args, sp)
+    }
+}
+
+fn infer_scoped_var(env, st, n, sp) {
+    case env.locals.get(n) {
+        Some(t) -> (t, cb.local(n, sp), st)
+        None -> case env.schemes.get(n) {
+            Some(sch) -> case ambiguous_ctor_owners(env, n) {
+                Some(owners) -> (
+                    TError,
+                    cb.unit(sp),
+                    st_error(st, sp, ambiguous_ctor_msg(n, owners))
+                )
+                None -> {
+                    let (t, st2) = instantiate_scheme(st, sch, n, sp)
+                    instance_ref(st2, sch, t, ref_expr(env, n, sp))
+                }
+            }
+            None -> {
+                let fix = ast.not_keyword_message(n)
+                let msg = if fix != "" {
+                    fix
+                } else {
+                    "unknown variable '#{n}'#{suggest_suffix(n, var_candidates(env))}"
+                }
+                (TError, cb.local(n, sp), st_error(st, sp, msg))
+            }
+        }
+    }
+}
+
+fn ref_expr(env, name, sp) {
+    case env.refs.get(name) {
+        Some(ri) -> if ri.is_const {
+            core.Call(core.Var(ri.ref, sp), [], sp)
+        } else {
+            core.Var(ri.ref, sp)
+        }
+        None -> case ast.split_ctor_name(name) {
+            Some(pair) -> core.Var(core.Global(pair.0, pair.1), sp)
+            None -> cb.local(name, sp)
+        }
+    }
+}
+
+fn infer_call(env, st, callee, args, sp) {
+    let (ct, cc, st1) = infer_expr(env, st, callee)
+    case zonk(st1.sub, ct) {
+        TFn(eps, eret) -> if eps.length() == args.length() {
+            let (acs, st2) = check_args(env, st1, args, eps)
+            (eret, core.Call(typed_some(st2.sub, cc, eps), acs, sp), st2)
+        } else {
+            (
+                TError,
+                cb.unit(sp),
+                st_error(
+                    st1,
+                    sp,
+                    "function '#{callee_name(callee)}' expects #{eps.length()} arguments, got #{args.length()}"
+                )
+            )
+        }
+        _ -> {
+            let (arg_ts, acs, st2) = infer_exprs(env, st1, args)
+            let (rv, st3) = st_fresh(st2)
+            let st4 = want(st3, ct, TFn(arg_ts, rv), sp, "callee is not a function")
+            (rv, core.Call(cc, acs, sp), st4)
+        }
+    }
+}
+
+fn starts_lower(m) {
+    case m.char_at(0) {
+        Some(c) -> c >= "a" and c <= "z" or c == "_"
+        None -> false
+    }
+}
+
+fn is_method_call(env, obj, m) {
+    starts_lower(m) and case obj {
+        ast.Var(q, _) -> !env.schemes.has_key("#{q}.#{m}") and is_value_name(env, q)
+        _ -> true
+    }
+}
+
+fn method_candidates(env, m, arity) {
+    env.schemes.keys()
+        .filter(fn(k) {
+            let named = k.ends_with(m) and
+                (k == m or k.index_of(".") == Some(k.length() - m.length() - 1))
+            named and case env.schemes.get(k) {
+                Some(sch) -> case sch.ty {
+                    TFn(ps, _) -> ps.length() == arity
+                    _ -> false
+                }
+                None -> false
+            }
+        })
+}
+
+fn infer_method(env, st, obj, m, args, sp) {
+    case method_candidates(env, m, args.length() + 1) {
+        [] -> {
+            let (_, _, st1) = infer_expr(env, st, obj)
+            (
+                TError,
+                cb.unit(sp),
+                st_error(
+                    st1,
+                    sp,
+                    "no function `#{m}` taking #{plural(args.length() + 1, "argument")} is defined in this module or its imports; a function stored in a field is called as `(x.#{m})(...)`"
+                )
+            )
+        }
+        [only] -> infer_call(env, st, ast.Var(only, sp), [obj, ..args], sp)
+        many -> {
+            let (ot, oc, st1) = infer_expr(env, st, obj)
+            let zt = zonk(st1.sub, ot)
+            let who = receiver_who(env, obj, args.length() > 0)
+            case zt, method_pick(env, st1, m, many, zt, who) {
+                TMeta(_), _ if st1.defer -> {
+                    let (ats, acs, st2) = infer_exprs(env, st1, args)
+                    let (rv, st3) = st_fresh(st2)
+                    let slot = core.Var(core.Prim(METHOD_SLOT + string.join(many, " ")), sp)
+                    let pend = Method_Pend(ot, m, TFn([ot, ..ats], rv), sp, many, who)
+                    (rv, core.Call(slot, [oc, ..acs], sp), { ..st3, pend: [pend, ..st3.pend] })
+                }
+                _, Ok(k) -> infer_call_after_first(env, st1, k, ot, oc, args, sp)
+                _, Err(msg) -> (TError, cb.unit(sp), st_error(st1, sp, msg))
+            }
+        }
+    }
+}
+
+fn method_pick(env, st, m, cands, t, who) {
+    method_pick_by(env, st, m, cands, t, who, fn(k) { first_param_accepts(env, st, k, t) })
+}
+
+fn method_pick_call(env, st, m, cands, t, call, who) {
+    method_pick_by(env, st, m, cands, t, who, fn(k) {
+        case dict.get(env.schemes, k) {
+            Some(sch) -> {
+                let (ct, st1) = instantiate_scheme(st, sch, k, { start: 0, end: 0, expn: 0 })
+                unify(st1.sub, ct, call).is_some()
+            }
+            None -> false
+        }
+    })
+}
+
+fn method_pick_by(env, st, m, cands, t, who, accepts) {
+    let fits = cands.filter(accepts)
+    let names = fn(ks) { string.join(ks.map(fn(k) { "`#{k}`" }), ", ") }
+    case fits, zonk(st.sub, t) {
+        [k], _ -> Ok(k)
+        _, TMeta(_) | _, TGeneric(_) -> {
+            let could = if fits.is_empty() { cands } else { fits }
+            Err(
+                "cannot tell which `#{m}` to call: #{names(could)} #{unknown_receiver_fix(env, st, could, who)}"
+            )
+        }
+        [], _ -> Err("none of #{names(cands)} takes a #{show_zonk(st, t)} first")
+        _, _ -> Err(
+            "`#{m}` is ambiguous: #{names(fits)} all take a #{show_zonk(st, t)}; write the one you mean, as in `#{fits.first().unwrap_or(m)}(...)`"
+        )
+    }
+}
+
+fn receiver_who(env, obj, more) {
+    let param = case obj {
+        ast.Var(q, _) -> case env.params.get(q), env.locals.get(q) {
+            Some(a), Some(b) -> itype_eq(a, b)
+            _, _ -> false
+        }
+        _ -> false
+    }
+    let text = unparse.expr(obj, 0)
+    let short = !text.contains("\n") and text.length() <= 40
+    { text: if short { text } else { "" }, param: param, more: more }
+}
+
+fn unknown_receiver_fix(env, st, could, who) {
+    let first = could.first().unwrap_or("")
+    let call = "`#{first}(#{who.text}#{if who.more { ", ..." } else { "" }})`"
+    let anns = could.map(fn(k) { (k, first_param_holes(env, st, k)) })
+    if who.param and anns.all(fn(a) { a.1 != "_" }) {
+        let each = anns.map(fn(a) { "`#{who.text}: #{a.1}` for `#{a.0}`" })
+        let n = each.length()
+        let head = string.join(each.take(n - 1), ", ")
+        let listed = head + " or " + string.join(each.drop(n - 1), "")
+        "could all take `#{who.text}`; annotate #{listed}, or write #{call}"
+    } else if who.text != "" {
+        "could all take `#{who.text}`; annotate its type or write #{call}"
+    } else {
+        "could all take this value; annotate its type or write `#{first}(...)`"
+    }
+}
+
+fn first_param_holes(env, st, k) {
+    case dict.get(env.schemes, k) {
+        Some(sch) -> case instantiate_scheme(st, sch, k, { start: 0, end: 0, expn: 0 }).0 {
+            TFn([p, .._], _) -> itype_show(p)
+            _ -> "_"
+        }
+        None -> "_"
+    }
+}
+
+fn plural(n, word) {
+    if n == 1 { "1 #{word}" } else { "#{n} #{word}s" }
+}
+
+const METHOD_SLOT: String = "%method:"
+
+fn is_method_pend(pd) {
+    case pd {
+        Method_Pend(_, _, _, _, _, _) -> true
+        _ -> false
+    }
+}
+
+fn is_num_pend(pd) {
+    case pd {
+        Num_Pend(_, _, _, _) -> true
+        _ -> false
+    }
+}
+
+fn is_field_pend(pd) {
+    case pd {
+        Field_Pend(_, _, _, _, _) -> true
+        _ -> false
+    }
+}
+
+fn first_param_accepts(env, st, k, t) {
+    case dict.get(env.schemes, k) {
+        Some(sch) -> case instantiate_scheme(st, sch, k, { start: 0, end: 0, expn: 0 }) {
+            (TFn([p, .._], _), st1) -> unify(st1.sub, p, t).is_some()
+            _ -> false
+        }
+        None -> false
+    }
+}
+
+fn infer_call_after_first(env, st, k, ot, oc, args, sp) {
+    let (ct, cc, st1) = infer_var(env, st, k, sp)
+    case zonk(st1.sub, ct) {
+        TFn([p, ..eps], eret) -> {
+            let st2 = want(st1, ot, p, sp, "the value `.#{k}` is called on")
+            let (acs, st3) = check_args(env, st2, args, eps)
+            (eret, core.Call(cc, [oc, ..acs], sp), st3)
+        }
+        _ -> (TError, cb.unit(sp), st1)
+    }
+}
+
+fn method_style(env, st0, st, callee, args, sp) {
+    case callee {
+        ast.Field(ast.Var(q, _), f, _) if !st.chained.contains(sp.start) and
+            owned_method(env, q, f, args, sp) -> if receiver_known(env, st0, f, args) {
+            st_warn(
+                st,
+                sp,
+                "write this call as a method: `x.#{f}(...)` instead of `#{q}.#{f}(x, ...)`"
+            )
+        } else {
+            { ..st, loose: [sp.start, ..st.loose] }
+        }
+        _ -> st
+    }
+}
+
+fn owned_method(env, q, f, args, sp) {
+    case args {
+        [first, .._] if !is_value_name(env, q) and receiver_like(first) -> {
+            let k = "#{q}.#{f}"
+            case env.schemes.get(k), env.refs.get(k) {
+                Some(sch), Some({ ref: core.Global(key, _), .. }) -> {
+                    let owned = first_param_owner(sch) == Some(key)
+                    owned and
+                        only_method(env, f, args.length(), sch, k) and
+                        !env.loose.has_key(sp.start)
+                }
+                _, _ -> false
+            }
+        }
+        _ -> false
+    }
+}
+
+const NESTED_CALLS_TO_CHAIN: Int = 3
+
+fn chain_style(env, st, e) {
+    case e {
+        ast.Call(_, _, sp) if sp.expn == 0 and
+            !st.chained.contains(sp.start) and
+            call_depth(e) >= NESTED_CALLS_TO_CHAIN -> {
+            let levels = chain_levels(env, st, e)
+            if levels.length() >= NESTED_CALLS_TO_CHAIN {
+                let inner_first = levels.reverse()
+                let chain = inner_first.map(fn(l) { ".#{l.name}(#{l.more})" }).join("")
+                let nested = inner_first.fold("x", fn(acc, l) {
+                    if l.more == "" { "#{l.callee}(#{acc})" } else { "#{l.callee}(#{acc}, #{l.more})" }
+                })
+                let st1 = st_warn(
+                    st,
+                    sp,
+                    "write these nested calls as a method chain: `x#{chain}` instead of `#{nested}`"
+                )
+                { ..st1, chained: levels.map(fn(l) { l.at }).append(st1.chained) }
+            } else {
+                st
+            }
+        }
+        _ -> st
+    }
+}
+
+fn call_depth(e) {
+    case e {
+        ast.Call(ast.Var(_, _), [first, .._], _) -> 1 + call_depth(first)
+        ast.Call(ast.Field(ast.Var(_, _), _, _), [first, .._], _) -> 1 + call_depth(first)
+        _ -> 0
+    }
+}
+
+fn chain_levels(env, st, e) {
+    case e {
+        ast.Call(callee, [first, ..rest], sp) if sp.expn == 0 -> {
+            let args = [first, ..rest]
+            let more = if rest.is_empty() { "" } else { "..." }
+            case callee {
+                ast.Var(n, _) if bare_method(env, st, n, args) -> [
+                    { name: n, callee: n, more: more, at: sp.start },
+                    ..chain_levels(env, st, first)
+                ]
+                ast.Field(ast.Var(q, _), f, _) if owned_method(env, q, f, args, sp) and
+                    receiver_known(env, st, f, args) -> [
+                        { name: f, callee: "#{q}.#{f}", more: more, at: sp.start },
+                        ..chain_levels(env, st, first)
+                    ]
+                _ -> []
+            }
+        }
+        _ -> []
+    }
+}
+
+fn bare_method(env, st, n, args) {
+    let top_level = starts_lower(n) and !n.starts_with(PRELUDE_REF) and !env.locals.has_key(n)
+    case args, env.schemes.get(n) {
+        [first, .._], Some(sch) if top_level and receiver_like(first) -> {
+            let candidates = method_candidates(env, n, args.length())
+            candidates.contains(n) and
+                only_method(env, n, args.length(), sch, n) and
+                receiver_known(env, st, n, args)
+        }
+        _, _ -> false
+    }
+}
+
+fn receiver_known(env, st, f, args) {
+    case args {
+        [first, .._] if method_candidates(env, f, args.length()).length() > 1 -> {
+            let (t, _, st1) = infer_expr(env, st, first)
+            case zonk(st1.sub, t) {
+                TMeta(_) -> false
+                _ -> true
+            }
+        }
+        _ -> true
+    }
+}
+
+fn receiver_like(e) {
+    case e {
+        ast.Lambda(_, _, _, _) -> false
+        ast.Int(_, _) -> false
+        ast.Float(_, _) -> false
+        _ -> true
+    }
+}
+
+fn first_param_owner(sch) {
+    case sch.ty {
+        TFn([p, .._], _) -> case p {
+            TList(_) -> Some("list")
+            TString -> Some("string")
+            TNamed("Option", _) -> Some("option")
+            TNamed("Result", _) -> Some("result")
+            TNamed("Bytes", _) -> Some("bytes")
+            TNamed(n, _) -> n.index_of(".").map(fn(dot) { n.substring(0, dot) })
+            _ -> None
+        }
+        _ -> None
+    }
+}
+
+fn only_method(env, f, arity, sch, k) {
+    method_candidates(env, f, arity)
+        .all(fn(other) {
+            other == k or case env.schemes.get(other) {
+                Some({ ty: TFn([TGeneric(_), .._], _), .. }) -> false
+                Some(o) -> first_param_owner(o) != first_param_owner(sch)
+                None -> true
+            }
+        })
+}
+
+fn callee_name(callee) {
+    case callee {
+        ast.Var(n, _) -> n
+        ast.Field(obj, name, _) -> case obj {
+            ast.Var(m, _) -> "#{m}.#{name}"
+            _ -> name
+        }
+        _ -> "?"
+    }
+}
+
+fn check_args(env, st, args, eps) {
+    case args, eps {
+        [arg, ..rest], [ep, ..eps2] -> {
+            let (c, st2) = check_expr(env, st, arg, ep)
+            let (cs, st3) = check_args(env, st2, rest, eps2)
+            ([c, ..cs], st3)
+        }
+        _, _ -> ([], st)
+    }
+}
+
+fn infer_lambda(env, st, params, ret, body, _sp) {
+    let (env2, pts, st2) = bind_params(env, st, params)
+    let (rt, inf2) = itype_of_ann(st2.inf, ret)
+    let st2b = { ..st2, inf: inf2 }
+    let (bt, bc, st3) = infer_body(with_ret(env2, rt), st2b, body)
+    let st5 = want(st3, bt, rt, _sp, "lambda body type")
+    (TFn(pts, rt), core.Lambda(params, ret, elim_try.elim_try(bc), _sp), st5)
+}
+
+fn bind_params(env, st, params) {
+    case params {
+        [] -> (env, [], st)
+        [p, ..rest] -> {
+            let (pt, inf2) = itype_of_ann(st.inf, p.ann)
+            let (env2, pts, st2) = bind_params(
+                tenv_add_param(env, p.name, pt),
+                { ..st, inf: inf2 },
+                rest
+            )
+            (env2, [pt, ..pts], st2)
+        }
+    }
+}
+
+fn expanded_by(env, sp) {
+    if sp.expn == 0 { "" } else { dict.get(env.expansions, sp.expn).unwrap_or("") }
+}
+
+fn from_bool_macro(env, pats, sp, name) {
+    case pats {
+        [ast.PBool(true, _), ast.PBool(false, _)] -> expanded_by(env, sp) == name
+        _ -> false
+    }
+}
+
+fn infer_short_circuit(env, st, l, r, op, sp) {
+    let (lt, lc, st1) = infer_expr(env, st, l)
+    let (rt, rc, st2) = infer_expr(env, st1, r)
+    let st3 = want(want(st2, lt, TBool, sp, op), rt, TBool, sp, op)
+    let c = if op == "and" {
+        cb.if_(lc, rc, cb.bool(false, sp), sp)
+    } else {
+        cb.if_(lc, cb.bool(true, sp), rc, sp)
+    }
+    (TBool, c, st3)
+}
+
+fn infer_let_tuple(env, st, v, binds, body, sp) {
+    let names = binds.map(fn(b) {
+        case b {
+            ast.Bind(n, _) -> n
+            _ -> "_"
+        }
+    })
+    let n = names.length()
+    let (vt, vc, st1) = infer_expr(env, st, v)
+    let (metas, st2) = fresh_metas(st1, n, [])
+    let st3 = want(st2, vt, TTuple(metas), sp, "tuple destructuring arity")
+    let (bt, bc, st4) = infer_expr(bind_names(env, names, metas, 0, n), st3, body)
+    (bt, core.Case(vc, [{ pat: core.PCtor(cb.builtin("tuple"), names), body: bc }], sp), st4)
+}
+
+fn is_generated_unit(e, sp) {
+    case e {
+        ast.Tuple([], s) -> s.expn == sp.expn
+        _ -> false
+    }
+}
+
+fn infer_if(env, st, c, t, els, sp) {
+    let (ct, cc, st1) = infer_expr(env, st, c)
+    let st2 = want(st1, ct, TBool, sp, "the condition of an `if` must be `Bool`")
+    let (tt, tc, st3) = infer_expr(env, st2, t)
+    case els {
+        None -> {
+            let st4 = want(st3, tt, TUnit, sp, "if without else must be Unit")
+            (TUnit, cb.if_(cc, tc, cb.unit(sp), sp), st4)
+        }
+        Some(eb) -> {
+            let (et, ec, st4) = infer_expr(env, st3, eb)
+            let st5 = want(st4, tt, et, sp, "if branches must agree")
+            (tt, cb.if_(cc, tc, ec, sp), st5)
+        }
+    }
+}
+
+fn infer_list(env, st, es) {
+    if es.length() == 0 {
+        let (ev, st2) = st_fresh(st)
+        (TList(ev), [], st2)
+    } else {
+        let (ets, cs, st2) = infer_exprs(env, st, es)
+        let (ev, st3) = st_fresh(st2)
+        let st4 = unify_all(
+            st3,
+            ev,
+            ets,
+            expr_span(es.first().unwrap_or(ast.ErrorExpr({ start: 0, end: 0, expn: 0 })))
+        )
+        (TList(ev), cs, st4)
+    }
+}
+
+fn unify_all(st, t, ts, sp) {
+    ts.fold(st, fn(s, ti) { want(s, t, ti, sp, "all elements of a list must have the same type") })
+}
+
+fn infer_bin(env, st, op, l, r, sp) {
+    let (lt, lc, st1) = infer_expr(env, st, l)
+    let (rt, rc, st2) = infer_expr(env, st1, r)
+    let prim = fn(name) { cb.prim(name, [lc, rc], sp) }
+    let typed = fn(ts: (_, _), op_name) {
+        (ts.0, prim(typed_prim_in(env, ts.1.sub, lt, op_name)), ts.1)
+    }
+    case op {
+        ast.Eq -> typed(bin_compare(st2, lt, rt, sp), "eq")
+        ast.NotEq -> typed(bin_compare(st2, lt, rt, sp), "ne")
+        ast.Lt -> typed(bin_order(st2, lt, rt, sp), "lt")
+        ast.Le -> typed(bin_order(st2, lt, rt, sp), "le")
+        ast.Gt -> typed(bin_order(st2, lt, rt, sp), "gt")
+        ast.Ge -> typed(bin_order(st2, lt, rt, sp), "ge")
+        ast.Concat -> {
+            let s3 = want(st2, lt, TString, sp, "+")
+            let s4 = want(s3, rt, TString, sp, "+")
+            (TString, prim("%concat"), s4)
+        }
+        ast.Add -> case string_plus_other(st2, l, lt, r, rt) {
+            Some(msg) -> (TString, prim("%concat"), st_error(st2, sp, msg))
+            None -> {
+                let (t, s3) = infer_add(st2, lt, rt, sp)
+                let name = case zonk(s3.sub, t) {
+                    TMeta(id) -> "%add@#{id}"
+                    TInt -> "%int_add"
+                    TFloat -> "%fl_add"
+                    _ -> add_prim(s3, t)
+                }
+                (t, prim(name), s3)
+            }
+        }
+        ast.Mod -> {
+            let s3 = want(st2, lt, TInt, sp, REMAINDER_IS_INT_ONLY)
+            let s4 = want(s3, rt, TInt, sp, REMAINDER_IS_INT_ONLY)
+            (TInt, prim("%int_mod"), s4)
+        }
+        _ -> {
+            let s3 = want(st2, lt, rt, sp, "arithmetic operands must agree")
+            let s4 = want_numeric(s3, lt, sp, "arithmetic operands must be Int or Float")
+            typed((lt, s4), bin_op_name(op))
+        }
+    }
+}
+
+const REMAINDER_IS_INT_ONLY: String = "`%` is defined on Int only; the Float remainder is `math.fmod`"
+
+fn bin_op_name(op) {
+    case op {
+        ast.Sub -> "sub"
+        ast.Mul -> "mul"
+        ast.Div -> "div"
+        ast.Mod -> "mod"
+        _ -> "add"
+    }
+}
+
+fn prim_kind(t) {
+    case t {
+        TInt -> Some("int")
+        TFloat -> Some("fl")
+        TString -> Some("str")
+        TBool -> Some("bool")
+        _ -> None
+    }
+}
+
+fn kinded_prim(kind, op_name) {
+    case kind {
+        Some(k) -> "%#{k}_#{op_name}"
+        None -> "%#{op_name}"
+    }
+}
+
+fn show_prim(st, t, sp) {
+    case prim_kind(zonk(st.sub, t)) {
+        Some(k) -> ("%#{k}_show", st)
+        None -> {
+            let (m, st2) = st_fresh(st)
+            case m {
+                TMeta(id) -> ("#{SHOW_AT}#{id}", want(st2, m, t, sp, "show"))
+                _ -> ("%show", st2)
+            }
+        }
+    }
+}
+
+const SHOW_AT: String = "%show@"
+
+const DESC_DEPTH: Int = 8
+
+fn reaches_option(env, t, depth) {
+    reach_any(env, [t], depth, dict.new()).0
+}
+
+fn reach_any(env, ts, depth, seen) {
+    case ts {
+        [] -> (false, seen)
+        [t, ..rest] -> {
+            let (hit, seen2) = reach(env, t, depth, seen)
+            if hit { (true, seen2) } else { reach_any(env, rest, depth, seen2) }
+        }
+    }
+}
+
+fn reach(env, t, depth, seen) {
+    case t {
+        TMeta(_) | TGeneric(_) -> (true, seen)
+        TList(e) -> reach(env, e, depth, seen)
+        TTuple(es) -> reach_any(env, es, depth, seen)
+        TRecord(fs, r) -> reach_any(env, [r, ..fs.map(fn(f: (String, Type)) { f.1 })], depth, seen)
+        TNamed(n, args) -> if n == "Option" or n == "Result" {
+            (true, seen)
+        } else {
+            let key = spec_key(t)
+            if seen.has_key(key) {
+                (false, seen)
+            } else if depth >= DESC_DEPTH {
+                (true, seen)
+            } else {
+                let seen2 = seen.insert(key, true)
+                case reach_any(env, args, depth, seen2) {
+                    (true, s3) -> (true, s3)
+                    (false, s3) -> case env.types.get(n) {
+                        Some(info) -> {
+                            let m = info.generics.zip(args)
+                                .fold(dict.new(), fn(acc, ga) { acc.insert(ga.0, ga.1) })
+                            let fields = info.variants.flat_map(fn(v: Variant) {
+                                v.field_types.map(fn(ft) { subst_generics(ft, m) })
+                            })
+                            reach_any(env, fields, depth + 1, s3)
+                        }
+                        None -> (false, s3)
+                    }
+                }
+            }
+        }
+        _ -> (false, seen)
+    }
+}
+
+pub fn show_desc(env, t, params: [String], dmap) -> String {
+    if !reaches_option(env, t, 0) {
+        "#f"
+    } else {
+        let go = fn(x) { show_desc(env, x, params, dmap) }
+        let dparam = fn(key) {
+            case dmap.get(key) {
+                Some(k) -> ",v:#{core.DPARAM}#{k}"
+                None -> "#f"
+            }
+        }
+        case t {
+            TMeta(i) -> dparam("m#{i}")
+            TGeneric(n) -> case params.zip(list.range(0, params.length()))
+                .find(fn(pi) { pi.0 == n }) {
+                Some(pi) -> "(p #{pi.1})"
+                None -> dparam("g#{n}")
+            }
+            TList(e) -> "(l #{go(e)})"
+            TTuple(es) -> "(t " + string.join(es.map(go), " ") + ")"
+            TRecord(fs, _) -> "(rec " + string.join(
+                fs.map(fn(f: (String, Type)) { "(#{f.0} . #{go(f.1)})" }),
+                " "
+            ) + ")"
+            TNamed("Option", [a]) -> "(o #{go(a)})"
+            TNamed("Result", [a, b]) -> "(r #{go(a)} #{go(b)})"
+            TNamed(_, args) -> "(n " + string.join(args.map(go), " ") + ")"
+            _ -> "#f"
+        }
+    }
+}
+
+fn settle_show(env, sub, dmap, p) {
+    let id = p.substring(SHOW_AT.length(), p.length()).parse_int().unwrap_or(-1)
+    let t = zonk(sub, TMeta(id))
+    case prim_kind(t) {
+        Some(k) -> ("%#{k}_show", "")
+        None -> {
+            let d = show_desc(env, t, [], dmap)
+            if d == "#f" { ("%show", "") } else { (core.SHOW_DESC, d) }
+        }
+    }
+}
+
+const SOME: String = "%some"
+
+const PLAIN_SOME: String = "%plain_some"
+
+fn typed_some(sub, callee, eps) {
+    case callee, eps {
+        core.Var(core.Prim(p), vsp), [t] if p == SOME -> core.Var(
+            core.Prim(some_for(zonk(sub, t))),
+            vsp
+        )
+        _, _ -> callee
+    }
+}
+
+fn some_for(t) {
+    case t {
+        TMeta(id) -> "#{SOME}@#{id}"
+        TGeneric(_) | TError | TNamed("Option", _) -> SOME
+        _ -> PLAIN_SOME
+    }
+}
+
+fn typed_prim(sub, t, op_name) {
+    case zonk(sub, t) {
+        TMeta(id) -> "%#{op_name}@#{id}"
+        zt -> kinded_prim(prim_kind(zt), op_name)
+    }
+}
+
+fn typed_prim_in(env, sub, t, op_name) {
+    if (op_name == "eq" or op_name == "ne") and is_enum(env, zonk(sub, t)) {
+        "%enum_#{op_name}"
+    } else {
+        typed_prim(sub, t, op_name)
+    }
+}
+
+fn is_enum(env, t) {
+    case t {
+        TNamed(n, _) -> case env.types.get(n) {
+            Some(info) -> !info.variants.is_empty() and
+                info.variants.all(fn(v: Variant) { v.field_types.is_empty() })
+            None -> false
+        }
+        _ -> false
+    }
+}
+
+fn settle_prim_in(env, sub, name) {
+    if name.starts_with("#{SOME}@") {
+        let id = name.substring(SOME.length() + 1, name.length()).parse_int().unwrap_or(-1)
+        case zonk(sub, TMeta(id)) {
+            TMeta(_) -> SOME
+            t -> some_for(t)
+        }
+    } else if name.starts_with("%eq@") or name.starts_with("%ne@") {
+        let op = name.substring(1, 3)
+        let id = name.substring(4, name.length()).parse_int().unwrap_or(-1)
+        if is_enum(env, zonk(sub, TMeta(id))) { "%enum_#{op}" } else { settle_prim(sub, name) }
+    } else {
+        settle_prim(sub, name)
+    }
+}
+
+fn is_add_prim(op) {
+    op == ADD or op.starts_with("%add@")
+}
+
+fn settle_prim(sub, name) {
+    case name.index_of("@") {
+        None -> name
+        Some(i) if name.starts_with(RECORD_WITH) -> settle_record_with(sub, name, i)
+        Some(i) -> {
+            let kind = name.substring(i + 1, name.length())
+                .parse_int()
+                .flat_map(fn(mid) { prim_kind(zonk(sub, TMeta(mid))) })
+            kinded_prim(kind, name.substring(1, i))
+        }
+    }
+}
+
+const INSTANCE: String = "@inst:"
+
+pub const SPECIALIZED: String = "@spec:"
+
+pub type Spec_Req = { module: String, name: String, key: String, ty: Type }
+
+fn instance_of(sub, full) {
+    let name = split_targs(full).0
+    case name.index_of(INSTANCE) {
+        None -> None
+        Some(i) -> {
+            let id = name.substring(i + INSTANCE.length(), name.length()).parse_int().unwrap_or(-1)
+            let t = zonk(sub, TMeta(id))
+            Some((name.substring(0, i), if is_concrete(t) { Some(t) } else { None }))
+        }
+    }
+}
+
+pub fn is_concrete(t) {
+    case t {
+        TMeta(_) | TGeneric(_) | TError -> false
+        TNamed(_, args) -> args.all(is_concrete)
+        TFn(ps, r) -> ps.all(is_concrete) and is_concrete(r)
+        TList(e) -> is_concrete(e)
+        TTuple(es) -> es.all(is_concrete)
+        TRecord(fs, r) -> fs.all(fn(f: (String, Type)) { is_concrete(f.1) }) and is_concrete(r)
+        _ -> true
+    }
+}
+
+pub fn spec_key(t) {
+    case t {
+        TInt -> "Int"
+        TFloat -> "Float"
+        TString -> "String"
+        TBool -> "Bool"
+        TUnit -> "()"
+        TNamed(n, []) -> n
+        TNamed(n, args) -> "#{n}(#{string.join(args.map(spec_key), ",")})"
+        TFn(ps, r) -> "fn(#{string.join(ps.map(spec_key), ",")})->#{spec_key(r)}"
+        TList(e) -> "[#{spec_key(e)}]"
+        TTuple(es) -> "(#{string.join(es.map(spec_key), ",")})"
+        TRecord(fs, r) -> {
+            let shown = fs.map(fn(f: (String, Type)) { "#{f.0}:#{spec_key(f.1)}" })
+            let rest = case r {
+                TRowNil -> ""
+                _ -> ",..#{spec_key(r)}"
+            }
+            "{" + string.join(shown, ",") + rest + "}"
+        }
+        TRowNil -> ""
+        TGeneric(n) -> n
+        TMeta(i) -> "?#{i}"
+        TError -> "!"
+    }
+}
+
+fn desc_params(env: TEnv, name, sub, sig, sp) {
+    case env.schemes.get(name) {
+        Some(sch) if !sch.vars.is_empty() -> {
+            let fixed = fix_generics(sch.ty, zonk(sub, sig), dict.new())
+            let indexed = sch.vars.zip(list.range(0, sch.vars.length()))
+            let dmap = indexed.fold(dict.new(), fn(acc, vi) {
+                case fixed.get(vi.0).map(fn(t) { zonk(sub, t) }) {
+                    Some(TMeta(id)) -> acc.insert("m#{id}", vi.1)
+                    Some(TGeneric(n)) -> acc.insert("g#{n}", vi.1)
+                    _ -> acc
+                }
+            })
+            (dmap, indexed.map(fn(vi) { { name: "#{core.DPARAM}#{vi.1}", ann: ast.Unit(sp) } }))
+        }
+        _ -> (dict.new(), [])
+    }
+}
+
+fn default_free(sub, e, keep_t) {
+    let keep = metas_in(sub, keep_t, [])
+    let free = marker_metas(e, []).fold([], fn(acc, id) { free_metas(sub, TMeta(id), false, acc) })
+    let map = free.fold(sub.map, fn(m, f) {
+        let (i, row) = f
+        if row or keep.contains(i) or m.has_key(i) { m } else { m.insert(i, TUnit) }
+    })
+    { ..sub, map: map }
+}
+
+fn free_metas(sub, t, row, acc) {
+    case zonk(sub, t) {
+        TMeta(i) -> [(i, row), ..acc]
+        TNamed(_, args) -> args.fold(acc, fn(a, x) { free_metas(sub, x, false, a) })
+        TFn(ps, r) -> free_metas(
+            sub,
+            r,
+            false,
+            ps.fold(acc, fn(a, x) { free_metas(sub, x, false, a) })
+        )
+        TList(e) -> free_metas(sub, e, false, acc)
+        TTuple(es) -> es.fold(acc, fn(a, x) { free_metas(sub, x, false, a) })
+        TRecord(fs, r) -> free_metas(
+            sub,
+            r,
+            true,
+            fs.fold(acc, fn(a, x: (String, Type)) { free_metas(sub, x.1, false, a) })
+        )
+        _ -> acc
+    }
+}
+
+fn marker_id(name, marker) {
+    case name.index_of(marker) {
+        None -> []
+        Some(i) -> name.substring(i + marker.length(), name.length())
+            .parse_int()
+            .map(fn(id) { [id] })
+            .unwrap_or([])
+    }
+}
+
+fn marker_metas(e, acc) {
+    let go = fn(x, a) { marker_metas(x, a) }
+    case e {
+        core.Var(core.Global(_, n), _) -> marker_id(n, INSTANCE).append(acc)
+        core.Var(core.Prim(p), _) -> marker_id(p, SHOW_AT).append(acc)
+        core.Lambda(_, _, body, _) -> go(body, acc)
+        core.Call(callee, args, _) -> args.fold(go(callee, acc), fn(a, x) { go(x, a) })
+        core.Let(_, _, v, b, _) -> go(b, go(v, acc))
+        core.Case(subj, arms, _) -> arms.fold(go(subj, acc), fn(a, arm) { go(arm.body, a) })
+        core.Field(obj, _, _, _) -> go(obj, acc)
+        _ -> acc
+    }
+}
+
+fn spec_requests(sub, e, acc) {
+    let go = fn(x, a) { spec_requests(sub, x, a) }
+    case e {
+        core.Var(core.Global(m, n), _) -> case instance_of(sub, n) {
+            Some((base, Some(t))) -> [{ module: m, name: base, key: spec_key(t), ty: t }, ..acc]
+            _ -> acc
+        }
+        core.Lambda(_, _, body, _) -> go(body, acc)
+        core.Call(callee, args, _) -> args.fold(go(callee, acc), fn(a, x) { go(x, a) })
+        core.Let(_, _, v, b, _) -> go(b, go(v, acc))
+        core.Case(subj, arms, _) -> arms.fold(go(subj, acc), fn(a, arm) { go(arm.body, a) })
+        core.Field(obj, _, _, _) -> go(obj, acc)
+        _ -> acc
+    }
+}
+
+fn resolve_prims(env, sub, dmap, e) {
+    let go = fn(x) { resolve_prims(env, sub, dmap, x) }
+    case e {
+        core.Lit(_, _) -> e
+        core.Call(core.Var(core.Prim(p), psp), [x], sp) if p.starts_with(
+            SHOW_AT
+        ) -> case settle_show(env, sub, dmap, p) {
+            (prim, "") -> core.Call(core.Var(core.Prim(prim), psp), [go(x)], sp)
+            (prim, d) -> core.Call(
+                core.Var(core.Prim(prim), psp),
+                [core.Var(core.Prim(core.DESC + d), psp), go(x)],
+                sp
+            )
+        }
+        core.Var(core.Prim(p), sp) if p.starts_with(SHOW_AT) -> case settle_show(
+            env,
+            sub,
+            dmap,
+            p
+        ) {
+            (prim, "") -> core.Var(core.Prim(prim), sp)
+            (_, d) -> core.Call(
+                core.Var(core.Prim("%show_d_fn"), sp),
+                [core.Var(core.Prim(core.DESC + d), sp)],
+                sp
+            )
+        }
+        core.Var(core.Prim(p), sp) -> core.Var(core.Prim(settle_prim_in(env, sub, p)), sp)
+        core.Var(core.Global(m, n), sp) -> {
+            let ids = split_targs(n).1
+            let suffix = if ids.is_empty() {
+                ""
+            } else {
+                core.TARGS + string.join(
+                    ids.map(fn(id) { show_desc(env, zonk(sub, TMeta(id)), [], dmap) }),
+                    "|"
+                )
+            }
+            case instance_of(sub, n) {
+                Some((base, Some(t))) -> core.Var(
+                    core.Global(m, "#{base}#{SPECIALIZED}#{spec_key(t)}#{suffix}"),
+                    sp
+                )
+                Some((base, None)) -> core.Var(core.Global(m, base + suffix), sp)
+                None -> e
+            }
+        }
+        core.Var(_, _) -> e
+        core.Lambda(ps, ret, body, sp) -> core.Lambda(ps, ret, go(body), sp)
+        core.Call(callee, args, sp) -> core.Call(go(callee), args.map(go), sp)
+        core.Let(n, ann, v, b, sp) -> core.Let(n, ann, go(v), go(b), sp)
+        core.Case(subj, arms, sp) -> core.Case(
+            go(subj),
+            arms.map(fn(a) { { pat: a.pat, body: go(a.body) } }),
+            sp
+        )
+        core.Field(obj, name, idx, sp) -> core.Field(go(obj), name, idx, sp)
+    }
+}
+
+fn string_plus_other(st, l, lt, r, rt) {
+    let zl = zonk(st.sub, lt)
+    let zr = zonk(st.sub, rt)
+    let concrete = fn(t) {
+        case t {
+            TMeta(_) -> false
+            TError -> false
+            TGeneric(_) -> false
+            TString -> false
+            _ -> true
+        }
+    }
+    let lit_or_hole = fn(e) {
+        case e {
+            ast.String(t, _) -> t.replace("\#{", "\\\#{")
+            _ -> "\#{" + unparse.expr(e, 0) + "}"
+        }
+    }
+    let msg = fn(other) {
+        let interp = "\"" + lit_or_hole(l) + lit_or_hole(r) + "\""
+        "cannot add `#{itype_show(zl)}` and `#{itype_show(zr)}`. Use interpolation `#{interp}` or `string.show(#{unparse.expr(other, 0)})`."
+    }
+    if zl == TString and concrete(zr) {
+        Some(msg(r))
+    } else if zr == TString and concrete(zl) {
+        Some(msg(l))
+    } else {
+        None
+    }
+}
+
+fn infer_add(st2, lt, rt, sp) {
+    let s3 = want(st2, lt, rt, sp, "arithmetic operands must agree")
+    case zonk(s3.sub, lt) {
+        TString -> (TString, s3)
+        _ -> (lt, want_num(s3, lt, true, sp, "`+` operands must be Int, Float or String"))
+    }
+}
+
+fn bin_compare(st, lt, rt, sp) {
+    let s2 = want(st, lt, rt, sp, "comparison operands must agree")
+    (TBool, s2)
+}
+
+fn bin_order(st, lt, rt, sp) {
+    let s2 = want(st, lt, rt, sp, "comparison operands must agree")
+    case zonk(s2.sub, lt) {
+        TString -> (TBool, s2)
+        _ -> (TBool, want_num(s2, lt, true, sp, "comparison operands must be Int, Float or String"))
+    }
+}
+
+fn infer_unary(env, st, op, x, sp) {
+    let (xt, xc, st1) = infer_expr(env, st, x)
+    case op {
+        ast.Neg -> {
+            let s2 = want_numeric(st1, xt, sp, "unary '-' operand must be Int or Float")
+            (xt, cb.prim(typed_prim(s2.sub, xt, "neg"), [xc], sp), s2)
+        }
+        ast.Not -> {
+            let s2 = want(st1, xt, TBool, sp, "! operand must be Bool")
+            (TBool, cb.prim("%not", [xc], sp), s2)
+        }
+    }
+}
+
+fn instance_ref(st, sch: Scheme, t, r) {
+    case r {
+        core.Var(core.Global(m, g), vsp) if !sch.vars.is_empty() -> {
+            let (v, st2) = st_fresh(st)
+            case v, unify(st2.sub, v, t) {
+                TMeta(id), Some(s2) -> {
+                    let fixed = fix_generics(sch.ty, t, dict.new())
+                    let (ids, st3) = targ_metas({ ..st2, sub: s2 }, sch.vars, fixed, [])
+                    let targs = string.join(ids.map(fn(i) { "#{i}" }), ",")
+                    (t, core.Var(core.Global(m, "#{g}#{INSTANCE}#{id}#{core.TARGS}#{targs}"), vsp), st3)
+                }
+                _, _ -> (t, r, st)
+            }
+        }
+        _ -> (t, r, st)
+    }
+}
+
+fn targ_metas(st, vars, fixed: dict.Dict(String, Type), acc) {
+    case vars {
+        [] -> (acc.reverse(), st)
+        [v, ..rest] -> {
+            let (m, st2) = st_fresh(st)
+            let st3 = case unify(st2.sub, m, fixed.get(v).unwrap_or(TUnit)) {
+                Some(s2) -> { ..st2, sub: s2 }
+                None -> st2
+            }
+            case m {
+                TMeta(id) -> targ_metas(st3, rest, fixed, [id, ..acc])
+                _ -> targ_metas(st3, rest, fixed, acc)
+            }
+        }
+    }
+}
+
+fn split_targs(name) {
+    case name.index_of(core.TARGS) {
+        None -> (name, [])
+        Some(i) -> {
+            let ids = name.substring(i + core.TARGS.length(), name.length())
+                .split(",")
+                .flat_map(fn(x) { x.parse_int().map(fn(n) { [n] }).unwrap_or([]) })
+            (name.substring(0, i), ids)
+        }
+    }
+}
+
+fn infer_field(env, st, obj, name, sp) {
+    case obj {
+        ast.Var(m, _) -> case env.schemes.get("#{m}.#{name}") {
+            Some(sch) -> {
+                let (t, st2) = instantiate_scheme(st, sch, "#{m}.#{name}", sp)
+                instance_ref(st2, sch, t, ref_expr(env, "#{m}.#{name}", sp))
+            }
+            None -> if is_value_name(env, m) {
+                infer_field_value(env, st, obj, name, sp)
+            } else {
+                let (t, st2) = unknown_qualified(st, env, m, name, sp)
+                (t, cb.unit(sp), st2)
+            }
+        }
+        _ -> infer_field_value(env, st, obj, name, sp)
+    }
+}
+
+fn is_value_name(env, n) {
+    case dict.get(env.locals, n) {
+        Some(_) -> true
+        None -> case dict.get(env.schemes, n) {
+            Some(_) -> true
+            None -> false
+        }
+    }
+}
+
+fn unknown_qualified(st, env, mod, name, sp) {
+    case env.types.get(mod) {
+        Some(_) -> (TError, st_error(st, sp, "type '#{mod}' has no variant '#{name}'"))
+        None -> case search_variant(env.types.values(), name) {
+            Some((ti, _)) -> (
+                TError,
+                st_error(
+                    st,
+                    sp,
+                    "constructor '#{name}' of type '#{ti.name}' is not exported from '#{mod}'; declare it `pub type #{ti.name}`"
+                )
+            )
+            None -> (TError, st_error(st, sp, unknown_qualified_msg(env, mod, name)))
+        }
+    }
+}
+
+fn unknown_qualified_msg(env, mod, name) {
+    let prefix = "#{mod}."
+    let members = var_candidates(env).filter(fn(k) { k.starts_with(prefix) })
+    if members.is_empty() {
+        "unknown name #{mod}.#{name}: module '#{mod}' is not imported"
+    } else {
+        "unknown name #{mod}.#{name}#{suggest_suffix(name, members)}"
+    }
+}
+
+fn infer_field_value(env, st, obj, name, sp) {
+    let (ot, oc, st1) = infer_expr(env, st, obj)
+    let who = case obj {
+        ast.Var(n, _) -> n
+        _ -> ""
+    }
+    let (t, idx, st2) = field_of(env, st1, ot, name, sp, who)
+    (t, core.Field(oc, name, idx, sp), st2)
+}
+
+fn field_of(env, st1, ot, name, sp, who) {
+    case zonk(st1.sub, ot) {
+        TNamed(n, _) -> (TError, -1, st_error(st1, sp, variant_field_msg(n, name)))
+        TTuple(elems) -> case name.parse_int() {
+            Some(idx) -> if idx >= 0 and idx < elems.length() {
+                (elems.get(idx).unwrap_or(TError), -1, st1)
+            } else {
+                (TError, -1, st_error(st1, sp, "tuple index out of range"))
+            }
+            None -> (TError, -1, st_error(st1, sp, "a tuple has no named fields"))
+        }
+        TMeta(_) -> infer_field_of_meta(st1, zonk(st1.sub, ot), name, sp, who)
+        TRecord(fs, rest) -> case field_type(fs, name) {
+            Some(t) -> (t, if rest == TRowNil { index_of_field(fs, name, 0) } else { -1 }, st1)
+            None -> case rest {
+                TMeta(_) -> {
+                    let (ft, s2) = st_fresh(st1)
+                    let (rho, s3) = st_fresh(s2)
+                    (
+                        ft,
+                        -1,
+                        want(s3, rest, TRecord([(name, ft)], rho), sp, "field access '.#{name}'")
+                    )
+                }
+                _ -> (
+                    TError,
+                    -1,
+                    st_error(
+                        st1,
+                        sp,
+                        "record #{itype_show(TRecord(fs, rest))} has no field '#{name}'"
+                    )
+                )
+            }
+        }
+        TGeneric(n) -> (TError, -1, st_error(st1, sp, generic_field_msg(n, name)))
+        TError -> (TError, -1, st1)
+        _ -> (
+            TError,
+            -1,
+            st_error(st1, sp, "type '#{itype_name(zonk(st1.sub, ot))}' has no field '#{name}'")
+        )
+    }
+}
+
+fn generic_field_msg(n, name) {
+    case name.parse_int() {
+        Some(
+            _
+        ) -> "type '#{n}' is not a tuple, so `.#{name}` cannot read it; write a tuple type such as `#{ast.tuple_example(name, false)}` instead"
+        None -> "type '#{n}' has no field '#{name}'; give it a record type such as `{ #{name}: T, .. }`"
+    }
+}
+
+fn index_of_field(fs: [(_, _)], name, i) {
+    case fs {
+        [] -> -1
+        [x, ..rest] -> if x.0 == name { i } else { index_of_field(rest, name, i + 1) }
+    }
+}
+
+fn variant_field_msg(n, name) {
+    "'#{n}' is a variant type, so `.#{name}` cannot read it; take its fields apart with `case`"
+}
+
+fn infer_field_of_meta(st, mt, name, sp, who) {
+    case name.parse_int() {
+        Some(_) -> if st.defer {
+            let (rt, st1) = st_fresh(st)
+            (rt, -1, { ..st1, pend: [Field_Pend(mt, name, rt, sp, who), ..st1.pend] })
+        } else {
+            (TError, -1, st_error(st, sp, unknown_tuple_msg(name, who)))
+        }
+        None -> {
+            let (ft, st1) = st_fresh(st)
+            let (rho, st2) = st_fresh(st1)
+            (ft, -1, want(st2, mt, TRecord([(name, ft)], rho), sp, "field access '.#{name}'"))
+        }
+    }
+}
+
+fn unknown_tuple_msg(name, who) {
+    let example = ast.tuple_example(name, true)
+    if who == "" {
+        "cannot tell which tuple `.#{name}` reads; annotate the receiver with a tuple type such as `#{example}`"
+    } else {
+        "cannot tell which tuple `.#{name}` reads; annotate it, e.g. `#{who}: #{example}`"
+    }
+}
+
+fn solve_pend(env, st0) {
+    let st = merge_same_fields(st0)
+    let (keep, st1, moved) = st.pend.reverse()
+        .fold(([], { ..st, pend: [] }, false), fn(acc, pd) {
+            let (k, s, m) = acc
+            if pend_waits(s, pd) {
+                ([pd, ..k], s, m)
+            } else {
+                (k, { ..resolve_pend(env, { ..s, defer: false }, pd), defer: s.defer }, true)
+            }
+        })
+    let st2 = { ..st1, pend: keep }
+    if moved { solve_pend(env, st2) } else { st2 }
+}
+
+fn merge_same_fields(st) {
+    let (kept, _, st2, merged) = st.pend.reverse()
+        .fold(([], [], st, false), fn(acc, pd) {
+            let (k, seen, s, m) = acc
+            case pd {
+                Field_Pend(r, n, res, sp, _) -> case zonk(s.sub, r) {
+                    TMeta(i) -> case seen.find(fn(x: (Int, String, Type)) {
+                        x.0 == i and x.1 == n
+                    }) {
+                        Some((_, _, other)) -> (
+                            k,
+                            seen,
+                            want(s, res, other, sp, "field access '.#{n}'"),
+                            true
+                        )
+                        None -> ([pd, ..k], [(i, n, res), ..seen], s, m)
+                    }
+                    _ -> ([pd, ..k], seen, s, m)
+                }
+                _ -> ([pd, ..k], seen, s, m)
+            }
+        })
+    let st3 = { ..st2, pend: kept }
+    if merged { merge_same_fields(st3) } else { st3 }
+}
+
+fn pend_waits(s, pd) {
+    let t = case pd {
+        Field_Pend(r, _, _, _, _) -> r
+        Num_Pend(t, _, _, _) -> t
+        Method_Pend(r, _, _, _, _, _) -> r
+    }
+    case zonk(s.sub, t) {
+        TMeta(_) -> true
+        _ -> false
+    }
+}
+
+fn pend_metas(s, pd, acc) {
+    case pd {
+        Field_Pend(r, _, res, _, _) -> metas_in(s, res, metas_in(s, r, acc))
+        Num_Pend(t, _, _, _) -> metas_in(s, t, acc)
+        Method_Pend(r, _, c, _, _, _) -> metas_in(s, c, metas_in(s, r, acc))
+    }
+}
+
+fn resolve_pend(env, s, pd) {
+    case pd {
+        Field_Pend(r, name, res, sp, who) -> case zonk(s.sub, r) {
+            TMeta(_) -> poison(st_error(s, sp, unknown_tuple_msg(name, who)), res)
+            rt -> {
+                let (ft, _, s2) = field_of(env, s, rt, name, sp, who)
+                want(s2, ft, res, sp, "field access '.#{name}'")
+            }
+        }
+        Num_Pend(t, strings, msg, sp) -> num_now(s, zonk(s.sub, t), strings, sp, msg)
+        Method_Pend(r, name, c, sp, cands, who) -> case method_pick_call(
+            env,
+            s,
+            name,
+            cands,
+            zonk(s.sub, r),
+            zonk(s.sub, c),
+            who
+        ) {
+            Ok(k) -> case env.schemes.get(k) {
+                Some(sch) -> {
+                    let (t, s2) = instantiate_scheme(s, sch, k, sp)
+                    want(s2, t, c, sp, "call of `#{k}`")
+                }
+                None -> s
+            }
+            Err(msg) -> st_error(s, sp, msg)
+        }
+    }
+}
+
+fn poison(s, t) {
+    case zonk(s.sub, t) {
+        TMeta(i) -> { ..s, sub: subst_extend(s.sub, i, TError) }
+        _ -> s
+    }
+}
+
+fn default_nums(env, st) {
+    let st1 = solve_pend(env, st)
+    let nums = st1.pend.filter(is_num_pend)
+    let rest = st1.pend.filter(fn(pd) { !is_num_pend(pd) })
+    let st2 = nums.reverse().fold({ ..st1, pend: rest }, fn(s, pd) { resolve_pend(env, s, pd) })
+    solve_pend(env, st2)
+}
+
+fn settle_methods(env, st) {
+    let methods = st.pend.filter(is_method_pend)
+    let rest = st.pend.filter(fn(pd) { !is_method_pend(pd) })
+    let (st1, kept, moved) = methods.reverse()
+        .fold(({ ..st, pend: rest }, [], false), fn(acc, pd) {
+            let (s, k, m) = acc
+            case pd {
+                Method_Pend(r, name, c, _, cands, who) -> case method_pick_call(
+                    env,
+                    s,
+                    name,
+                    cands,
+                    zonk(s.sub, r),
+                    zonk(s.sub, c),
+                    who
+                ) {
+                    Ok(_) -> (resolve_pend(env, { ..s, defer: false }, pd), k, true)
+                    Err(_) -> (s, [pd, ..k], m)
+                }
+                _ -> (s, [pd, ..k], m)
+            }
+        })
+    let st2 = solve_pend(env, { ..st1, pend: st1.pend.append(kept), defer: st.defer })
+    if moved { settle_methods(env, st2) } else { st2 }
+}
+
+fn finish_pend(env, st) {
+    let st1 = settle_methods(env, default_nums(env, st))
+    let st2 = st1.pend.reverse()
+        .fold(
+            { ..st1, pend: [], defer: false },
+            fn(s, pd) {
+                case pd {
+                    Num_Pend(_, _, _, _) if pend_waits(s, pd) -> s
+                    _ -> resolve_pend(env, s, pd)
+                }
+            }
+        )
+    settle_discards(st2)
+}
+
+fn core_fixes(env, st, pends) {
+    pends.flat_map(fn(pd) {
+        case pd {
+            Field_Pend(_, _, _, _, _) -> []
+            Method_Pend(r, name, c, sp, cands, who) -> case method_pick_call(
+                env,
+                st,
+                name,
+                cands,
+                zonk(st.sub, r),
+                zonk(st.sub, c),
+                who
+            ) {
+                Ok(k) -> case cands.zip(list.range(0, cands.length())).find(fn(ki) { ki.0 == k }) {
+                    Some((_, i)) -> [(sp, i)]
+                    None -> []
+                }
+                Err(_) -> []
+            }
+            Num_Pend(t, _, _, sp) -> case add_prim(st, t) {
+                p if p == CONCAT -> [(sp, -1)]
+                p if p == ADD_ANY -> [(sp, -2)]
+                _ -> []
+            }
+        }
+    })
+}
+
+fn patch_core(env, e, fixes) {
+    if fixes.length() == 0 {
+        e
+    } else {
+        let p = fn(x) { patch_core(env, x, fixes) }
+        let fix_at = fn(sp) { fixes.find(fn(f) { f.0 == sp }) }
+        case e {
+            core.Field(o, n, i, sp) -> {
+                let fixed = case fix_at(sp) {
+                    Some((_, j)) if i < 0 -> j
+                    _ -> i
+                }
+                core.Field(p(o), n, fixed, sp)
+            }
+            core.Call(core.Var(core.Prim(op), vs), args, sp) if op.starts_with(METHOD_SLOT) -> {
+                let cands = op.substring(METHOD_SLOT.length(), op.length()).split(" ")
+                let callee = case fix_at(sp) {
+                    Some((_, j)) -> ref_expr(env, cands.get(j).unwrap_or(""), vs)
+                    None -> core.Var(core.Prim(op), vs)
+                }
+                core.Call(callee, args.map(p), sp)
+            }
+            core.Call(core.Var(core.Prim(op), vs), args, sp) if is_add_prim(op) -> {
+                let op2 = case fix_at(sp) {
+                    Some((_, -1)) -> CONCAT
+                    Some((_, -2)) -> ADD_ANY
+                    _ -> op
+                }
+                core.Call(core.Var(core.Prim(op2), vs), args.map(p), sp)
+            }
+            core.Lambda(ps, r, b, sp) -> core.Lambda(ps, r, p(b), sp)
+            core.Call(c, args, sp) -> core.Call(p(c), args.map(p), sp)
+            core.Let(n, a, v, b, sp) -> core.Let(n, a, p(v), p(b), sp)
+            core.Case(s, arms, sp) -> core.Case(
+                p(s),
+                arms.map(fn(a) { { pat: a.pat, body: p(a.body) } }),
+                sp
+            )
+            _ -> e
+        }
+    }
+}
+
+fn generic_subst_map(gens, args, i, acc) {
+    case list.get(gens, i) {
+        None -> acc
+        Some(g) -> generic_subst_map(
+            gens,
+            args,
+            i + 1,
+            acc.insert(g, list.get(args, i).unwrap_or(TGeneric(g)))
+        )
+    }
+}
+
+fn itype_name(t) {
+    case t {
+        TInt -> "Int"
+        TFloat -> "Float"
+        TString -> "String"
+        TBool -> "Bool"
+        TUnit -> "Unit"
+        TList(_) -> "List"
+        TFn(_, _) -> "function"
+        TNamed(n, _) -> n
+        _ -> "?"
+    }
+}
+
+fn itype_show(t) {
+    case t {
+        TInt -> "Int"
+        TFloat -> "Float"
+        TString -> "String"
+        TBool -> "Bool"
+        TUnit -> "Unit"
+        TError -> "?"
+        TMeta(_) -> "_"
+        TGeneric(n) -> n
+        TList(e) -> "[#{itype_show(e)}]"
+        TTuple(es) -> "(" + string.join(es.map(fn(x) { itype_show(x) }), ", ") + ")"
+        TNamed(n, args) -> if args.length() == 0 {
+            n
+        } else {
+            n + "(" + string.join(args.map(fn(x) { itype_show(x) }), ", ") + ")"
+        }
+        TFn(ps, r) -> "fn(" + string.join(
+            ps.map(fn(x) { itype_show(x) }),
+            ", "
+        ) + ") -> " + itype_show(r)
+        TRecord(fs, r) -> record_text(fs, r, itype_show)
+        TRowNil -> "{}"
+    }
+}
+
+fn show_zonk(st, t) {
+    itype_show(named(st.names, zonk(st.sub, t)))
+}
+
+fn named(names, t) {
+    let sub = fn(x) { named(names, x) }
+    case t {
+        TRecord(fs, TRowNil) -> case alias_of(names, t) {
+            Some((shown, args)) -> TNamed(shown, args.map(sub))
+            None -> TRecord(map_fields(fs, sub), TRowNil)
+        }
+        TRecord(fs, r) -> TRecord(map_fields(fs, sub), r)
+        TList(e) -> TList(sub(e))
+        TTuple(es) -> TTuple(es.map(sub))
+        TFn(ps, r) -> TFn(ps.map(sub), sub(r))
+        TNamed(n, args) -> TNamed(n, args.map(sub))
+        _ -> t
+    }
+}
+
+fn alias_of(names, t) {
+    case names {
+        [] -> None
+        [(pat, shown, gens), ..rest] -> case alias_match(pat, t, []) {
+            Some(bs) -> Some((shown, list.map(gens, fn(g) { bound_to(bs, g) })))
+            None -> alias_of(rest, t)
+        }
+    }
+}
+
+fn bound_to(bs, g) {
+    case bs {
+        [] -> TGeneric(g)
+        [(n, t), ..rest] -> if n == g { t } else { bound_to(rest, g) }
+    }
+}
+
+fn alias_match(p, t, bs) {
+    case p, t {
+        TGeneric(g), _ -> case bs.find(fn(b: (String, Type)) { b.0 == g }) {
+            Some((_, seen)) -> if itype_eq(seen, t) { Some(bs) } else { None }
+            None -> Some([(g, t), ..bs])
+        }
+        TList(a), TList(b) -> alias_match(a, b, bs)
+        TTuple(xs), TTuple(ys) -> alias_match_all(xs, ys, bs)
+        TFn(ps, r), TFn(qs, u) -> alias_match_all([r, ..ps], [u, ..qs], bs)
+        TNamed(n, xs), TNamed(m, ys) if n == m -> alias_match_all(xs, ys, bs)
+        TRecord(fs, TRowNil), TRecord(gs, TRowNil) if fs.map(fn(f: (String, Type)) {
+            f.0
+        }) == gs.map(fn(f: (String, Type)) { f.0 }) -> alias_match_all(
+            fs.map(fn(f: (String, Type)) { f.1 }),
+            gs.map(fn(f: (String, Type)) { f.1 }),
+            bs
+        )
+        _, _ -> if itype_eq(p, t) { Some(bs) } else { None }
+    }
+}
+
+fn alias_match_all(ps, ts, bs) {
+    case ps, ts {
+        [], [] -> Some(bs)
+        [p, ..pr], [t, ..tr] -> alias_match(p, t, bs).flat_map(fn(b) { alias_match_all(pr, tr, b) })
+        _, _ -> None
+    }
+}
+
+pub fn readable_schemes(m: ast.Module, base) {
+    let env = refine_module_schemes(module_env(base, m), m.decls)
+    m.decls.fold(dict.new(), fn(acc, d) {
+        case d {
+            ast.Fn(_, name, _, _, _, _, _) -> case env.schemes.get(name) {
+                Some(sch) -> acc.insert(
+                    name,
+                    readable_generics({ ..sch, ty: named(env.names, sch.ty) })
+                )
+                None -> acc
+            }
+            _ -> acc
+        }
+    })
+}
+
+pub fn imported_signature(base, name) {
+    dict.get(base.schemes, name)
+        .map(fn(sch0) {
+            let sch = readable_generics({ ..sch0, ty: named(base.names, sch0.ty) })
+            case sch.ty {
+                TFn(
+                    ps,
+                    r
+                ) -> "fn #{name}(#{string.join(ps.map(itype_show), ", ")}) -> #{itype_show(r)}#{where_text(sch)}"
+                t -> "#{name}: #{itype_show(t)}"
+            }
+        })
+}
+
+pub fn type_text(t) {
+    itype_show(t)
+}
+
+pub fn where_text(sch) {
+    if sch.cons.is_empty() { "" } else { " where " + string.join(sch.cons.map(show_con), ", ") }
+}
+
+pub fn signatures(m: ast.Module, base) {
+    let env = refine_module_schemes(module_env(base, m), m.decls)
+    m.decls.flat_map(fn(d) {
+        case d {
+            ast.Fn(is_pub, name, params, _, _, _, _) -> case env.schemes.get(name) {
+                Some(sch) -> [
+                    signature_line(
+                        is_pub,
+                        name,
+                        params,
+                        readable_generics({ ..sch, ty: named(env.names, sch.ty) })
+                    )
+                ]
+                None -> []
+            }
+            _ -> []
+        }
+    })
+}
+
+fn signature_line(is_pub, name, params, sch) {
+    let head = if is_pub { "pub fn" } else { "fn" }
+    let wheres = where_text(sch)
+    case sch.ty {
+        TFn(ps, r) if ps.length() == params.length() -> {
+            let args = params.zip_with(ps, fn(p, t) { "#{p.name}: #{itype_show(t)}" })
+            "#{head} #{name}(#{string.join(args, ", ")}) -> #{itype_show(r)}#{wheres}"
+        }
+        _ -> "#{head} #{name}: #{itype_show(sch.ty)}#{wheres}"
+    }
+}
+
+fn show_con(c) {
+    case c {
+        Field_Pend(r, n, res, _, _) -> "#{itype_show(r)}.#{n}: #{itype_show(res)}"
+        Num_Pend(t, strings, _, _) -> "#{itype_show(t)}: #{if strings { "Ord" } else { "Num" }}"
+        Method_Pend(r, n, _, _, _, _) -> "#{itype_show(r)}.#{n}(..)"
+    }
+}
+
+fn readable_generics(sch) {
+    let names = sch.vars
+    let taken = names.filter(fn(n) { !n.starts_with("$") })
+    let (m, _) = names.fold((dict.new(), taken), fn(acc, n) {
+        let (m, used) = acc
+        if !n.starts_with("$") {
+            acc
+        } else {
+            let fresh = next_type_var_name(used, 0)
+            (m.insert(n, TGeneric(fresh)), [fresh, ..used])
+        }
+    })
+    {
+        vars: sch.vars,
+        ty: subst_generics(sch.ty, m),
+        cons: list.map(sch.cons, fn(c) { map_pend(c, fn(t) { subst_generics(t, m) }) })
+    }
+}
+
+fn next_type_var_name(used, i) {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let n = if i < 26 { letters.substring(i, i + 1) } else { "t#{i - 26}" }
+    if list.contains(used, n) { next_type_var_name(used, i + 1) } else { n }
+}
+
+fn show_zonk_ids(st, t) {
+    itype_show_ids(zonk(st.sub, t))
+}
+
+fn edit_distance(a, b) {
+    let la = a.length()
+    let lb = b.length()
+    let diff = if la > lb { la - lb } else { lb - la }
+    if diff >= 3 { 3 } else { edit_dist_bounded(a, b, 0, 0, la, lb, 0, 3) }
+}
+
+fn edit_dist_bounded(a, b, i, j, la, lb, used, limit) {
+    if used >= limit {
+        limit
+    } else if i >= la {
+        used + (lb - j)
+    } else if j >= lb {
+        used + (la - i)
+    } else {
+        let ca = case a.char_at(i) {
+            Some(c) -> c
+            None -> ""
+        }
+        let cb = case b.char_at(j) {
+            Some(c) -> c
+            None -> ""
+        }
+        if ca == cb {
+            edit_dist_bounded(a, b, i + 1, j + 1, la, lb, used, limit)
+        } else {
+            let nu = used + 1
+            let d1 = edit_dist_bounded(a, b, i + 1, j, la, lb, nu, limit)
+            let d2 = edit_dist_bounded(a, b, i, j + 1, la, lb, nu, limit)
+            let d3 = edit_dist_bounded(a, b, i + 1, j + 1, la, lb, nu, limit)
+            let m12 = if d1 < d2 { d1 } else { d2 }
+            if m12 < d3 { m12 } else { d3 }
+        }
+    }
+}
+
+fn strip_module_prefix(s) {
+    strip_at(s, 0, s.length())
+}
+
+fn strip_at(s, i, n) {
+    if i >= n {
+        s
+    } else {
+        case s.char_at(i) {
+            Some(c) -> if c == "." { s.substring(i + 1, n) } else { strip_at(s, i + 1, n) }
+            None -> s
+        }
+    }
+}
+
+fn find_similar(target, candidates) {
+    find_similar_at(target, candidates, 0, candidates.length(), None, 3)
+}
+
+fn find_similar_at(target, cands, i, n, best, best_dist) {
+    if i >= n {
+        best
+    } else {
+        let cand = list.get(cands, i).unwrap_or("")
+        let d = edit_distance(target, strip_module_prefix(cand))
+        let (nb, nd) = if d < best_dist { (Some(cand), d) } else { (best, best_dist) }
+        find_similar_at(target, cands, i + 1, n, nb, nd)
+    }
+}
+
+fn suggest_suffix(target, candidates) {
+    case find_similar(target, candidates) {
+        Some(s) -> ". Did you mean '#{s}'?"
+        None -> ""
+    }
+}
+
+fn var_candidates(env) {
+    env.schemes.keys().append(env.locals.keys())
+}
+
+fn type_arity(env, n) {
+    if n == "Int" or
+        n == "Float" or
+        n == "String" or
+        n == "Bool" or
+        n == "Unit" or
+        n == "Bytes" or
+        n == "Foreign" or
+        n == "Ptr" or
+        n == "CInt" {
+        Some(0)
+    } else {
+        case env.types.get(n) {
+            Some(ti) -> Some(list.length(ti.generics))
+            None -> None
+        }
+    }
+}
+
+fn arity_msg(name, expected, got) {
+    let unit = if expected == 1 { "type argument" } else { "type arguments" }
+    "type '#{name}' expects #{expected} #{unit}, got #{got}"
+}
+
+fn type_candidates(env) {
+    env.types.keys().append(["Int", "Float", "String", "Bool", "Unit", "Bytes"])
+}
+
+fn validate_type_ann(env, st, ta) {
+    case ta {
+        ast.Named(n, args, sp) -> {
+            let st1 = if n.starts_with("@arity:") {
+                st_error(st, sp, n.substring(7, n.length()))
+            } else if n == "_" or is_type_var(n) {
+                st
+            } else {
+                case type_arity(env, n) {
+                    Some(k) -> if args.length() == k {
+                        st
+                    } else {
+                        st_error(st, sp, arity_msg(n, k, args.length()))
+                    }
+                    None -> st_error(
+                        st,
+                        sp,
+                        "unknown type '#{n}'#{suggest_suffix(n, type_candidates(env))}"
+                    )
+                }
+            }
+            args.fold(st1, fn(s, a) { validate_type_ann(env, s, a) })
+        }
+        ast.ListType(e, _) -> validate_type_ann(env, st, e)
+        ast.TupleType(es, _) -> es.fold(st, fn(s, a) { validate_type_ann(env, s, a) })
+        ast.RecordType(fs, _, sp) -> {
+            let names = fs.map(fn(f: ast.Param) { f.name })
+            let st1 = case names.find(fn(n) { names.filter(fn(m) { m == n }).length() > 1 }) {
+                Some(n) -> st_error(st, sp, "field '#{n}' appears twice in a record type")
+                None -> st
+            }
+            ast.field_anns(fs).fold(st1, fn(s, a) { validate_type_ann(env, s, a) })
+        }
+        ast.FnType(ps, ret, _) -> validate_type_ann(
+            env,
+            ps.fold(st, fn(s, a) { validate_type_ann(env, s, a) }),
+            ret
+        )
+        ast.Unit(_) -> st
+    }
+}
+
+fn validate_fn_sig(env, st, params, ret) {
+    let st1 = params.fold(st, fn(s, p) { validate_type_ann(env, s, p.ann) })
+    validate_type_ann(env, st1, ret)
+}
+
+pub type PCol {
+    PC_Wild
+    PC_Ctor(name: String, subs: [PCol])
+    PC_Bool(v: Bool)
+    PC_Lit(text: String)
+    PC_Rec(names: [String], subs: [PCol])
+}
+
+pub type CtorInfo = { name: String, arity: Int }
+
+fn pat_span(p) {
+    p.pattern_span()
+}
+
+fn pat_to_col(p) {
+    case p {
+        ast.Wildcard(_) -> PC_Wild
+        ast.Bind(_, _) -> PC_Wild
+        ast.PInt(t, _) -> PC_Lit(t)
+        ast.PBool(v, _) -> PC_Bool(v)
+        ast.PString(t, _) -> PC_Lit(t)
+        ast.Constructor(_, vn, fs, _) -> PC_Ctor(vn, fs.map(fn(f) { pat_to_col(f) }))
+        ast.PTuple([], _) -> PC_Wild
+        ast.PTuple(ps, _) -> PC_Ctor("#tuple", ps.map(fn(f) { pat_to_col(f) }))
+        ast.PRecord(names, ps, _, _) -> PC_Rec(names, ps.map(pat_to_col))
+        ast.POr(_, _) -> PC_Wild
+        ast.PList(heads, tail, _) -> list_pat_to_col(heads, tail)
+    }
+}
+
+fn list_pat_to_col(heads, tail) {
+    case heads.first() {
+        None -> if tail == "" { PC_Ctor("#nil", []) } else { PC_Wild }
+        Some(h) -> PC_Ctor("#cons", [pat_to_col(h), list_pat_to_col(heads.drop(1), tail)])
+    }
+}
+
+fn expand_or(p) {
+    case p {
+        ast.POr(alts, _) -> alts.flat_map(expand_or)
+        _ -> [p]
+    }
+}
+
+fn wild_list(n) {
+    wild_list_at(n, [])
+}
+
+fn wild_list_at(n, acc) {
+    if n <= 0 { acc } else { wild_list_at(n - 1, [PC_Wild, ..acc]) }
+}
+
+fn specialize_mat(mat, cn, a) {
+    mat.flat_map(fn(row) {
+        let head = row.first().unwrap_or(PC_Wild)
+        let rest = row.drop(1)
+        case head {
+            PC_Wild -> [wild_list(a).append(rest)]
+            PC_Rec(_, _) -> [wild_list(a).append(rest)]
+            PC_Ctor(nm, subs) -> if nm == cn {
+                let subs_padded = if subs.length() >= a {
+                    subs.take(a)
+                } else {
+                    subs.append(wild_list(a - subs.length()))
+                }
+                [subs_padded.append(rest)]
+            } else {
+                []
+            }
+            PC_Bool(b) -> if (if b { "true" } else { "false" }) == cn { [rest] } else { [] }
+            PC_Lit(t) -> if t == cn { [rest] } else { [] }
+        }
+    })
+}
+
+fn default_mat(mat) {
+    mat.flat_map(fn(row) {
+        case row.first().unwrap_or(PC_Wild) {
+            PC_Wild -> [row.drop(1)]
+            _ -> []
+        }
+    })
+}
+
+fn get_type_ctors_i(env, ty) {
+    case ty {
+        TBool -> Some([{ name: "true", arity: 0 }, { name: "false", arity: 0 }])
+        TNamed(name, _) -> case env.types.get(name) {
+            None -> None
+            Some(ti) -> Some(
+                list.map(ti.variants, fn(v) { { name: v.name, arity: list.length(v.field_types) } })
+            )
+        }
+        TTuple(elems) -> Some([{ name: "#tuple", arity: elems.length() }])
+        TRecord(fs, _) -> Some([{ name: record_ctor(fs), arity: fs.length() }])
+        TUnit -> Some([{ name: "#unit", arity: 0 }])
+        TList(_) -> Some([{ name: "#nil", arity: 0 }, { name: "#cons", arity: 2 }])
+        _ -> None
+    }
+}
+
+fn ctor_field_type_i(env, subj_t, ctor, idx) {
+    case subj_t {
+        TTuple(elems) -> elems.get(idx).unwrap_or(TError)
+        TRecord(fs, _) -> fs.get(idx).map(fn(f: (String, Type)) { f.1 }).unwrap_or(TError)
+        TList(elem) -> if ctor == "#cons" {
+            if idx == 0 { elem } else { TList(elem) }
+        } else {
+            TError
+        }
+        TNamed(n, args) -> case env.types.get(n) {
+            None -> TError
+            Some(ti) -> case ti.variants.find(fn(v) { v.name == ctor }) {
+                None -> TError
+                Some(v) -> case list.get(v.field_types, idx) {
+                    None -> TError
+                    Some(ft) -> subst_generics(
+                        ft,
+                        generic_subst_map(ti.generics, args, 0, dict.new())
+                    )
+                }
+            }
+        }
+        _ -> TError
+    }
+}
+
+fn ctor_sub_field_types_i(env, ty, cn, arity) {
+    ctor_sub_field_types_i_at(env, ty, cn, arity - 1, [])
+}
+
+fn ctor_sub_field_types_i_at(env, ty, cn, i, acc) {
+    if i < 0 {
+        acc
+    } else {
+        ctor_sub_field_types_i_at(env, ty, cn, i - 1, [ctor_field_type_i(env, ty, cn, i), ..acc])
+    }
+}
+
+fn collect_head_ctors(mat) {
+    let seed = (dict.new(), buf.new())
+    let (_, found) = mat.fold(seed, fn(st, row) {
+        let (seen, acc) = st
+        let head = case row.first().unwrap_or(PC_Wild) {
+            PC_Ctor(nm, subs) -> Some({ name: nm, arity: subs.length() })
+            PC_Bool(b) -> Some({ name: if b { "true" } else { "false" }, arity: 0 })
+            PC_Lit(t) -> Some({ name: t, arity: 0 })
+            PC_Wild -> None
+            PC_Rec(_, _) -> None
+        }
+        case head {
+            Some(c) -> if seen.has_key(c.name) {
+                st
+            } else {
+                (seen.insert(c.name, true), acc.push(c))
+            }
+            None -> st
+        }
+    })
+    found.to_list()
+}
+
+fn is_useful_i(env, mat, q, col_types) {
+    if mat.length() == 0 {
+        true
+    } else if q.length() == 0 {
+        false
+    } else {
+        let ty = col_types.get(0).unwrap_or(TError)
+        let head = align_record(q.get(0).unwrap_or(PC_Wild), ty)
+        let mat = aligned_head(mat, ty)
+        let rest = q.drop(1)
+        let rest_types = col_types.drop(1)
+        case head {
+            PC_Rec(_, _) -> is_useful_i(env, mat, [PC_Wild, ..rest], col_types)
+            PC_Ctor(cn, subs) -> {
+                let a = subs.length()
+                let spec = specialize_mat(mat, cn, a)
+                let new_q = subs.append(rest)
+                let new_types = ctor_sub_field_types_i(env, ty, cn, a).append(rest_types)
+                is_useful_i(env, spec, new_q, new_types)
+            }
+            PC_Bool(b) -> is_useful_i(
+                env,
+                specialize_mat(mat, if b { "true" } else { "false" }, 0),
+                rest,
+                rest_types
+            )
+            PC_Lit(t) -> is_useful_i(env, specialize_mat(mat, t, 0), rest, rest_types)
+            PC_Wild -> case ty {
+                TMeta(_) -> is_useful_i(env, default_mat(mat), rest, rest_types)
+                TError -> is_useful_i(env, default_mat(mat), rest, rest_types)
+                _ -> case get_type_ctors_i(env, ty) {
+                    Some(all_ctors) -> {
+                        let head_names = collect_head_ctors(mat)
+                            .fold(dict.new(), fn(s, hc) { s.insert(hc.name, true) })
+                        let all_present = all_ctors.all(fn(ac) { head_names.has_key(ac.name) })
+                        if all_present {
+                            all_ctors.any(fn(ac) {
+                                let spec = specialize_mat(mat, ac.name, ac.arity)
+                                let new_q = wild_list(ac.arity).append(rest)
+                                let new_types = ctor_sub_field_types_i(env, ty, ac.name, ac.arity)
+                                    .append(rest_types)
+                                is_useful_i(env, spec, new_q, new_types)
+                            })
+                        } else {
+                            is_useful_i(env, default_mat(mat), rest, rest_types)
+                        }
+                    }
+                    None -> is_useful_i(env, default_mat(mat), rest, rest_types)
+                }
+            }
+        }
+    }
+}
+
+fn build_matrix(pats) {
+    pats.flat_map(pattern_rows)
+}
+
+fn pattern_rows(p) {
+    expand_or(p).map(fn(q) { [pat_to_col(q)] })
+}
+
+fn arm_has_guard(g) {
+    case g {
+        ast.Bool(v, _) -> !v
+        _ -> true
+    }
+}
+
+fn any_arm_guarded(guards) {
+    guards.any(fn(g) { arm_has_guard(g) })
+}
+
+fn unguarded_pats(pats, guards) {
+    pats.zip(guards)
+        .flat_map(fn(pg) {
+            let (p, g) = pg
+            if arm_has_guard(g) { [] } else { [p] }
+        })
+}
+
+fn case_exhaustive_i(env, subj_t, pats) {
+    case subj_t {
+        TMeta(_) -> true
+        TError -> true
+        TGeneric(_) -> true
+        TFn(_, _) -> true
+        _ -> !is_useful_i(env, build_matrix(pats), [PC_Wild], [subj_t])
+    }
+}
+
+fn case_exhaustive_g_i(env, subj_t, pats, guards) {
+    if any_arm_guarded(guards) {
+        case_exhaustive_i(env, subj_t, unguarded_pats(pats, guards))
+    } else {
+        case_exhaustive_i(env, subj_t, pats)
+    }
+}
+
+fn missing_example(env, subj_t, pats) {
+    case witness_i(env, build_matrix(pats), 1, [subj_t]) {
+        Some([w, .._]) -> show_pcol(w)
+        _ -> "_"
+    }
+}
+
+fn witness_i(env, mat, n, col_types) {
+    if mat.length() == 0 {
+        Some(wild_list(n))
+    } else if n == 0 {
+        None
+    } else {
+        let ty = col_types.first().unwrap_or(TError)
+        let mat = aligned_head(mat, ty)
+        let rest_types = col_types.drop(1)
+        let prepend = fn(w, head) { [head, ..w] }
+        let via_default = fn(head) {
+            witness_i(env, default_mat(mat), n - 1, rest_types).map(fn(w) { prepend(w, head) })
+        }
+        let ctors = case ty {
+            TMeta(_) -> None
+            TError -> None
+            _ -> get_type_ctors_i(env, ty)
+        }
+        case ctors {
+            None -> via_default(PC_Wild)
+            Some(all_ctors) -> {
+                let heads = collect_head_ctors(mat)
+                let present = heads.fold(dict.new(), fn(d, hc) { d.insert(hc.name, true) })
+                let missing = all_ctors.filter(fn(ac) { !present.has_key(ac.name) })
+                case missing {
+                    [m, .._] -> via_default(if heads.is_empty() {
+                        PC_Wild
+                    } else {
+                        PC_Ctor(m.name, wild_list(m.arity))
+                    })
+                    [] -> witness_ctors(env, mat, n, ty, rest_types, all_ctors)
+                }
+            }
+        }
+    }
+}
+
+fn witness_ctors(env, mat, n, ty, rest_types, ctors) {
+    case ctors {
+        [] -> None
+        [c, ..more] -> {
+            let spec = specialize_mat(mat, c.name, c.arity)
+            let types = ctor_sub_field_types_i(env, ty, c.name, c.arity).append(rest_types)
+            case witness_i(env, spec, c.arity + n - 1, types) {
+                Some(w) -> Some([PC_Ctor(c.name, w.take(c.arity)), ..w.drop(c.arity)])
+                None -> witness_ctors(env, mat, n, ty, rest_types, more)
+            }
+        }
+    }
+}
+
+fn show_pcol(c) {
+    case c {
+        PC_Wild -> "_"
+        PC_Bool(b) -> if b { "true" } else { "false" }
+        PC_Lit(t) -> t
+        PC_Rec(names, subs) -> "{" + string.join(
+            names.zip(subs).map(fn(ns) { ns.0 + ": " + show_pcol(ns.1) }),
+            ", "
+        ) + "}"
+        PC_Ctor(name, subs) -> if name == "#tuple" {
+            "(" + show_pcols(subs) + ")"
+        } else if name.starts_with("#record:") {
+            show_pcol(PC_Rec(name.substring(8, name.length()).split("."), subs))
+        } else if name == "#unit" {
+            "()"
+        } else if name == "#nil" {
+            "[]"
+        } else if name == "#cons" {
+            show_list_pcol(c, [])
+        } else if subs.is_empty() {
+            name
+        } else {
+            name + "(" + show_pcols(subs) + ")"
+        }
+    }
+}
+
+fn show_pcols(cs) {
+    string.join(cs.map(show_pcol), ", ")
+}
+
+fn record_ctor(fs) {
+    "#record:" + string.join(fs.map(fn(f: (String, Type)) { f.0 }), ".")
+}
+
+fn align_record(c, ty) {
+    case c, ty {
+        PC_Rec(names, subs), TRecord(fs, _) -> PC_Ctor(
+            record_ctor(fs),
+            fs.map(fn(f: (String, Type)) {
+                case names.zip(subs).find(fn(ns) { ns.0 == f.0 }) {
+                    Some(ns) -> ns.1
+                    None -> PC_Wild
+                }
+            })
+        )
+        PC_Rec(_, _), _ -> PC_Wild
+        _, _ -> c
+    }
+}
+
+fn aligned_head(mat, ty) {
+    list.map(mat, fn(row) {
+        case row {
+            [c, ..rest] -> [align_record(c, ty), ..rest]
+            [] -> row
+        }
+    })
+}
+
+fn show_list_pcol(c, acc) {
+    case c {
+        PC_Ctor("#cons", [h, t]) -> show_list_pcol(t, [show_pcol(h), ..acc])
+        PC_Ctor("#nil", _) -> "[" + string.join(acc.reverse(), ", ") + "]"
+        _ -> "[" + string.join(["..", ..acc].reverse(), ", ") + "]"
+    }
+}
+
+fn duplicate_key(p) {
+    case p {
+        ast.PInt(t, _) -> Some("i:#{t}")
+        ast.PString(t, _) -> Some("s:#{t}")
+        ast.PBool(v, _) -> Some(if v { "b:true" } else { "b:false" })
+        ast.Constructor(_, vn, fields, _) -> if fields.length() == 0 {
+            Some("c:#{vn}")
+        } else {
+            None
+        }
+        _ -> None
+    }
+}
+
+fn check_case_patterns(env, st, subj_t, pats, guards, sp) {
+    let st1 = if case_exhaustive_g_i(env, subj_t, pats, guards) {
+        st
+    } else {
+        let example = missing_example(env, subj_t, unguarded_pats(pats, guards))
+        st_error(
+            st,
+            sp,
+            "error[non_exhaustive_case]: `case` on `#{itype_show(subj_t)}` does not cover `#{example}`. Add an arm for it."
+        )
+    }
+    let arms = pats.zip(guards)
+    let st2 = unreachable_warns(env, st1, subj_t, arms)
+    duplicate_warns(st2, arms)
+}
+
+fn unreachable_warns(env, st, subj_t, arms) {
+    errors_at(
+        st,
+        unreachable_spans(env, subj_t, arms, []),
+        "unreachable pattern (covered by an earlier arm)"
+    )
+}
+
+fn unreachable_spans(env, subj_t, arms, prev) {
+    case arms {
+        [] -> []
+        [(cur, g), ..rest] -> if arm_has_guard(g) {
+            unreachable_spans(env, subj_t, rest, prev)
+        } else {
+            let useful = expand_or(cur)
+                .any(fn(alt) { is_useful_i(env, prev, [pat_to_col(alt)], [subj_t]) })
+            let later = unreachable_spans(env, subj_t, rest, pattern_rows(cur).append(prev))
+            if useful { later } else { [pat_span(cur), ..later] }
+        }
+    }
+}
+
+fn duplicate_warns(st, arms) {
+    errors_at(
+        st,
+        duplicate_spans(arms, dict.new()),
+        "duplicate pattern (this value is already matched above)"
+    )
+}
+
+fn duplicate_spans(arms, seen) {
+    case arms {
+        [] -> []
+        [(cur, g), ..rest] -> case arm_has_guard(g), duplicate_key(cur) {
+            false, Some(k) -> if seen.has_key(k) {
+                [pat_span(cur), ..duplicate_spans(rest, seen)]
+            } else {
+                duplicate_spans(rest, seen.insert(k, true))
+            }
+            _, _ -> duplicate_spans(rest, seen)
+        }
+    }
+}
+
+fn errors_at(st, spans, msg) {
+    spans.fold(st, fn(s, sp) { st_error(s, sp, msg) })
+}
+
+fn infer_case(env, st, subj, pats, guards, bodies, sp) {
+    let (subj_t, sc, st1) = infer_expr(env, st, subj)
+    let (rv, st2) = st_fresh(st1)
+    let (st3, arms) = infer_arms(env, st2, subj_t, pats, guards, bodies, rv, sp)
+    let st4 = check_case_patterns(env, st3, zonk(st3.sub, subj_t), pats, guards, sp)
+    (rv, match_compile.compile_case(ctor_resolver(env), sc, arms, sp), st4)
+}
+
+fn ctor_resolver(env) {
+    fn(qualifier, variant) {
+        case find_variant(env, qualifier, variant) {
+            Some(tv) -> ctor_ref(tv.0, tv.1)
+            None -> core.Ctor(env.key, "", variant, [])
+        }
+    }
+}
+
+fn infer_arms(env, st, subj_t, pats, guards, bodies, rv, sp) {
+    case pats, guards, bodies {
+        [pat, ..ps], [guard, ..gs], [body, ..bs] -> {
+            let (env2, st1) = pattern_bind(env, st, subj_t, pat)
+            let (gt, gc, st2) = infer_expr(env2, st1, guard)
+            let st3 = want(st2, gt, TBool, sp, "a `case` guard must be `Bool`")
+            let (bt, bc, st4) = infer_expr(env2, st3, body)
+            let st5 = want(st4, bt, rv, sp, "all arms of a `case` must have the same type")
+            let guard_c = case guard {
+                ast.Bool(true, _) -> None
+                _ -> Some(gc)
+            }
+            let (st6, more) = infer_arms(env, st5, subj_t, ps, gs, bs, rv, sp)
+            (st6, [{ pat: pat, guard: guard_c, body: bc }, ..more])
+        }
+        _, _, _ -> (st, [])
+    }
+}
+
+fn pattern_bind(env, st, subj_t, pat) {
+    case pat {
+        ast.Wildcard(_) -> (env, st)
+        ast.Bind(name, _) -> (tenv_add_local(env, name, subj_t), st)
+        ast.PInt(_, psp) -> (env, want(st, subj_t, TInt, psp, "int pattern"))
+        ast.PBool(_, psp) -> (env, want(st, subj_t, TBool, psp, "bool pattern"))
+        ast.PString(_, psp) -> (env, want(st, subj_t, TString, psp, "string pattern"))
+        ast.PTuple([], psp) -> (env, want(st, subj_t, TUnit, psp, "unit pattern"))
+        ast.PRecord(names, ps, open, psp) -> {
+            let n = names.length()
+            let (metas, st1) = fresh_metas(st, n, [])
+            let (rest, st2) = if open { st_fresh(st1) } else { (TRowNil, st1) }
+            let st3 = case first_duplicate(names) {
+                Some(dup) -> st_error(st2, psp, "field '#{dup}' appears twice in a record pattern")
+                None -> st2
+            }
+            let st4 = want(
+                st3,
+                subj_t,
+                TRecord(sort_fields(names.zip(metas)), rest),
+                psp,
+                "record pattern"
+            )
+            bind_seq(env, st4, ps, metas, 0, n)
+        }
+        ast.PTuple(ps, psp) -> {
+            let (metas, st1) = fresh_metas(st, ps.length(), [])
+            let st2 = want(st1, subj_t, TTuple(metas), psp, "tuple pattern")
+            bind_seq(env, st2, ps, metas, 0, ps.length())
+        }
+        ast.PList(heads, tail_name, psp) -> {
+            let (ev, st1) = st_fresh(st)
+            let st2 = want(st1, subj_t, TList(ev), psp, "list pattern")
+            let (env1, st3) = bind_all_same(env, st2, heads, ev, 0, heads.length())
+            if tail_name == "" {
+                (env1, st3)
+            } else {
+                (tenv_add_local(env1, tail_name, TList(ev)), st3)
+            }
+        }
+        ast.POr(alts, osp) -> if pattern_binds_all(alts).length() > 0 {
+            let osp2 = case alts.get(0) {
+                Some(a) -> pat_span(a)
+                None -> osp
+            }
+            (env, st_error(st, osp2, "or-patterns cannot bind variables"))
+        } else {
+            bind_or(env, st, subj_t, alts, 0, alts.length())
+        }
+        ast.Constructor(tn, variant, fields, psp) -> case if tn == "" {
+            ambiguous_ctor_owners(env, variant)
+        } else {
+            None
+        } {
+            Some(owners) -> (env, st_error(st, psp, ambiguous_ctor_msg(variant, owners)))
+            None -> case find_variant(env, tn, variant) {
+                None -> (env, st_error(st, psp, "unknown constructor #{variant}"))
+                Some(pair) -> {
+                    let (ti, v) = pair
+                    let (fargs, st1) = fresh_metas(st, list.length(ti.generics), [])
+                    let want_t = TNamed(ti.name, fargs)
+                    let st2 = case unify(st1.sub, subj_t, want_t) {
+                        Some(s2) -> { ..st1, sub: s2 }
+                        None -> case zonk(st1.sub, subj_t) {
+                            TNamed(sn, _) -> st_error(
+                                st1,
+                                psp,
+                                "'#{ti.name}.#{variant}' is not a variant of '#{sn}'"
+                            )
+                            _ -> want(st1, subj_t, want_t, psp, "constructor pattern")
+                        }
+                    }
+                    let m = generic_subst_map(ti.generics, fargs, 0, dict.new())
+                    let raw_ftys = v.field_types.map(fn(t) { subst_generics(t, m) })
+                    let (ftys, st3, _seen) = freshen_generics_list(st2, dict.new(), raw_ftys)
+                    let ndecl = v.field_types.length()
+                    let nbound = fields.length()
+                    let st4 = if nbound == ndecl {
+                        st3
+                    } else {
+                        st_error(st3, psp, ctor_arity_msg(ti.name, variant, ndecl, nbound))
+                    }
+                    bind_seq(env, st4, fields, ftys, 0, fields.length())
+                }
+            }
+        }
+    }
+}
+
+fn ctor_arity_msg(tname, variant, ndecl, nbound) {
+    let field_word = if ndecl == 1 { "field" } else { "fields" }
+    let bound_part = if nbound == 0 { "none" } else { string.show(nbound) }
+    "constructor '#{tname}.#{variant}' has #{string.show(ndecl)} #{field_word}, but pattern binds #{bound_part}"
+}
+
+fn bind_seq(env, st, ps, tys, i, n) {
+    if i >= n {
+        (env, st)
+    } else {
+        let p = ps.get(i).unwrap_or(ast.Wildcard({ start: 0, end: 0, expn: 0 }))
+        let t = tys.get(i).unwrap_or(TError)
+        let (env1, st1) = pattern_bind(env, st, t, p)
+        bind_seq(env1, st1, ps, tys, i + 1, n)
+    }
+}
+
+fn bind_all_same(env, st, ps, t, i, n) {
+    if i >= n {
+        (env, st)
+    } else {
+        let p = ps.get(i).unwrap_or(ast.Wildcard({ start: 0, end: 0, expn: 0 }))
+        let (env1, st1) = pattern_bind(env, st, t, p)
+        bind_all_same(env1, st1, ps, t, i + 1, n)
+    }
+}
+
+fn bind_or(env, st, subj_t, alts, i, n) {
+    if i >= n {
+        (env, st)
+    } else {
+        let (_e, st1) = pattern_bind(
+            env,
+            st,
+            subj_t,
+            alts.get(i).unwrap_or(ast.Wildcard({ start: 0, end: 0, expn: 0 }))
+        )
+        bind_or(env, st1, subj_t, alts, i + 1, n)
+    }
+}
+
+fn fresh_metas(st, n, acc) {
+    if n <= 0 {
+        (acc.reverse(), st)
+    } else {
+        let (m, st1) = st_fresh(st)
+        fresh_metas(st1, n - 1, [m, ..acc])
+    }
+}
+
+fn find_variant(env, qualifier, variant) {
+    let qualified = if qualifier == "" {
+        None
+    } else {
+        case env.schemes.get("#{qualifier}.#{variant}") {
+            Some(sch) -> case env.types.get(ctor_result_type(sch.ty)) {
+                Some(ti) -> variant_named(ti.variants, variant).map(fn(v) { (ti, v) })
+                None -> None
+            }
+            None -> None
+        }
+    }
+    case qualified {
+        Some(found) -> Some(found)
+        None -> search_variant(env.types.values(), variant)
+    }
+}
+
+fn ctor_result_type(t) {
+    case t {
+        TNamed(n, _) -> n
+        TFn(_, ret) -> ctor_result_type(ret)
+        _ -> ""
+    }
+}
+
+fn search_variant(tis, variant) {
+    tis.fold(None, fn(acc, ti) {
+        case acc {
+            Some(_) -> acc
+            None -> variant_named(ti.variants, variant).map(fn(v) { (ti, v) })
+        }
+    })
+}
+
+fn variant_named(vs, name) {
+    vs.find(fn(v) { v.name == name })
+}
+
+fn infer_exprs(env, st, es) {
+    case es {
+        [] -> ([], [], st)
+        [e, ..rest] -> {
+            let (t, c, st2) = infer_expr(env, st, e)
+            let (ts, cs, st3) = infer_exprs(env, st2, rest)
+            ([t, ..ts], [c, ..cs], st3)
+        }
+    }
+}
+
+pub fn infer_body(env, st, body) {
+    walk_body(env, st, body, None)
+}
+
+fn check_body(env, st, body, expected) {
+    let (_, c, st2) = walk_body(env, st, body, Some(expected))
+    (c, st2)
+}
+
+fn walk_body(env, st, body, expected) {
+    case body {
+        [] -> (
+            TUnit,
+            cb.unit({ start: 0, end: 0, expn: 0 }),
+            want_unit_body(st, expected, { start: 0, end: 0, expn: 0 }, "empty body")
+        )
+        [e, ..rest] -> case stmt_bind(env, st, e) {
+            Some((env2, st2, wrap)) -> if rest.is_empty() {
+                (
+                    TUnit,
+                    wrap(cb.unit({ start: 0, end: 0, expn: 0 })),
+                    want_unit_body(st2, expected, expr_span(e), "body")
+                )
+            } else {
+                let (t, c, st3) = walk_body(env2, st2, rest, expected)
+                (t, wrap(c), st3)
+            }
+            None -> case rest {
+                [] -> case expected {
+                    Some(et) -> {
+                        let (c, st2) = check_expr(env, st, e, et)
+                        (et, c, st2)
+                    }
+                    None -> infer_expr(env, st, e)
+                }
+                _ -> {
+                    let (t, c, st2) = infer_expr(env, st, e)
+                    let sp = expr_span(e)
+                    let discarded = { ..st2, discards: [(t, extent(e)), ..st2.discards] }
+                    let (rt, rc, st3) = walk_body(env, discarded, rest, expected)
+                    (rt, cb.seq(c, rc, sp), st3)
+                }
+            }
+        }
+    }
+}
+
+fn want_unit_body(st, expected, sp, msg) {
+    case expected {
+        Some(et) -> want(st, TUnit, et, sp, msg)
+        None -> st
+    }
+}
+
+fn settle_discards(st) {
+    st.discards.reverse()
+        .fold(
+            { ..st, discards: [] },
+            fn(s, d) {
+                let (t, sp) = d
+                want_discardable(s, t, sp)
+            }
+        )
+}
+
+fn want_discardable(st, t, sp) {
+    case zonk(st.sub, t) {
+        TUnit -> st
+        TError -> st
+        TMeta(_) -> want(st, t, TUnit, sp, "a statement")
+        TNamed(n, _) if n == "Result" -> st_error(
+            st,
+            sp,
+            "unused value of type `#{show_zonk_ids(st, t)}`: an error in it would go unseen; handle it with `case` or `?`, or discard it with `let _ = ...`"
+        )
+        _ -> st_error(
+            st,
+            sp,
+            "unused value of type `#{show_zonk_ids(st, t)}`; use it, or discard it with `let _ = ...`"
+        )
+    }
+}
+
+fn check_let_ann(env, st, name, vt, ann, sp) {
+    let (at, inf2) = itype_of_ann(st.inf, ann)
+    let st1 = { ..st, inf: inf2 }
+    case zonk(st1.sub, at) {
+        TNamed(n, _) -> case env.types.get(n) {
+            None -> st1
+            Some(_) -> want_let_ann(st1, name, vt, at, sp)
+        }
+        _ -> want_let_ann(st1, name, vt, at, sp)
+    }
+}
+
+fn stmt_bind(env, st, e) {
+    case e {
+        ast.Let(name, ann, value, lsp) -> case value {
+            ast.Lambda(_, _, _, _) -> {
+                let (mv, st0) = st_fresh(st)
+                let (vt, vc, st2) = infer_expr(tenv_add_local(env, name, mv), st0, value)
+                let st3 = want(st2, mv, vt, lsp, "recursive let binding")
+                let st4 = check_let_ann(env, st3, name, vt, ann, lsp)
+                Some(
+                    (tenv_add_local(env, name, vt), st4, fn(rest) {
+                        core.Let(name, ann, vc, rest, lsp)
+                    })
+                )
+            }
+            _ -> {
+                let (vt, vc, st2) = infer_expr(env, st, value)
+                let st3 = check_let_ann(env, st2, name, vt, ann, lsp)
+                Some(
+                    (tenv_add_local(env, name, vt), st3, fn(rest) {
+                        core.Let(name, ann, vc, rest, lsp)
+                    })
+                )
+            }
+        }
+        _ -> None
+    }
+}
+
+fn bind_names(env, names, tys, i, n) {
+    if i >= n {
+        env
+    } else {
+        bind_names(
+            tenv_add_local(
+                env,
+                list.get(names, i).unwrap_or("_"),
+                list.get(tys, i).unwrap_or(TError)
+            ),
+            names,
+            tys,
+            i + 1,
+            n
+        )
+    }
+}
+
+pub fn check_expr(env, st, e, expected) {
+    case e {
+        ast.Lambda(params, ret, lbody, sp) -> case zonk(st.sub, expected) {
+            TFn(eps, eret) -> if params.length() == eps.length() {
+                let (env2, st2) = bind_params_to(env, st, params, eps, 0, params.length())
+                let (bc, st3) = check_body(with_ret(env2, eret), st2, lbody, eret)
+                (core.Lambda(params, ret, elim_try.elim_try(bc), sp), st3)
+            } else {
+                let (t, c, st2) = infer_expr(env, st, e)
+                (c, want(st2, t, expected, sp, "lambda arity"))
+            }
+            _ -> {
+                let (t, c, st2) = infer_expr(env, st, e)
+                (c, want(st2, t, expected, sp, "lambda"))
+            }
+        }
+        _ -> {
+            let (t, c, st2) = infer_expr(env, st, e)
+            (c, want(st2, t, expected, expr_span(e), "type mismatch"))
+        }
+    }
+}
+
+fn bind_params_to(env, st, params, eps, i, n) {
+    if i >= n {
+        (env, st)
+    } else {
+        let p = list.get(params, i)
+            .unwrap_or({ name: "_", ann: ast.Unit({ start: 0, end: 0, expn: 0 }) })
+        let ep = list.get(eps, i).unwrap_or(TError)
+        let (ann_t, inf2) = itype_of_ann(st.inf, p.ann)
+        let st2 = { ..st, inf: inf2 }
+        let st3 = want(st2, ann_t, ep, p_span(p), "param annotation")
+        bind_params_to(tenv_add_param(env, p.name, ep), st3, params, eps, i + 1, n)
+    }
+}
+
+fn p_span(p) {
+    case p.ann {
+        ast.Named(_, _, s) -> s
+        ast.Unit(s) -> s
+        ast.FnType(_, _, s) -> s
+        ast.ListType(_, s) -> s
+        ast.TupleType(_, s) -> s
+        ast.RecordType(_, _, s) -> s
+    }
+}
+
+fn extent(e) {
+    let sp = expr_span(e)
+    case e {
+        ast.Call(f, args, _) -> spread(extent(f), args.last().map(extent).unwrap_or(sp), sp)
+        ast.Field(o, _, _) -> spread(extent(o), sp, sp)
+        ast.Bin(_, l, r, _) -> spread(extent(l), extent(r), sp)
+        ast.Try(inner, _) -> spread(extent(inner), sp, sp)
+        _ -> sp
+    }
+}
+
+fn spread(first, last, sp) {
+    {
+        ..sp,
+        start: if first.start < sp.start { first.start } else { sp.start },
+        end: if last.end > sp.end { last.end } else { sp.end }
+    }
+}
+
+pub fn expr_span(e) {
+    case e {
+        ast.Int(_, s) -> s
+        ast.Float(_, s) -> s
+        ast.String(_, s) -> s
+        ast.Bool(_, s) -> s
+        ast.Var(_, s) -> s
+        ast.Field(_, _, s) -> s
+        ast.Call(_, _, s) -> s
+        ast.Bin(_, _, _, s) -> s
+        ast.Unary(_, _, s) -> s
+        ast.Let(_, _, _, s) -> s
+        ast.List(_, s) -> s
+        ast.ListCons(_, _, s) -> s
+        ast.Tuple(_, s) -> s
+        ast.Lambda(_, _, _, s) -> s
+        ast.Case(_, _, _, _, s) -> s
+        ast.Block(_, s) -> s
+        ast.Panic(_, s) -> s
+        ast.Record_Update(_, _, _, _, s) -> s
+        ast.Record_Construct(_, _, _, s) -> s
+        ast.Try(_, s) -> s
+        ast.ErrorExpr(s) -> s
+    }
+}

@@ -1,0 +1,17 @@
+// OUTPUT: 5.0e-324
+// OUTPUT: 1.0e-310
+// OUTPUT: [2.0e-320]
+// OUTPUT: true
+import std/io
+import std/json
+import std/option
+import std/string
+
+pub fn main() {
+    let tiny = 5.0e-324
+    io.println(tiny)
+    io.println(1.0e-310)
+    io.println([2.0e-320])
+    let text = json.Float(tiny).encode()
+    io.println(text.parse_float() == Some(tiny))
+}

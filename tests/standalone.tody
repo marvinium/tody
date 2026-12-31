@@ -1,0 +1,7 @@
+// OUTPUT: 999
+
+import std/io
+
+pub fn main() {
+    io.println(999)
+}

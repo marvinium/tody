@@ -1,0 +1,72 @@
+// OUTPUT: After first try
+// OUTPUT: After second try
+// OUTPUT: Test 1 - Ok:
+// OUTPUT: 10
+// OUTPUT: Test 2 - Err:
+// OUTPUT: Division by zero
+// OUTPUT: After first try
+// OUTPUT: Test 3 - Err:
+// OUTPUT: Division by zero
+import std/io
+
+type Result {
+    Ok(value: Int)
+    Err(message: String)
+}
+
+fn divide(a, b) {
+    if b == 0 { Err("Division by zero") } else { Ok(a / b) }
+}
+
+fn complex_compute(a, b, c) {
+    case divide(a, b) {
+        Ok(value) -> {
+            let x = value
+            io.println("After first try")
+            case divide(x, c) {
+                Ok(value) -> {
+                    let y = value
+                    io.println("After second try")
+                    Ok(y * 2)
+                }
+                Err(message) -> Err(message)
+            }
+        }
+        Err(message) -> Err(message)
+    }
+}
+
+pub fn main() {
+    case complex_compute(100, 10, 2) {
+        Ok(value) -> {
+            io.println("Test 1 - Ok:")
+            io.println(value)
+        }
+        Err(message) -> {
+            io.println("Test 1 - Err:")
+            io.println(message)
+        }
+    }
+
+    case complex_compute(100, 0, 2) {
+        Ok(value) -> {
+            io.println("Test 2 - Ok:")
+            io.println(value)
+        }
+        Err(message) -> {
+            io.println("Test 2 - Err:")
+            io.println(message)
+        }
+    }
+
+    case complex_compute(100, 10, 0) {
+        Ok(value) -> {
+            io.println("Test 3 - Ok:")
+            io.println(value)
+        }
+        Err(message) -> {
+            io.println("Test 3 - Err:")
+            io.println(message)
+        }
+    }
+}

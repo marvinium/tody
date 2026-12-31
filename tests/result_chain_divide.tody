@@ -1,0 +1,24 @@
+// OUTPUT: 5
+// OUTPUT: Division by zero
+import std/io
+import std/result
+
+fn divide(a, b) {
+    if b == 0 { Err("Division by zero") } else { Ok(a / b) }
+}
+
+pub fn main() {
+    let r1 = divide(100, 10).flat_map(fn(x) { divide(x, 2) })
+
+    case r1 {
+        Ok(value) -> io.println(value)
+        Err(error) -> io.println(error)
+    }
+
+    let r2 = divide(100, 0).flat_map(fn(x) { divide(x, 2) })
+
+    case r2 {
+        Ok(value) -> io.println(value)
+        Err(error) -> io.println(error)
+    }
+}

@@ -1,0 +1,81 @@
+// OUTPUT: unicode_a=A
+// OUTPUT: cjk=中
+// OUTPUT: emoji_len=1
+// OUTPUT: lone_surrogate_is_fffd=true
+// OUTPUT: bf_escapes_len=2
+// OUTPUT: invalid_escape_rejected=true
+// OUTPUT: deep_600_ok=true
+// OUTPUT: deep_64_ok=true
+// OUTPUT: encode_ctrl={"k":"a\u0001b\nc"}
+// OUTPUT: big_roundtrip=true
+
+import std/io
+import std/json
+import std/option
+import std/string
+
+fn nest(depth, open, close) {
+    string.join([open.repeat(depth), "1", close.repeat(depth)], "")
+}
+
+fn double(s, times) {
+    if times <= 0 { s } else { double("#{s}#{s}", times - 1) }
+}
+
+fn get_string(doc, key) {
+    case json.decode(doc) {
+        Ok(v) -> v.get_str(key)
+        Err(_) -> None
+    }
+}
+
+pub fn main() {
+    io.print("unicode_a=")
+    io.println(get_string("{\"k\": \"\\u0041\"}", "k").unwrap_or("?"))
+
+    io.print("cjk=")
+    io.println(get_string("{\"k\": \"\\u4e2d\"}", "k").unwrap_or("?"))
+
+    io.print("emoji_len=")
+    io.println(get_string("{\"k\": \"\\ud83d\\ude00\"}", "k").unwrap_or("").length())
+
+    io.print("lone_surrogate_is_fffd=")
+    io.println(
+        get_string("{\"k\": \"\\ud83d\"}", "k").unwrap_or("") == string.from_codepoint(65533)
+    )
+
+    io.print("bf_escapes_len=")
+    io.println(get_string("{\"k\": \"\\b\\f\"}", "k").unwrap_or("").length())
+
+    io.print("invalid_escape_rejected=")
+    io.println(case json.decode("{\"k\": \"\\q\"}") {
+        Err(_) -> true
+        Ok(_) -> false
+    })
+
+    io.print("deep_600_ok=")
+    io.println(case json.decode(nest(600, "[", "]")) {
+        Ok(_) -> true
+        Err(_) -> false
+    })
+
+    io.print("deep_64_ok=")
+    io.println(case json.decode(nest(64, "[", "]")) {
+        Ok(_) -> true
+        Err(_) -> false
+    })
+
+    io.print("encode_ctrl=")
+    io.println(
+        json.Object([("k", json.String(string.join(["a", string.from_codepoint(1), "b\nc"], "")))])
+            .encode()
+    )
+
+    let big = double("abcdefghij012345", 12)
+    let doc = json.Object([("k", json.String(big))]).encode()
+    io.print("big_roundtrip=")
+    io.println(case json.decode(doc) {
+        Ok(v) -> v.get_str("k").unwrap_or("") == big
+        Err(_) -> false
+    })
+}

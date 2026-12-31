@@ -1,0 +1,71 @@
+import std/assert
+import std/file
+import std/process
+import std/result
+import std/string
+import std/time
+
+fn tmp(name) {
+    "/tmp/tody-file-meta-" + string.show(process.pid()) + "-" + name
+}
+
+test "is_file and is_symlink tell files, directories and links apart" {
+    let f = tmp("f")
+    let l = tmp("l")
+    let _ = file.write(f, "x")
+    let _ = process.run("ln -s " + f + " " + l)
+    assert.ok(file.is_file(f), "regular file")
+    assert.ok(file.is_file(l), "symlink to a file follows the link")
+    assert.ok(!file.is_file("/tmp"), "directory")
+    assert.ok(!file.is_file(tmp("missing")), "missing")
+    assert.ok(file.is_symlink(l), "symlink")
+    assert.ok(!file.is_symlink(f), "plain file")
+    let _ = file.delete(f)
+    assert.ok(file.is_symlink(l), "dangling symlink")
+    let _ = file.delete(l)
+}
+
+test "delete removes a symlink to a directory and leaves the directory" {
+    let d = tmp("d")
+    let l = tmp("dl")
+    let _ = file.mkdir(d)
+    let _ = file.write(d + "/inside", "x")
+    let _ = process.run("ln -s " + d + " " + l)
+    assert.ok(file.delete(l).is_ok(), "link deleted")
+    assert.ok(!file.is_symlink(l), "link gone")
+    assert.ok(file.exists(d + "/inside"), "target untouched")
+    let _ = process.run("rm -rf " + d)
+}
+
+test "mtime_s is recent for a fresh file and an error for a missing one" {
+    let f = tmp("m")
+    let before = time.now_s()
+    let _ = file.write(f, "x")
+    let m = file.mtime_s(f).unwrap()
+    assert.ok(m >= before - 1 and m <= time.now_s() + 1, "within a second of now")
+    assert.eq(file.mtime_s(tmp("missing")), Err("No such file or directory"))
+    let _ = file.delete(f)
+}
+
+test "size counts bytes not characters and rejects directories" {
+    let f = tmp("s")
+    let _ = file.write(f, "héllo")
+    assert.eq(file.size(f), Ok(6))
+    let _ = file.write(f, "")
+    assert.eq(file.size(f), Ok(0))
+    assert.eq(file.size("/tmp"), Err("Is a directory"))
+    assert.eq(file.size(tmp("missing")), Err("No such file or directory"))
+    let _ = file.delete(f)
+}
+
+test "mode reads the permission bits that chmod sets" {
+    let f = tmp("p")
+    let _ = file.write(f, "x")
+    assert.eq(file.chmod(f, 0o640), Ok(()))
+    assert.eq(file.mode(f), Ok(0o640))
+    assert.eq(file.chmod(f, 0o755), Ok(()))
+    assert.eq(file.mode(f), Ok(0o755))
+    assert.eq(file.mode(tmp("missing")), Err("No such file or directory"))
+    assert.eq(file.chmod(tmp("missing"), 0o644), Err("No such file or directory"))
+    let _ = file.delete(f)
+}

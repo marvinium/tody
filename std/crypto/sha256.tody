@@ -1,0 +1,158 @@
+import std/bytes
+import std/list
+
+extern fn band(a: Int, b: Int) -> Int = "fxlogand"
+
+extern fn bor(a: Int, b: Int) -> Int = "fxlogor"
+
+extern fn bxor(a: Int, b: Int) -> Int = "fxlogxor"
+
+extern fn shr(a: Int, n: Int) -> Int = "fxsrl"
+
+extern fn shl(a: Int, n: Int) -> Int = "fxsll"
+
+const MASK: Int = 4294967295
+
+const K: [Int] = [
+    1116352408,
+    1899447441,
+    3049323471,
+    3921009573,
+    961987163,
+    1508970993,
+    2453635748,
+    2870763221,
+    3624381080,
+    310598401,
+    607225278,
+    1426881987,
+    1925078388,
+    2162078206,
+    2614888103,
+    3248222580,
+    3835390401,
+    4022224774,
+    264347078,
+    604807628,
+    770255983,
+    1249150122,
+    1555081692,
+    1996064986,
+    2554220882,
+    2821834349,
+    2952996808,
+    3210313671,
+    3336571891,
+    3584528711,
+    113926993,
+    338241895,
+    666307205,
+    773529912,
+    1294757372,
+    1396182291,
+    1695183700,
+    1986661051,
+    2177026350,
+    2456956037,
+    2730485921,
+    2820302411,
+    3259730800,
+    3345764771,
+    3516065817,
+    3600352804,
+    4094571909,
+    275423344,
+    430227734,
+    506948616,
+    659060556,
+    883997877,
+    958139571,
+    1322822218,
+    1537002063,
+    1747873779,
+    1955562222,
+    2024104815,
+    2227730452,
+    2361852424,
+    2428436474,
+    2756734187,
+    3204031479,
+    3329325298
+]
+
+fn rotr(x, n) {
+    bor(shr(x, n), shl(band(x, shl(1, n) - 1), 32 - n))
+}
+
+fn add(a, b) {
+    band(a + b, MASK)
+}
+
+fn padded(data) {
+    let n = data.length()
+    let total = (n + 9 + 63) / 64 * 64
+    let buf = bytes.new(total)
+    bytes.blit(data, 0, buf, 0, n)
+    buf.set(n, 128)
+    buf.write_u64_be(total - 8, n * 8)
+    buf
+}
+
+fn schedule(w, i) {
+    if i < 64 {
+        let w15 = w.read_u32_be((i - 15) * 4)
+        let w2 = w.read_u32_be((i - 2) * 4)
+        let s0 = bxor(bxor(rotr(w15, 7), rotr(w15, 18)), shr(w15, 3))
+        let s1 = bxor(bxor(rotr(w2, 17), rotr(w2, 19)), shr(w2, 10))
+        let v = add(add(w.read_u32_be((i - 16) * 4), s0), add(w.read_u32_be((i - 7) * 4), s1))
+        w.write_u32_be(i * 4, v)
+        schedule(w, i + 1)
+    } else {
+        ()
+    }
+}
+
+fn rounds(w, ks, i, a, b, c, d, e, f, g, h) {
+    case ks {
+        [] -> [a, b, c, d, e, f, g, h]
+        [k, ..rest] -> {
+            let s1 = bxor(bxor(rotr(e, 6), rotr(e, 11)), rotr(e, 25))
+            let ch = bxor(band(e, f), band(bxor(e, MASK), g))
+            let t1 = add(add(add(h, s1), add(ch, k)), w.read_u32_be(i * 4))
+            let s0 = bxor(bxor(rotr(a, 2), rotr(a, 13)), rotr(a, 22))
+            let maj = bxor(bxor(band(a, b), band(a, c)), band(b, c))
+            rounds(w, rest, i + 1, add(t1, add(s0, maj)), a, b, c, add(d, t1), e, f, g)
+        }
+    }
+}
+
+fn blocks(buf, offset, w, state) {
+    if offset >= buf.length() {
+        state
+    } else {
+        bytes.blit(buf, offset, w, 0, 64)
+        schedule(w, 16)
+        let next = case state {
+            [a, b, c, d, e, f, g, h] -> rounds(w, K, 0, a, b, c, d, e, f, g, h)
+            _ -> state
+        }
+        blocks(buf, offset + 64, w, state.zip_with(next, add))
+    }
+}
+
+pub fn sum(data: Bytes) -> Bytes {
+    let init = [
+        1779033703,
+        3144134277,
+        1013904242,
+        2773480762,
+        1359893119,
+        2600822924,
+        528734635,
+        1541459225
+    ]
+    let state = blocks(padded(data), 0, bytes.new(256), init)
+    let out = bytes.new(32)
+    state.enumerate().each(fn(p) { out.write_u32_be(p.0 * 4, p.1) })
+    out
+}

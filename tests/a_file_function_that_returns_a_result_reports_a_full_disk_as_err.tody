@@ -1,0 +1,54 @@
+// OUTPUT: write: Err("File too large")
+// OUTPUT: append: Err("File too large")
+// OUTPUT: copy: Err("File too large")
+// OUTPUT: write_gzip: Err("File too large")
+// OUTPUT: write_gzip of nothing: Err("File too large")
+// OUTPUT: write_bytes_all: Err("File too large")
+// OUTPUT: write_bytes_all beyond the buffer: Err("File too large")
+// OUTPUT: files left open: 0
+// EXIT: 0
+import std/bytes
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+
+const FILES_CANNOT_GROW: String = "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""
+
+fn open_files() -> Int {
+    file.list_dir("/dev/fd").unwrap().length()
+}
+
+fn write_every_way(path) {
+    let before = open_files()
+    io.println("write: #{file.write(path, "x")}")
+    io.println("append: #{file.append(path, "x")}")
+    io.println("copy: #{file.copy("/etc/hosts", path)}")
+    io.println("write_gzip: #{file.write_gzip(path, "x")}")
+    io.println("write_gzip of nothing: #{file.write_gzip(path, "")}")
+    io.println("write_bytes_all: #{file.write_bytes_all(path, bytes.from_string("x"))}")
+    io.println(
+        "write_bytes_all beyond the buffer: #{file.write_bytes_all(path, bytes.new(1000000))}"
+    )
+    io.println("files left open: #{open_files() - before}")
+}
+
+pub fn main() {
+    case process.args() {
+        [path] -> write_every_way(path)
+        _ -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let path = "/tmp/tody-full-disk-#{process.pid()}"
+            let (code, out, err) = process.exec_capture(
+                ["sh", "-c", FILES_CANNOT_GROW, exe, path],
+                ""
+            )
+                .unwrap()
+            io.print(out + err)
+            let _ = file.delete(path)
+            process.exit(code)
+        }
+    }
+}

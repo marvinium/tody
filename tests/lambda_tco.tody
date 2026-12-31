@@ -1,0 +1,21 @@
+// OUTPUT: 500500
+// OUTPUT: 1000000
+// OUTPUT: 120
+// OUTPUT: 55
+
+import std/io
+
+pub fn main() {
+    let sum = fn(n, acc) { if n <= 0 { acc } else { sum(n - 1, acc + n) } }
+    io.println(sum(1000, 0))
+
+    let count = fn(n, acc) { if n <= 0 { acc } else { count(n - 1, acc + 1) } }
+    io.println(count(1000000, 0))
+
+    let factor = 1
+    let factorial = fn(n, acc) { if n <= factor { acc } else { factorial(n - 1, acc * n) } }
+    io.println(factorial(5, 1))
+
+    let fib = fn(n, a, b) { if n <= 0 { a } else { fib(n - 1, b, a + b) } }
+    io.println(fib(10, 0, 1))
+}

@@ -1,0 +1,65 @@
+import std/assert
+import std/flag
+import std/result
+
+fn spec() {
+    flag.new("tool", "Does things.")
+        .string_flag("output", "o", "out.txt", "where to write")
+        .int_flag("count", "n", 3, "how many")
+        .bool_flag("verbose", "v", "print more")
+        .string_flag("name", "", "", "who")
+}
+
+fn parsed(args) {
+    spec().parse(args).unwrap()
+}
+
+test "defaults apply when a flag is absent" {
+    let p = parsed([])
+    assert.eq(
+        (p.get_string("output"), p.get_int("count"), p.get_bool("verbose"), p.get_string("name")),
+        ("out.txt", 3, false, "")
+    )
+    assert.eq(p.rest(), [])
+}
+
+test "long short and inline forms set values among positional arguments" {
+    let p = parsed(["a", "--output", "x.txt", "-n", "7", "b", "-v", "--name=bob"])
+    assert.eq(
+        (p.get_string("output"), p.get_int("count"), p.get_bool("verbose"), p.get_string("name")),
+        ("x.txt", 7, true, "bob")
+    )
+    assert.eq(p.rest(), ["a", "b"])
+    assert.eq(parsed(["-o=y", "--count=-2", "--verbose=false"]).get_int("count"), -2)
+    assert.eq(parsed(["-v", "--verbose=false"]).get_bool("verbose"), false)
+}
+
+test "a repeated flag keeps its last value and -- ends flag parsing" {
+    assert.eq(parsed(["-n", "1", "-n", "2"]).get_int("count"), 2)
+    let p = parsed(["x", "--", "-v", "--output", "-"])
+    assert.eq((p.get_bool("verbose"), p.rest()), (false, ["x", "-v", "--output", "-"]))
+    assert.eq(parsed(["-"]).rest(), ["-"])
+}
+
+test "bad input is reported as Invalid" {
+    assert.eq(spec().parse(["--nope"]).map(fn(_) { () }), Err(flag.Invalid("unknown flag --nope")))
+    assert.eq(spec().parse(["-x=1"]).map(fn(_) { () }), Err(flag.Invalid("unknown flag -x")))
+    assert.eq(
+        spec().parse(["--output"]).map(fn(_) { () }),
+        Err(flag.Invalid("flag --output needs a value"))
+    )
+    assert.eq(
+        spec().parse(["-n", "many"]).map(fn(_) { () }),
+        Err(flag.Invalid("invalid value \"many\" for --count: expected an integer"))
+    )
+    assert.eq(
+        spec().parse(["-v=yes"]).map(fn(_) { () }),
+        Err(flag.Invalid("invalid value \"yes\" for --verbose: expected true or false"))
+    )
+}
+
+test "help returns the usage text" {
+    let text = "Usage: tool [flags] [args]\n\nDoes things.\n\nFlags:\n  -o, --output string   where to write (default \"out.txt\")\n  -n, --count int       how many (default 3)\n  -v, --verbose         print more\n      --name string     who\n  -h, --help            show this help\n"
+    assert.eq(spec().parse(["a", "-h"]).map(fn(_) { () }), Err(flag.Help(text)))
+    assert.eq(spec().usage(), text)
+}

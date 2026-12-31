@@ -1,0 +1,23 @@
+// OUTPUT: 1
+// OUTPUT: 1
+
+import std/io
+
+fn test_and() {
+    let x = 5
+    let y = 10
+
+    if x > 0 and y > 0 { 1 } else { 0 }
+}
+
+fn test_or() {
+    let x = 5
+    let y = -3
+
+    if x > 0 or y > 0 { 1 } else { 0 }
+}
+
+pub fn main() {
+    io.println(test_and())
+    io.println(test_or())
+}

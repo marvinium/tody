@@ -1,0 +1,40 @@
+// OUTPUT: 1
+// OUTPUT: 2
+// OUTPUT: 3
+// OUTPUT: missing
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 2
+// OUTPUT: 0
+
+import std/dict
+import std/io
+import std/string
+import std/option
+
+pub fn main() {
+    let d = dict.new().insert("alpha", 1).insert("beta", 2).insert("gamma", 3)
+
+    case d.get("alpha") {
+        Some(v) -> io.println(string.show(v))
+        None -> io.println("missing")
+    }
+    case d.get("beta") {
+        Some(v) -> io.println(string.show(v))
+        None -> io.println("missing")
+    }
+    case d.get("gamma") {
+        Some(v) -> io.println(string.show(v))
+        None -> io.println("missing")
+    }
+    case d.get("delta") {
+        Some(v) -> io.println(string.show(v))
+        None -> io.println("missing")
+    }
+
+    io.println(d.has_key("alpha"))
+    io.println(d.has_key("delta"))
+
+    io.println(d.get("beta").unwrap_or(99))
+    io.println(d.get("zeta").unwrap_or(0))
+}

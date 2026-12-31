@@ -1,0 +1,41 @@
+// OUTPUT: (3, "[\"a\", \"b c\"]\n")
+// OUTPUT: (0, "cached\n")
+// OUTPUT: (0, "edited\n")
+
+import std/file
+import std/io
+import std/option
+import std/process
+import std/string
+
+const PROG: String = "import std/io\nimport std/process\nimport std/list\npub fn main() {\n    io.println(process.args())\n    process.exit(3)\n}\n"
+
+fn tody() -> String {
+    process.env("TODY").unwrap_or("#{process.env("TODY_HOME").unwrap_or(".")}/tody")
+}
+
+fn run(path, args) {
+    case process.exec_capture([tody(), "run", path, ..args], "") {
+        Ok((code, out, _)) -> (code, out)
+        Err(e) -> (-1, e)
+    }
+}
+
+pub fn main() {
+    let dir = "/tmp/tody_run_test_#{process.pid()}"
+    let path = "#{dir}/prog.tody"
+    let _ = process.run("mkdir -p '#{dir}'")
+    process.set_env("XDG_CACHE_HOME", "#{dir}/cache")
+    let _ = file.write(path, PROG)
+    let first = run(path, ["a", "b c"])
+    let _ = process.run(
+        "for p in '#{dir}'/cache/tody/run/*/prog; do printf '#!/bin/sh\\necho cached\\n' > \"$p\"; done"
+    )
+    let again = run(path, [])
+    let _ = file.write(path, "import std/io\npub fn main() { io.println(\"edited\") }\n")
+    let edited = run(path, [])
+    let _ = process.run("rm -rf '#{dir}'")
+    io.println(first)
+    io.println(again)
+    io.println(edited)
+}

@@ -1,0 +1,8 @@
+// ERROR: error: `else` goes on the same line as the `}` before it: `} else {`
+// ERROR: --> tests/else_on_its_own_line.tody:7:5
+
+pub fn main() {
+    let x = 1
+    if x > 0 { () }
+    else { () }
+}

@@ -1,0 +1,49 @@
+import std/assert
+import std/json
+import std/result
+import std/string
+import infer
+import core_json
+import driver
+import parser
+
+fn dump(src) {
+    let mod = driver.parse_text(src)
+    let cm = infer.elaborate_module(mod, infer.prelude_tenv(), "")
+    core_json.module("", "m.tody", parser.line_index(src), true, cm).encode()
+}
+
+fn has(out, part) {
+    assert.ok(out.contains(part), "expected #{part} in:\n#{out}")
+}
+
+test "a function is a def whose value is a lambda over typed primitives" {
+    let out = dump("fn add(a: Int, b: Int) -> Int { a + b }")
+    has(out, "\"kind\":\"def\",\"pub\":false,\"name\":\"add\"")
+    has(
+        out,
+        "[\"fn\",[\"a\",\"b\"],[\"call\",[\"prim\",\"%int_add\"],[[\"local\",\"a\"],[\"local\",\"b\"]]"
+    )
+}
+
+test "a call carries the source line that a panic reports" {
+    let out = dump("fn f(n: Int) -> Int {\n    n / 0\n}")
+    has(out, "[\"prim\",\"%int_div\"]")
+    has(out, "\"m.tody:2\"")
+}
+
+test "a constructor reference names its module, type and fields" {
+    let out = dump("type T { A(n: Int), B }\nfn f() -> T { A(1) }")
+    has(out, "[\"ctor\",\"\",\"T\",\"A\",[\"n\"]]")
+    has(out, "{\"name\":\"B\",\"fields\":[]}")
+}
+
+test "a field read keeps both its name and its index" {
+    let out = dump("fn f(p: { x: Int, y: Int }) -> Int { p.y }")
+    has(out, "[\"field\",[\"local\",\"p\"],\"y\",1]")
+}
+
+test "the output is valid json" {
+    let out = dump("fn f(s: String) -> String { \"<\#{s}>\\n\" }")
+    assert.ok(json.decode(out).is_ok(), out)
+}

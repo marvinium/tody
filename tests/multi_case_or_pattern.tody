@@ -1,0 +1,53 @@
+import std/io
+
+type Move { Rock, Paper, Scissors }
+
+fn outcome(a, b) {
+    case a, b {
+        Rock, Scissors | Paper, Rock | Scissors, Paper -> "first wins"
+        Rock, Rock | Paper, Paper | Scissors, Scissors -> "draw"
+        _, _ -> "second wins"
+    }
+}
+
+fn kind(n, s) {
+    case n, s {
+        0, "" | 1, "" -> "small and empty"
+        0, _ | 1, _ if s != "x" -> "small"
+        _, "x" | 2, _ -> "x or two"
+        _, _ -> "other"
+    }
+}
+
+fn bools(a, b, c) {
+    case a, b, c {
+        true, true, _ | true, _, true | _, true, true -> 2
+        false, false, false -> 0
+        _, _, _ -> 1
+    }
+}
+
+// OUTPUT: first wins
+// OUTPUT: draw
+// OUTPUT: second wins
+// OUTPUT: first wins
+// OUTPUT: small and empty
+// OUTPUT: small
+// OUTPUT: x or two
+// OUTPUT: x or two
+// OUTPUT: other
+// OUTPUT: 2 0 1 2
+pub fn main() {
+    io.println(outcome(Rock, Scissors))
+    io.println(outcome(Paper, Paper))
+    io.println(outcome(Rock, Paper))
+    io.println(outcome(Scissors, Paper))
+    io.println(kind(1, ""))
+    io.println(kind(0, "a"))
+    io.println(kind(1, "x"))
+    io.println(kind(2, "b"))
+    io.println(kind(3, "b"))
+    io.println(
+        "#{bools(true, false, true)} #{bools(false, false, false)} #{bools(true, false, false)} #{bools(false, true, true)}"
+    )
+}

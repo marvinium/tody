@@ -1,0 +1,6 @@
+// ERROR: unknown type 'Nope'
+const X: Nope = 0
+
+pub fn main() {
+    ()
+}

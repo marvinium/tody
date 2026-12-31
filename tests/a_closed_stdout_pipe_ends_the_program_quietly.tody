@@ -1,0 +1,21 @@
+// OUTPUT: first line 0
+// OUTPUT: stderr bytes 0
+import std/io
+import std/option
+import std/process
+import std/string
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    let exe = "/tmp/tody_prints_forever_#{process.pid()}"
+    let _ = process.run("'#{tody}' build '#{home}/tests/helpers/prints_forever.tody' -o '#{exe}'")
+    case process.run_capture("'#{exe}' | head -n 1") {
+        Ok((_, out, err)) -> {
+            io.println("first line #{out.trim()}")
+            io.println("stderr bytes #{err.length()}")
+        }
+        Err(e) -> io.println("error #{e}")
+    }
+    let _ = process.run("rm -f '#{exe}'")
+}

@@ -1,0 +1,264 @@
+import std/bytes
+import std/list
+import std/option
+import std/result
+import std/sql
+
+extern "sqlite3" fn sqlite3_open_v2(path: String, ppdb: Bytes, flags: CInt, vfs: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_close(db: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_errmsg(db: Ptr) -> String
+
+extern "sqlite3" fn sqlite3_prepare_v2(
+    db: Ptr,
+    text: String,
+    nbyte: CInt,
+    ppstmt: Bytes,
+    tail: Ptr
+) -> CInt
+
+extern "sqlite3" fn sqlite3_finalize(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_step(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_null(stmt: Ptr, i: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_int64(stmt: Ptr, i: CInt, v: Int) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_double(stmt: Ptr, i: CInt, v: Float) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_text(
+    stmt: Ptr,
+    i: CInt,
+    text: Bytes,
+    n: CInt,
+    destructor: Int
+) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_blob(
+    stmt: Ptr,
+    i: CInt,
+    data: Bytes,
+    n: CInt,
+    destructor: Int
+) -> CInt
+
+extern "sqlite3" fn sqlite3_bind_zeroblob(stmt: Ptr, i: CInt, n: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_column_count(stmt: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_column_name(stmt: Ptr, i: CInt) -> String
+
+extern "sqlite3" fn sqlite3_column_type(stmt: Ptr, i: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_column_int64(stmt: Ptr, i: CInt) -> Int
+
+extern "sqlite3" fn sqlite3_column_double(stmt: Ptr, i: CInt) -> Float
+
+extern "sqlite3" fn sqlite3_column_text(stmt: Ptr, i: CInt) -> Ptr
+
+extern "sqlite3" fn sqlite3_column_blob(stmt: Ptr, i: CInt) -> Ptr
+
+extern "sqlite3" fn sqlite3_column_bytes(stmt: Ptr, i: CInt) -> CInt
+
+extern "sqlite3" fn sqlite3_changes(db: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_get_autocommit(db: Ptr) -> CInt
+
+extern "sqlite3" fn sqlite3_exec(
+    db: Ptr,
+    text: String,
+    callback: Ptr,
+    arg: Ptr,
+    errmsg: Bytes
+) -> CInt
+
+extern "sqlite3" fn sqlite3_free(p: Ptr) -> Unit
+
+extern fn finally(body: fn() -> a, cleanup: fn() -> Unit) -> a = "tody_scope:finally"
+
+pub opaque type Db { Db(handle: Bytes) }
+
+const OK: Int = 0
+
+const ROW: Int = 100
+
+const DONE: Int = 101
+
+const OPEN_READWRITE_CREATE: Int = 6
+
+const TRANSIENT: Int = -1
+
+const INT64_MIN: Int = -9223372036854775808
+
+const INT64_MAX: Int = 9223372036854775807
+
+fn error(c: Ptr) -> Result(a, String) {
+    Err(sqlite3_errmsg(c))
+}
+
+fn bind(c: Ptr, stmt: Ptr, i: Int, v: sql.Value) -> Result(Unit, String) {
+    let rc = case v {
+        sql.Null -> sqlite3_bind_null(stmt, i)
+        sql.Int(n) -> if n < INT64_MIN or n > INT64_MAX {
+            -1
+        } else {
+            sqlite3_bind_int64(stmt, i, n)
+        }
+        sql.Float(x) -> sqlite3_bind_double(stmt, i, x)
+        sql.Text(s) -> {
+            let b = bytes.from_string(s)
+            sqlite3_bind_text(stmt, i, b, b.length(), TRANSIENT)
+        }
+        sql.Blob(b) -> if b.length() == 0 {
+            sqlite3_bind_zeroblob(stmt, i, 0)
+        } else {
+            sqlite3_bind_blob(stmt, i, b, b.length(), TRANSIENT)
+        }
+    }
+    if rc == -1 {
+        Err("parameter #{i}: integer outside 64 bits")
+    } else if rc != OK {
+        error(c)
+    } else {
+        Ok(())
+    }
+}
+
+fn column_bytes(p: Ptr, n: Int) -> Bytes {
+    if n == 0 or bytes.is_null(p) { bytes.new(0) } else { bytes.from_ptr(p, n) }
+}
+
+fn column(stmt: Ptr, i: Int) -> sql.Value {
+    case sqlite3_column_type(stmt, i) {
+        1 -> sql.Int(sqlite3_column_int64(stmt, i))
+        2 -> sql.Float(sqlite3_column_double(stmt, i))
+        3 -> {
+            let p = sqlite3_column_text(stmt, i)
+            sql.Text(column_bytes(p, sqlite3_column_bytes(stmt, i)).to_string())
+        }
+        4 -> {
+            let p = sqlite3_column_blob(stmt, i)
+            sql.Blob(column_bytes(p, sqlite3_column_bytes(stmt, i)))
+        }
+        _ -> sql.Null
+    }
+}
+
+fn collect(c: Ptr, stmt: Ptr, names: [String], acc: [sql.Row]) -> Result([sql.Row], String) {
+    let rc = sqlite3_step(stmt)
+    if rc == ROW {
+        let row = sql.row(names, list.range(0, names.length()).map(fn(i) { column(stmt, i) }))
+        collect(c, stmt, names, [row, ..acc])
+    } else if rc == DONE {
+        Ok(acc.reverse())
+    } else {
+        error(c)
+    }
+}
+
+fn bind_all(c, stmt, params: [sql.Value]) -> Result(Unit, String) {
+    params.enumerate()
+        .fold(Ok(()), fn(acc, p) { acc.flat_map(fn(_) { bind(c, stmt, p.0 + 1, p.1) }) })
+}
+
+fn run(c: Ptr, text: String, params: [sql.Value]) -> Result([sql.Row], String) {
+    let slot = bytes.new(8)
+    if sqlite3_prepare_v2(c, text, -1, slot, bytes.null()) != OK {
+        error(c)
+    } else {
+        let stmt = slot.read_ptr(0)
+        finally(
+            fn() {
+                bind_all(c, stmt, params)
+                    .flat_map(fn(_) {
+                        let names = list.range(0, sqlite3_column_count(stmt))
+                            .map(fn(i) { sqlite3_column_name(stmt, i) })
+                        collect(c, stmt, names, [])
+                    })
+            },
+            fn() {
+                let _ = sqlite3_finalize(stmt)
+                ()
+            }
+        )
+    }
+}
+
+pub fn with_db(path: String, f: fn(Db) -> a) -> Result(a, String) {
+    let handle = bytes.new(8)
+    let rc = sqlite3_open_v2(path, handle, OPEN_READWRITE_CREATE, bytes.null())
+    let c = handle.read_ptr(0)
+    if rc != OK {
+        let msg = if bytes.is_null(c) { "sqlite: out of memory" } else { sqlite3_errmsg(c) }
+        let _ = sqlite3_close(c)
+        Err(msg)
+    } else {
+        Ok(finally(
+            fn() { f(Db(handle)) },
+            fn() {
+                handle.write_ptr(0, bytes.null())
+                let _ = sqlite3_close(c)
+                ()
+            }
+        ))
+    }
+}
+
+fn conn(db: Db) -> Ptr {
+    let c = case db { Db(handle) -> handle.read_ptr(0) }
+    if bytes.is_null(c) { panic("sqlite.Db is closed") }
+    c
+}
+
+pub fn exec(db: Db, text: String, params: [sql.Value]) -> Result(Int, String) {
+    let c = conn(db)
+    run(c, text, params).map(fn(_) { sqlite3_changes(c) })
+}
+
+pub fn query(db: Db, text: String, params: [sql.Value]) -> Result([sql.Row], String) {
+    run(conn(db), text, params)
+}
+
+pub fn transaction(db: Db, f: fn(Db) -> Result(a, String)) -> Result(a, String) {
+    let c = conn(db)
+    if in_transaction(c) {
+        Err("nested transaction")
+    } else {
+        run(c, "BEGIN", [])
+            .flat_map(fn(_) {
+                finally(
+                    fn() {
+                        case f(db) {
+                            Ok(v) -> run(c, "COMMIT", []).map(fn(_) { v })
+                            Err(e) -> Err(e)
+                        }
+                    },
+                    fn() {
+                        if in_transaction(c) {
+                            let _ = run(c, "ROLLBACK", [])
+                            ()
+                        }
+                    }
+                )
+            })
+    }
+}
+
+fn in_transaction(c: Ptr) -> Bool {
+    sqlite3_get_autocommit(c) == 0
+}
+
+pub fn exec_script(db: Db, script: String) -> Result(Unit, String) {
+    let c = conn(db)
+    let slot = bytes.new(8)
+    if sqlite3_exec(c, script, bytes.null(), bytes.null(), slot) == OK {
+        Ok(())
+    } else {
+        let p = slot.read_ptr(0)
+        let msg = if bytes.is_null(p) { sqlite3_errmsg(c) } else { bytes.ptr_string(p) }
+        sqlite3_free(p)
+        Err(msg)
+    }
+}

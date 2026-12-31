@@ -1,0 +1,38 @@
+import std/dict
+import std/io
+import std/list
+import std/time
+
+const N = 100000
+
+pub fn main() {
+    let ints = list.range(0, N)
+    let strs = ints.map(fn(i) { "key-#{i}" })
+    list.range(0, 3)
+        .each(fn(round) {
+            run("int", round, ints)
+            run("str", round, strs)
+        })
+}
+
+fn run(label, round, keys) {
+    let t0 = time.monotonic_ms()
+    let d = keys.fold(dict.new(), fn(acc, key) { acc.insert(key, round) })
+    let t1 = time.monotonic_ms()
+    let hits = keys.fold(0, fn(n, key) {
+        case d.get(key) {
+            Some(_) -> n + 1
+            None -> n
+        }
+    })
+    let t2 = time.monotonic_ms()
+    let emptied = keys.fold(d, fn(acc, key) { acc.delete(key) })
+    let t3 = time.monotonic_ms()
+    if hits != N or emptied.length() != 0 or d.length() != N {
+        io.println("#{label} round #{round}: BROKEN hits=#{hits} left=#{emptied.length()}")
+    } else {
+        io.println(
+            "#{label} round #{round}: insert #{t1 - t0} ms, get #{t2 - t1} ms, delete #{t3 - t2} ms"
+        )
+    }
+}

@@ -1,0 +1,36 @@
+import std/assert
+import std/list
+import std/option
+import std/random
+import std/string
+
+test "int stays inside its bound for small and huge bounds" {
+    let xs = list.range(0, 200).map(fn(_i) { random.int(3) })
+    assert.ok(xs.all(fn(x) { x >= 0 and x < 3 }), "in [0, 3)")
+    assert.ok(xs.contains(0) and xs.contains(2), "both ends reached")
+    let big = "1000000000000000000000000000000".parse_int().unwrap()
+    let y = random.int(big)
+    assert.ok(y >= 0 and y < big, "bignum bound")
+    assert.eq(random.int(1), 0)
+}
+
+test "float stays inside the unit interval" {
+    let xs = list.range(0, 200).map(fn(_i) { random.float() })
+    assert.ok(xs.all(fn(x) { x >= 0.0 and x < 1.0 }), "in [0, 1)")
+    assert.ok(xs.any(fn(x) { x > 0.5 }) and xs.any(fn(x) { x < 0.5 }), "spread out")
+}
+
+test "seed makes the sequence repeatable for any Int" {
+    random.seed(7)
+    let a = list.range(0, 20).map(fn(_i) { random.int(1000) })
+    random.seed(7)
+    assert.eq(list.range(0, 20).map(fn(_i) { random.int(1000) }), a)
+    random.seed(0)
+    let z = list.range(0, 20).map(fn(_i) { random.int(1000) })
+    random.seed(-5)
+    assert.eq(random.int(10) >= 0, true)
+    random.seed("123456789012345678901234567890".parse_int().unwrap())
+    assert.eq(random.int(10) >= 0, true)
+    random.seed(0)
+    assert.eq(list.range(0, 20).map(fn(_i) { random.int(1000) }), z)
+}

@@ -1,0 +1,13 @@
+// ERROR: const 'B' has a cyclic initializer
+// ERROR: const 'C' has a cyclic initializer
+import std/io
+
+const A = B + 1
+
+const B = C
+
+const C = B
+
+pub fn main() {
+    io.println(A)
+}

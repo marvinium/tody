@@ -1,0 +1,14 @@
+// OUTPUT: 50
+// OUTPUT: panic at tests/int_division_by_zero_panics_at_its_line.tody:9: division by zero
+// EXIT: 1
+
+import std/io
+import std/list
+
+fn share(total, n) {
+    total / n
+}
+
+pub fn main() {
+    [2, 0].each(fn(n) { io.println(share(100, n)) })
+}

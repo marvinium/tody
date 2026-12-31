@@ -1,0 +1,8 @@
+// ERROR: unknown operator `==-`; to write `==` then `-`, put a space between them: `== -`
+// ERROR: unknown operator `!!`; to write `!` then `!`, put a space between them: `! !`
+
+pub fn main() {
+    let _ = 1 ==- 1
+    let _ = !! true
+    ()
+}

@@ -1,0 +1,6 @@
+// ERROR: duplicate constructor 'A' in type 'T'
+type T { A, A }
+
+pub fn main() {
+    ()
+}

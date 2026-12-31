@@ -1,0 +1,37 @@
+import std/array
+import std/option
+
+type State = { count: Int, v: array.Array(Int) }
+
+fn swap(s: State, i: Int, j: Int) -> State {
+    let tmp = s.v.get(i).unwrap()
+    let v = s.v.set(i, s.v.get(j).unwrap())
+    { ..s, v: v.set(j, tmp) }
+}
+
+fn permute(s: State, n: Int) -> State {
+    let counted = { ..s, count: s.count + 1 }
+    if n == 0 {
+        counted
+    } else {
+        let n1 = n - 1
+        permute_down(permute(counted, n1), n1, n1)
+    }
+}
+
+fn permute_down(s: State, n1: Int, i: Int) -> State {
+    if i < 0 {
+        s
+    } else {
+        let permuted = s.swap(n1, i).permute(n1).swap(n1, i)
+        permute_down(permuted, n1, i - 1)
+    }
+}
+
+fn benchmark() -> Int {
+    permute({ count: 0, v: array.generate(6, fn(_) { 0 }) }, 6).count
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { benchmark() == 8660 and inner_benchmark_loop(inner - 1) }
+}

@@ -1,0 +1,10 @@
+import std/io
+
+type Mammoth(t) = { value: Iceberg(t) }
+
+type Iceberg(t) = { value: t }
+
+pub fn main() {
+    let a: Mammoth(Int) = { value: { value: 3 } }
+    io.println(a.value.value)
+}

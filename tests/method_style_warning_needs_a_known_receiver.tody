@@ -1,0 +1,46 @@
+import std/assert
+import std/list
+import std/string
+import driver
+import infer
+
+fn checked(src) {
+    let cfg = driver.new_cfg(driver.find_home())
+    let m = driver.parse_text(src)
+    let base = driver.build_infer_base_disk(cfg, ".", m)
+    let (view, _) = driver.infer_view_disk(cfg, ".", "", m)
+    (view, base)
+}
+
+fn method_hints(src) {
+    let (view, base) = checked(src)
+    infer.warnings_with_env(view, base).filter(fn(w) { w.msg.contains("as a method") }).length()
+}
+
+const HEAD: String = "import std/dict\nimport std/list\n"
+
+test "a known receiver gets the method hint" {
+    assert.eq(method_hints(HEAD + "fn a(d: dict.Dict(Int, Int)) { dict.get(d, 1) }"), 1)
+    assert.eq(method_hints(HEAD + "fn b(n) { dict.get(dict.new().insert(n, n), 1) }"), 1)
+}
+
+test "a single candidate gets the hint even when the receiver is unannotated" {
+    assert.eq(method_hints(HEAD + "fn c(xs) { list.map(xs, fn(x) { x + 1 }) }"), 1)
+}
+
+test "an unannotated receiver with several candidates keeps the prefix" {
+    assert.eq(method_hints(HEAD + "fn a(d, i) { dict.get(d, i) }"), 0)
+    assert.eq(
+        method_hints(
+            HEAD + "fn b(d, n) { list.range(0, n).all(fn(i) { dict.get(d, i) == Some(i) }) }"
+        ),
+        0
+    )
+}
+
+test "a method call on an unannotated value is resolved by the rest of the body" {
+    let (view, base) = checked(
+        HEAD + "import std/option\nfn total(xs) { let ys = xs.map(fn(x) { x * 2 })\n list.sum(ys) }"
+    )
+    assert.eq(infer.check_module_with_env(view, base).length(), 0)
+}

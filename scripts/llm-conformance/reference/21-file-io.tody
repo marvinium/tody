@@ -1,0 +1,32 @@
+import std/io
+import std/file
+import std/list
+import std/string
+
+const PATH: String = "/tmp/tody_conformance_21.txt"
+
+fn run() -> Result(Unit, String) {
+    file.write(PATH, "alpha\nbeta\n")?
+    file.append(PATH, "gamma\n")?
+    let text = file.read(PATH)?
+    let lines = text.split("\n").filter(fn(l) { l != "" })
+    io.println("lines: #{lines.length()}")
+    io.println("last: #{option_text(lines.last())}")
+    file.delete(PATH)?
+    io.println("exists: #{file.exists(PATH)}")
+    Ok(())
+}
+
+fn option_text(o: Option(String)) -> String {
+    case o {
+        Some(s) -> s
+        None -> "-"
+    }
+}
+
+pub fn main() {
+    case run() {
+        Ok(()) -> ()
+        Err(e) -> io.println("error: #{e}")
+    }
+}

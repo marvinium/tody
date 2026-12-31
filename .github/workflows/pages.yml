@@ -1,0 +1,78 @@
+# Builds the website and publishes it with GitHub Pages; see docs/website.md.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  EMSDK_VERSION: 7.0.5
+
+jobs:
+  build:
+    # Ubuntu 26.04 is the first LTS that packages Chez Scheme 10.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            chezscheme chezscheme-dev gcc make zlib1g-dev liblz4-dev uuid-dev libncurses-dev
+
+      - name: Build tody
+        run: bash build.sh
+
+      - name: Doc blocks
+        run: bash scripts/check-doc-blocks.sh
+
+      - uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: Read the engine's Chez Scheme version
+        id: chez
+        run: sed -n 's/^CHEZ_VERSION=/version=/p' scripts/build_engine.sh >> "$GITHUB_OUTPUT"
+
+      # The two pb builds of Chez Scheme that scripts/build_engine.sh keeps.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/tody-web
+          key: tody-web-${{ runner.os }}-${{ runner.arch }}-chez-${{ steps.chez.outputs.version }}-emsdk-${{ env.EMSDK_VERSION }}
+
+      - name: Build the site
+        run: bash scripts/build_site.sh
+
+      - name: Smoke test
+        run: node web/test/smoke.cjs _build/web/dist/engine
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _build/web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

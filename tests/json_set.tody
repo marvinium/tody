@@ -1,0 +1,61 @@
+import std/assert
+import std/json
+import std/result
+
+fn sample() {
+    json.decode("{\"a\": {\"b\": 1, \"c\": [true]}, \"d\": \"x\"}").unwrap()
+}
+
+test "set replaces an existing member in place and keeps member order" {
+    assert.eq(sample().set("d", json.Int(2)).encode(), "{\"a\":{\"b\":1,\"c\":[true]},\"d\":2}")
+}
+
+test "set appends a missing member at the end" {
+    assert.eq(json.Object([]).set("k", json.Null).encode(), "{\"k\":null}")
+}
+
+test "set returns a new value and leaves the original untouched" {
+    let v = sample()
+    let _ = v.set("d", json.Null)
+    assert.eq(v.get_str("d"), Some("x"))
+}
+
+test "set on a non-object returns it unchanged" {
+    assert.eq(json.Int(1).set("k", json.Null), json.Int(1))
+}
+
+test "set replaces only the first of duplicate keys so get sees the new value" {
+    let v = json.Object([("k", json.Int(1)), ("k", json.Int(2))]).set("k", json.Int(3))
+    assert.eq(v, json.Object([("k", json.Int(3)), ("k", json.Int(2))]))
+    assert.eq(v.get_int("k"), Some(3))
+}
+
+test "delete removes every member with the key" {
+    let v = json.Object([("k", json.Int(1)), ("j", json.Int(2)), ("k", json.Int(3))])
+    assert.eq(v.delete("k"), json.Object([("j", json.Int(2))]))
+}
+
+test "delete of a missing key or on a non-object is a no-op" {
+    assert.eq(sample().delete("zz"), sample())
+    assert.eq(json.Null.delete("k"), json.Null)
+}
+
+test "set_path updates a nested member" {
+    assert.eq(sample().set_path("a.b", json.Int(9)).path_int("a.b"), Some(9))
+    assert.eq(sample().set_path("a.b", json.Int(9)).path_str("d"), Some("x"))
+}
+
+test "set_path creates missing intermediate objects" {
+    assert.eq(
+        json.Object([]).set_path("x.y.z", json.Bool(true)).encode(),
+        "{\"x\":{\"y\":{\"z\":true}}}"
+    )
+}
+
+test "set_path through a non-object leaves the value unchanged" {
+    assert.eq(sample().set_path("d.e", json.Int(1)), sample())
+}
+
+test "set_path with an empty path replaces the whole value" {
+    assert.eq(sample().set_path("", json.Null), json.Null)
+}

@@ -1,0 +1,25 @@
+// OUTPUT: rc 0, both tests ran true
+// OUTPUT: 70.0% (7/10)  not run: 5-6, 14
+import std/io
+import std/list
+import std/option
+import std/process
+import std/string
+
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    case process.run_capture(
+        "cd '#{home}' && '#{tody}' test --coverage tests/helpers/coverage_target.tody"
+    ) {
+        Ok((rc, out, _)) -> {
+            io.println("rc #{rc}, both tests ran #{out.contains("2 passed, 0 failed")}")
+            out.lines()
+                .filter(fn(l) { l.contains("coverage_target.tody") })
+                .each(fn(l) {
+                    io.println(l.substring(l.index_of(".tody").unwrap_or(0) + 7, l.length()))
+                })
+        }
+        Err(e) -> io.println("error #{e}")
+    }
+}

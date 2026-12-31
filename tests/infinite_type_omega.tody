@@ -1,0 +1,6 @@
+// ERROR: infinite type
+fn omega(x) {
+    x(x)
+}
+
+pub fn main() { }

@@ -1,0 +1,2 @@
+// ERROR: unknown name `not`. Logical negation is `!`; conjunction and disjunction are `and` / `or`.
+pub fn f(done: Bool) -> Bool { not(done) }

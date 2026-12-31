@@ -1,0 +1,6 @@
+fn bad(x) {
+    x(x) + 1
+}
+
+pub fn main() { }
+// ERROR: infinite type

@@ -1,0 +1,70 @@
+import std/array
+import std/assert
+import std/bytes
+import std/list
+
+test "from_list and to_list round trip and get returns None out of range" {
+    let a = array.from_list(["a", "b", "c"])
+    assert.eq(a.to_list(), ["a", "b", "c"])
+    assert.eq(a.length(), 3)
+    assert.eq(a.get(0), Some("a"))
+    assert.eq(a.get(2), Some("c"))
+    assert.eq(a.get(3), None)
+    assert.eq(a.get(-1), None)
+    let big = array.generate(200000, fn(i) { i * 2 })
+    assert.ok(list.range(0, 1000).all(fn(i) { big.get(i * 199) == Some(i * 398) }), "big")
+}
+
+test "generate builds element i from f of i and is empty for n at most zero" {
+    assert.eq(array.generate(4, fn(i) { i * i }), array.from_list([0, 1, 4, 9]))
+    assert.ok(array.generate(0, fn(i) { i }).is_empty(), "zero")
+    assert.ok(array.generate(-2, fn(i) { i }).is_empty(), "negative")
+}
+
+test "set returns a new array and leaves the original unchanged" {
+    let a = array.from_list([1, 2, 3])
+    assert.eq(a.set(1, 9), array.from_list([1, 9, 3]))
+    assert.eq(a, array.from_list([1, 2, 3]))
+}
+
+test "slice clips out-of-range bounds and append concatenates" {
+    let a = array.from_list([0, 1, 2, 3, 4])
+    assert.eq(a.slice(1, 3), array.from_list([1, 2]))
+    assert.eq(a.slice(-5, 99), a)
+    assert.ok(a.slice(3, 1).is_empty(), "inverted")
+    assert.eq(array.from_list([1]).append(array.from_list([2, 3])), array.from_list([1, 2, 3]))
+}
+
+test "map filter fold and each process elements in index order" {
+    let a = array.from_list([1, 2, 3, 4])
+    assert.eq(a.map(fn(x) { x * 10 }), array.from_list([10, 20, 30, 40]))
+    assert.eq(a.filter(fn(x) { x % 2 == 0 }), array.from_list([2, 4]))
+    assert.eq(a.fold([], fn(acc, x) { [x, ..acc] }), [4, 3, 2, 1])
+    a.each(fn(x) { assert.ok(x >= 1, "each") })
+}
+
+fn record(seen: Bytes, value: Int) -> Unit {
+    let count = seen.get(0) + 1
+    seen.set(count, value)
+    seen.set(0, count)
+}
+
+test "map and generate call f from index 0 upward" {
+    let seen = bytes.new(7)
+    let _ = array.from_list([1, 2, 3])
+        .map(fn(x) {
+            record(seen, x)
+            x
+        })
+    let _ = array.generate(3, fn(i) {
+        record(seen, i * 10)
+        i
+    })
+    assert.eq(seen.to_list(), [6, 1, 2, 3, 0, 10, 20])
+}
+
+test "arrays compare and show by content" {
+    assert.ne(array.from_list([1, 2]), array.from_list([2, 1]))
+    assert.eq("#{array.from_list([1, 2])}", "array.from_list([1, 2])")
+    assert.eq("#{array.from_list([])}", "array.from_list([])")
+}

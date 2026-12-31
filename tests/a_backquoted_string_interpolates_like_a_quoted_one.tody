@@ -1,0 +1,13 @@
+// OUTPUT: say "hi" to x
+// OUTPUT: line 2
+// OUTPUT: \#{name}
+
+import std/io
+
+pub fn main() {
+    let name = "x"
+    let n = 1
+    io.println(`say "hi" to #{name}
+line #{n + 1}`)
+    io.println(`\\\#{name}`)
+}

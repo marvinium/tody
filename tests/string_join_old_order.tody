@@ -1,0 +1,6 @@
+// ERROR: type mismatch: expected [String], got String
+import std/string
+
+pub fn f(xs: [String]) -> String {
+    string.join(", ", xs)
+}

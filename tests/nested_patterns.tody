@@ -1,0 +1,37 @@
+// OUTPUT: found: 42
+// OUTPUT: inner none
+// OUTPUT: outer none
+// OUTPUT: ok and some: 99
+
+import std/io
+import std/string
+
+pub fn main() {
+    let a = Some(Some(42))
+    case a {
+        Some(Some(x)) -> io.println("found: " + string.show(x))
+        Some(None) -> io.println("inner none")
+        None -> io.println("outer none")
+    }
+
+    let b = Some(None)
+    case b {
+        Some(Some(_)) -> io.println("found something")
+        Some(None) -> io.println("inner none")
+        None -> io.println("outer none")
+    }
+
+    let c = None
+    case c {
+        Some(Some(_)) -> io.println("found something")
+        Some(None) -> io.println("inner none")
+        None -> io.println("outer none")
+    }
+
+    let r = Ok(Some(99))
+    case r {
+        Ok(Some(n)) -> io.println("ok and some: " + string.show(n))
+        Ok(None) -> io.println("ok and none")
+        Err(_) -> io.println("err")
+    }
+}

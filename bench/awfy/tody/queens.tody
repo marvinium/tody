@@ -1,0 +1,73 @@
+import std/array
+import std/option
+
+type Board = {
+    free_rows: array.Array(Bool),
+    free_maxs: array.Array(Bool),
+    free_mins: array.Array(Bool),
+    queen_rows: array.Array(Int)
+}
+
+fn row_column_free(b: Board, r: Int, c: Int) -> Bool {
+    b.free_rows.get(r)
+        .unwrap() and
+        b.free_maxs.get(c + r)
+        .unwrap() and
+        b.free_mins.get(c - r + 7)
+        .unwrap()
+}
+
+fn set_row_column(b: Board, r: Int, c: Int, v: Bool) -> Board {
+    {
+        ..b,
+        free_rows: b.free_rows.set(r, v),
+        free_maxs: b.free_maxs.set(c + r, v),
+        free_mins: b.free_mins.set(c - r + 7, v)
+    }
+}
+
+fn place_queen(b: Board, c: Int) -> (Bool, Board) {
+    try_rows(b, c, 0)
+}
+
+fn try_rows(b: Board, c: Int, r: Int) -> (Bool, Board) {
+    if r >= 8 {
+        (false, b)
+    } else if row_column_free(b, r, c) {
+        let occupied = set_row_column({ ..b, queen_rows: b.queen_rows.set(r, c) }, r, c, false)
+        if c == 7 {
+            (true, occupied)
+        } else {
+            let (placed, after) = place_queen(occupied, c + 1)
+            if placed {
+                (true, after)
+            } else {
+                try_rows(set_row_column(after, r, c, true), c, r + 1)
+            }
+        }
+    } else {
+        try_rows(b, c, r + 1)
+    }
+}
+
+fn queens() -> Bool {
+    let board = {
+        free_rows: array.generate(8, fn(_) { true }),
+        free_maxs: array.generate(16, fn(_) { true }),
+        free_mins: array.generate(16, fn(_) { true }),
+        queen_rows: array.generate(8, fn(_) { -1 })
+    }
+    place_queen(board, 0).0
+}
+
+fn solve_repeatedly(i: Int, result: Bool) -> Bool {
+    if i == 10 { result } else { solve_repeatedly(i + 1, result and queens()) }
+}
+
+fn benchmark() -> Bool {
+    solve_repeatedly(0, true)
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { benchmark() and inner_benchmark_loop(inner - 1) }
+}

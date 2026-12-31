@@ -1,0 +1,10 @@
+// ERROR: record pattern
+type Tok = { kind: Int, line: Int }
+
+fn f(t: Tok) -> Int {
+    case t { { kind } -> kind }
+}
+
+pub fn main() {
+    let _ = f({ kind: 0, line: 1 })
+}

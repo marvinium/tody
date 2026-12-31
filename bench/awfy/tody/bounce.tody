@@ -1,0 +1,79 @@
+import std/array
+import std/math
+import std/option
+import som
+
+type Ball = { x: Int, y: Int, x_vel: Int, y_vel: Int }
+
+const LIMIT: Int = 500
+
+const BALL_COUNT: Int = 100
+
+fn new_ball(r0: som.Random) -> (Ball, som.Random) {
+    let (x, r1) = som.next(r0)
+    let (y, r2) = som.next(r1)
+    let (x_vel, r3) = som.next(r2)
+    let (y_vel, r4) = som.next(r3)
+    ({ x: x % 500, y: y % 500, x_vel: x_vel % 300 - 150, y_vel: y_vel % 300 - 150 }, r4)
+}
+
+fn bounce(ball: Ball) -> (Ball, Bool) {
+    let moved_x = ball.x + ball.x_vel
+    let moved_y = ball.y + ball.y_vel
+    let (capped_x, capped_x_vel, above_x) = if moved_x > LIMIT {
+        (LIMIT, 0 - math.abs(ball.x_vel), true)
+    } else {
+        (moved_x, ball.x_vel, false)
+    }
+    let (x, x_vel, below_x) = if capped_x < 0 {
+        (0, math.abs(capped_x_vel), true)
+    } else {
+        (capped_x, capped_x_vel, false)
+    }
+    let (capped_y, capped_y_vel, above_y) = if moved_y > LIMIT {
+        (LIMIT, 0 - math.abs(ball.y_vel), true)
+    } else {
+        (moved_y, ball.y_vel, false)
+    }
+    let (y, y_vel, below_y) = if capped_y < 0 {
+        (0, math.abs(capped_y_vel), true)
+    } else {
+        (capped_y, capped_y_vel, false)
+    }
+    ({ x: x, y: y, x_vel: x_vel, y_vel: y_vel }, above_x or below_x or above_y or below_y)
+}
+
+fn create_balls(balls: array.Array(Ball), random: som.Random) -> array.Array(Ball) {
+    if balls.length() == BALL_COUNT {
+        balls
+    } else {
+        let (ball, next_random) = new_ball(random)
+        create_balls(balls.push(ball), next_random)
+    }
+}
+
+fn bounce_all(balls: array.Array(Ball), i: Int, bounces: Int) -> (array.Array(Ball), Int) {
+    if i == balls.length() {
+        (balls, bounces)
+    } else {
+        let (ball, bounced) = bounce(balls.get(i).unwrap())
+        bounce_all(balls.set(i, ball), i + 1, if bounced { bounces + 1 } else { bounces })
+    }
+}
+
+fn simulate(balls: array.Array(Ball), step: Int, bounces: Int) -> Int {
+    if step == 50 {
+        bounces
+    } else {
+        let (bounced_balls, new_bounces) = bounce_all(balls, 0, bounces)
+        simulate(bounced_balls, step + 1, new_bounces)
+    }
+}
+
+fn benchmark() -> Int {
+    simulate(create_balls(array.from_list([]), som.random()), 0, 0)
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { benchmark() == 1331 and inner_benchmark_loop(inner - 1) }
+}

@@ -1,0 +1,21 @@
+import std/assert
+import std/html
+
+test "escape replaces the five special characters" {
+    assert.eq(
+        html.escape("<a href=\"x\">Tom & 'Jerry'</a>"),
+        "&lt;a href=&quot;x&quot;&gt;Tom &amp; &#39;Jerry&#39;&lt;/a&gt;"
+    )
+    assert.eq(html.escape("plain é"), "plain é")
+}
+
+test "unescape decodes named and numeric references and leaves the rest" {
+    assert.eq(html.unescape("&lt;b&gt; &amp;amp; &quot;q&quot; &apos;"), "<b> &amp; \"q\" '")
+    assert.eq(html.unescape("&#65;&#x42;&#X43; &#233;"), "ABC é")
+    assert.eq(html.unescape("a & b &unknown; &lt &#xZZ;"), "a & b &unknown; &lt &#xZZ;")
+}
+
+test "unescape inverts escape" {
+    let s = "<script>alert('x & y')</script>"
+    assert.eq(html.unescape(html.escape(s)), s)
+}

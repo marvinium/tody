@@ -1,0 +1,24 @@
+import std/array
+import std/option
+
+fn mark(flags: array.Array(Bool), k: Int, i: Int, size: Int) -> array.Array(Bool) {
+    if k > size { flags } else { mark(flags.set(k - 1, false), k + i, i, size) }
+}
+
+fn sieve(flags: array.Array(Bool), i: Int, size: Int, count: Int) -> Int {
+    if i > size {
+        count
+    } else if flags.get(i - 1).unwrap_or(false) {
+        sieve(mark(flags, i + i, i, size), i + 1, size, count + 1)
+    } else {
+        sieve(flags, i + 1, size, count)
+    }
+}
+
+fn benchmark() -> Int {
+    sieve(array.generate(5000, fn(_) { true }), 2, 5000, 0)
+}
+
+pub fn inner_benchmark_loop(inner: Int) -> Bool {
+    if inner == 0 { true } else { benchmark() == 669 and inner_benchmark_loop(inner - 1) }
+}

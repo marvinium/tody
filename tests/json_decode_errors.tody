@@ -1,0 +1,23 @@
+// OUTPUT: trunc=unexpected end of input at position 3
+// OUTPUT: badhex=expected hex digit in \u escape at position 3
+// OUTPUT: badnum=invalid number at position 0
+// OUTPUT: badkey=expected '"' at position 1
+// OUTPUT: badclose=expected ',' or ']' at position 3
+
+import std/io
+import std/json
+
+fn show_err(label, input) {
+    case json.decode(input) {
+        Ok(_) -> io.println("#{label}=OK(unexpected)")
+        Err(e) -> io.println("#{label}=#{e}")
+    }
+}
+
+pub fn main() {
+    show_err("trunc", "[1,")
+    show_err("badhex", "\"\\uwxyz\"")
+    show_err("badnum", "-")
+    show_err("badkey", "{invalid}")
+    show_err("badclose", "[1 2]")
+}

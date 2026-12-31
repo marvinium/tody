@@ -1,0 +1,16 @@
+// OUTPUT: [7, 2] 1
+// OUTPUT: [7, 2] 1 [1, 2]
+import std/array
+import std/io
+import std/option
+
+fn both(a: array.Array(Int), first: Int) -> String {
+    "#{a.to_list()} #{first}"
+}
+
+pub fn main() {
+    let x = array.from_list([1, 2])
+    io.println(both(x.set(0, 7), x.get(0).unwrap_or(0)))
+    let y = array.from_list([1, 2])
+    io.println(both(y.set(0, 7), y.get(0).unwrap_or(0)) + " #{y.to_list()}")
+}

@@ -1,0 +1,10 @@
+// ERROR: unused value of type `[Int]`; use it, or discard it with `let _ = ...`
+
+import std/io
+import std/list
+
+pub fn main() {
+    let xs = [1, 2]
+    xs.map(fn(x) { x + 1 })
+    io.println(xs)
+}

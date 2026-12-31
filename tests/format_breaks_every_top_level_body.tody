@@ -1,0 +1,47 @@
+import std/assert
+import format
+import print
+import driver
+
+fn formats_to(src, expected) {
+    let out = format.format_source(src)
+    assert.eq(out, expected)
+    assert.eq(format.format_source(out), out)
+    assert.eq(
+        print.print_module(driver.parse_text(out)),
+        print.print_module(driver.parse_text(src))
+    )
+}
+
+test "a one-expression function body goes on its own line" {
+    formats_to("fn double(n: Int) -> Int { n * 2 }\n", "fn double(n: Int) -> Int {\n    n * 2\n}\n")
+    formats_to("pub fn main() { io.println(1) }\n", "pub fn main() {\n    io.println(1)\n}\n")
+}
+
+test "a test block body goes on its own line" {
+    formats_to("test \"t\" { assert.eq(1, 1) }\n", "test \"t\" {\n    assert.eq(1, 1)\n}\n")
+}
+
+test "a body that is a record literal stays a record inside the broken body" {
+    formats_to("fn origin() { { x: 0, y: 0 } }\n", "fn origin() {\n    { x: 0, y: 0 }\n}\n")
+}
+
+test "lambdas, case arms and if branches inside a body stay on one line" {
+    formats_to(
+        "fn f(xs) { xs.map(fn(x) { x + 1 }) }\n",
+        "fn f(xs) {\n    xs.map(fn(x) { x + 1 })\n}\n",
+    )
+    formats_to(
+        "fn sign(n: Int) -> Int {\n    if n > 0 { 1 } else { 0 }\n}\n",
+        "fn sign(n: Int) -> Int {\n    if n > 0 { 1 } else { 0 }\n}\n",
+    )
+}
+
+test "declarations without a body are unchanged" {
+    formats_to(
+        "extern fn now() -> Int = \"tody_time:now\"\n",
+        "extern fn now() -> Int = \"tody_time:now\"\n"
+    )
+    formats_to("type Color { Red, Green }\n", "type Color { Red, Green }\n")
+    formats_to("const N = 3\n", "const N = 3\n")
+}

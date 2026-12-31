@@ -1,0 +1,9 @@
+// ERROR: `Rect(..r)` is not a way to update; a variant has no update form
+type Shape {
+    Circle(radius: Int)
+    Rect(w: Int, h: Int)
+}
+
+fn f(r: Shape) -> Shape { Rect(..r, w: 5) }
+
+pub fn main() { }

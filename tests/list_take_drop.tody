@@ -1,0 +1,24 @@
+// OUTPUT: 3
+// OUTPUT: 1
+// OUTPUT: 3
+// OUTPUT: 2
+// OUTPUT: 4
+// OUTPUT: 5
+
+import std/io
+import std/list
+import std/option
+
+pub fn main() {
+    let nums = [1, 2, 3, 4, 5]
+
+    let first3 = nums.take(3)
+    io.println(first3.length())
+    io.println(first3.get(0).unwrap_or(0))
+    io.println(first3.get(2).unwrap_or(0))
+
+    let last2 = nums.drop(3)
+    io.println(last2.length())
+    io.println(last2.get(0).unwrap_or(0))
+    io.println(last2.get(1).unwrap_or(0))
+}

@@ -1,0 +1,6 @@
+// ERROR: unknown variable 'map'
+import std/list
+
+pub fn f(xs: [Int]) -> [Int] {
+    map(xs, fn(x) { x + 1 })
+}

@@ -1,0 +1,144 @@
+// OUTPUT: big 5 then 2
+// OUTPUT: pair 1 2
+// OUTPUT: one 3
+// OUTPUT: empty
+// OUTPUT: inner none
+// OUTPUT: inner 3
+// OUTPUT: outer err boom
+// OUTPUT: or-tail
+// OUTPUT: or-tail
+// OUTPUT: other
+// OUTPUT: guard fell through to 4
+// OUTPUT: answer
+// OUTPUT: forty
+// OUTPUT: other int
+// OUTPUT: hello world
+// OUTPUT: some string
+// OUTPUT: whole [9, 8]
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: tie
+// OUTPUT: a wins
+// OUTPUT: unit ok
+// OUTPUT: 3 4
+// OUTPUT: {x: 10, y: 4}
+
+import std/io
+
+type Point = { x: Int, y: Int }
+
+type Move { Rock, Paper, Scissors }
+
+fn lists(xs) {
+    case xs {
+        [x, ..rest] if x > 4 -> "big #{x} then #{rest_len(rest)}"
+        [a, b] -> "pair #{a} #{b}"
+        [a] -> "one #{a}"
+        [] -> "empty"
+        _ -> "long"
+    }
+}
+
+fn rest_len(xs) {
+    case xs {
+        [] -> 0
+        [_, ..t] -> 1 + rest_len(t)
+    }
+}
+
+fn nested(r) {
+    case r {
+        Ok(None) -> "inner none"
+        Ok(Some(n)) -> "inner #{n}"
+        Err(e) -> "outer err #{e}"
+    }
+}
+
+fn ors(xs) {
+    case xs {
+        [1, 2] | [2, 1] | [_, _, 3] -> "or-tail"
+        _ -> "other"
+    }
+}
+
+fn guards(n) {
+    case n {
+        Some(x) if x > 10 -> "big"
+        Some(x) if x < 0 -> "negative"
+        Some(x) -> "guard fell through to #{x}"
+        None -> "none"
+    }
+}
+
+fn ints(n) {
+    case n {
+        42 -> "answer"
+        40 | 41 -> "forty"
+        _ -> "other int"
+    }
+}
+
+fn strings(s) {
+    case s {
+        "hello" -> "hello world"
+        _ -> "some string"
+    }
+}
+
+fn alias(xs) {
+    case xs {
+        [_, .._] -> "whole #{xs}"
+        [] -> "none"
+    }
+}
+
+fn bools(a, b) {
+    case a, b {
+        true, true -> true
+        _, _ -> false
+    }
+}
+
+fn beats(a, b) {
+    case a, b {
+        Rock, Scissors | Paper, Rock | Scissors, Paper -> "a wins"
+        x, y if x == y -> "tie"
+        _, _ -> "b wins"
+    }
+}
+
+fn unit_sub(r) {
+    case r {
+        Ok(()) -> "unit ok"
+        Err(e) -> e
+    }
+}
+
+pub fn main() {
+    io.println(lists([5, 1, 2]))
+    io.println(lists([1, 2]))
+    io.println(lists([3]))
+    io.println(lists([]))
+    io.println(nested(Ok(None)))
+    io.println(nested(Ok(Some(3))))
+    io.println(nested(Err("boom")))
+    io.println(ors([2, 1]))
+    io.println(ors([9, 9, 3]))
+    io.println(ors([9, 9, 4]))
+    io.println(guards(Some(4)))
+    io.println(ints(42))
+    io.println(ints(41))
+    io.println(ints(1))
+    io.println(strings("hello"))
+    io.println(strings("bye"))
+    io.println(alias([9, 8]))
+    io.println(bools(true, true))
+    io.println(bools(true, false))
+    io.println(beats(Rock, Rock))
+    io.println(beats(Paper, Rock))
+    io.println(unit_sub(Ok(())))
+    let (a, b) = (3, 4)
+    io.println("#{a} #{b}")
+    let p = { x: 1, y: 4 }
+    io.println({ ..p, x: 10 })
+}

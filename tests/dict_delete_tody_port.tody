@@ -1,0 +1,66 @@
+// OUTPUT: 3
+// OUTPUT: 2
+// OUTPUT: b gone
+// OUTPUT: a=1
+// OUTPUT: 2
+// OUTPUT: 0
+// OUTPUT: true
+// OUTPUT: 3
+// OUTPUT: 100
+// OUTPUT: 50
+// OUTPUT: 0
+
+import std/dict
+import std/io
+
+fn fill(d, i, n) {
+    if i >= n { d } else { fill(d.insert(i, i * 10), i + 1, n) }
+}
+
+fn del_half(d, i, n) {
+    if i >= n { d } else { del_half(d.delete(i * 2), i + 1, n) }
+}
+
+fn check_evens_gone(d, i, n) {
+    if i >= n {
+        0
+    } else if i * 2 < 100 {
+        case d.get(i * 2) {
+            Some(_) -> 0 - 1
+            None -> check_evens_gone(d, i + 1, n)
+        }
+    } else {
+        0
+    }
+}
+
+pub fn main() {
+    let d = dict.new().insert("a", 1).insert("b", 2).insert("c", 3)
+    io.println(d.length())
+
+    let d1 = d.delete("b")
+    io.println(d1.length())
+    case d1.get("b") {
+        Some(_) -> io.println("found")
+        None -> io.println("b gone")
+    }
+    case d1.get("a") {
+        Some(v) -> io.println("a=#{v}")
+        None -> io.println("a gone")
+    }
+
+    let d2 = d1.delete("z")
+    io.println(d2.length())
+
+    let d3 = d1.delete("a").delete("c")
+    io.println(d3.length())
+    io.println(d3.is_empty())
+
+    io.println(d.length())
+
+    let big = fill(dict.new(), 0, 100)
+    io.println(big.length())
+    let big2 = del_half(big, 0, 50)
+    io.println(big2.length())
+    io.println(check_evens_gone(big2, 0, 50))
+}

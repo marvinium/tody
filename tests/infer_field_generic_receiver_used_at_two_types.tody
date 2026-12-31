@@ -1,0 +1,23 @@
+// OUTPUT: 1
+// OUTPUT: two
+// OUTPUT: 3
+
+import std/io
+
+type A = { v: Int, w: Int }
+
+type B = { w: Int, v: String }
+
+pub fn get_v(p) {
+    p.v
+}
+
+fn first(t: (a, b)) {
+    t.0
+}
+
+pub fn main() {
+    io.println(get_v({ v: 1, w: 2 }))
+    io.println(get_v({ w: 1, v: "two" }))
+    io.println(first((3, "x")) + first((0, 1)))
+}

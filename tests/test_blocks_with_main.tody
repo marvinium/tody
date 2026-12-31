@@ -1,0 +1,13 @@
+import std/assert
+
+fn square(n) {
+    n * n
+}
+
+pub fn main() {
+    panic("main does not run in a test build")
+}
+
+test "square squares" {
+    assert.eq(square(4), 16)
+}

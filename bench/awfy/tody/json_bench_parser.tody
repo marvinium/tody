@@ -1,0 +1,307 @@
+import std/option
+import std/string
+import json_bench_value
+
+type Parser = {
+    input: String,
+    index: Int,
+    line: Int,
+    column: Int,
+    current: Option(String),
+    capture_buffer: String,
+    capture_start: Int
+}
+
+pub fn parse(input: String) -> json_bench_value.JsonValue {
+    let p = {
+        input: input,
+        index: -1,
+        line: 1,
+        column: 0,
+        current: None,
+        capture_buffer: "",
+        capture_start: -1
+    }
+    let p = read(p)
+    let p = skip_white_space(p)
+    let (result, p) = read_value(p)
+    let p = skip_white_space(p)
+    if !is_end_of_text(p) { error(p, "Unexpected character") }
+    result
+}
+
+fn read_value(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    case p.current {
+        Some("n") -> read_null(p)
+        Some("t") -> read_true(p)
+        Some("f") -> read_false(p)
+        Some("\"") -> read_string(p)
+        Some("[") -> read_array(p)
+        Some("{") -> read_object(p)
+        Some("-") | Some("0") | Some("1") | Some("2") | Some("3") | Some("4") | Some("5") | Some(
+            "6"
+        ) | Some("7") | Some("8") | Some("9") -> read_number(p)
+        Some(_) -> expected(p, "value")
+        None -> panic("NullPointerException: switch on a null current character")
+    }
+}
+
+fn read_array(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let p = read(p)
+    let array = json_bench_value.new_values()
+    let p = skip_white_space(p)
+    let (closed, p) = read_char(p, "]")
+    if closed {
+        (json_bench_value.JsonArray(array), p)
+    } else {
+        let (array, p) = read_array_elements(p, array)
+        let (closed, p) = read_char(p, "]")
+        if !closed { expected(p, "',' or ']'") }
+        (json_bench_value.JsonArray(array), p)
+    }
+}
+
+fn read_array_elements(
+    p: Parser,
+    array: json_bench_value.Values
+) -> (json_bench_value.Values, Parser) {
+    let p = skip_white_space(p)
+    let (value, p) = read_value(p)
+    let array = array.values_add(value)
+    let p = skip_white_space(p)
+    let (more, p) = read_char(p, ",")
+    if more { read_array_elements(p, array) } else { (array, p) }
+}
+
+fn read_object(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let p = read(p)
+    let object = json_bench_value.new_object()
+    let p = skip_white_space(p)
+    let (closed, p) = read_char(p, "}")
+    if closed {
+        (json_bench_value.JsonObject(object), p)
+    } else {
+        let (object, p) = read_object_members(p, object)
+        let (closed, p) = read_char(p, "}")
+        if !closed { expected(p, "',' or '}'") }
+        (json_bench_value.JsonObject(object), p)
+    }
+}
+
+fn read_object_members(
+    p: Parser,
+    object: json_bench_value.Object
+) -> (json_bench_value.Object, Parser) {
+    let p = skip_white_space(p)
+    let (name, p) = read_name(p)
+    let p = skip_white_space(p)
+    let (colon, p) = read_char(p, ":")
+    if !colon { expected(p, "':'") }
+    let p = skip_white_space(p)
+    let (value, p) = read_value(p)
+    let object = object.object_add(name, value)
+    let p = skip_white_space(p)
+    let (more, p) = read_char(p, ",")
+    if more { read_object_members(p, object) } else { (object, p) }
+}
+
+fn read_name(p: Parser) -> (String, Parser) {
+    if p.current != Some("\"") { expected(p, "name") }
+    read_string_internal(p)
+}
+
+fn read_null(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let p = read(p)
+    let p = read_required_char(p, "u")
+    let p = read_required_char(p, "l")
+    let p = read_required_char(p, "l")
+    (json_bench_value.NULL, p)
+}
+
+fn read_true(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let p = read(p)
+    let p = read_required_char(p, "r")
+    let p = read_required_char(p, "u")
+    let p = read_required_char(p, "e")
+    (json_bench_value.TRUE, p)
+}
+
+fn read_false(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let p = read(p)
+    let p = read_required_char(p, "a")
+    let p = read_required_char(p, "l")
+    let p = read_required_char(p, "s")
+    let p = read_required_char(p, "e")
+    (json_bench_value.FALSE, p)
+}
+
+fn read_required_char(p: Parser, ch: String) -> Parser {
+    let (found, p) = read_char(p, ch)
+    if !found { expected(p, "'" + ch + "'") }
+    p
+}
+
+fn read_string(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let (string, p) = read_string_internal(p)
+    (json_bench_value.JsonString(string), p)
+}
+
+fn read_string_internal(p: Parser) -> (String, Parser) {
+    let p = read(p)
+    let p = start_capture(p)
+    let p = read_string_body(p)
+    let (string, p) = end_capture(p)
+    let p = read(p)
+    (string, p)
+}
+
+fn read_string_body(p: Parser) -> Parser {
+    if p.current == Some("\"") {
+        p
+    } else if p.current == Some("\\") {
+        let p = pause_capture(p)
+        let p = read_escape(p)
+        read_string_body(start_capture(p))
+    } else {
+        read_string_body(read(p))
+    }
+}
+
+fn read_escape(p: Parser) -> Parser {
+    let p = read(p)
+    let escaped = case p.current {
+        Some("\"") | Some("/") | Some("\\") -> p.current.unwrap_or("")
+        Some("b") -> string.from_codepoint(8)
+        Some("f") -> string.from_codepoint(12)
+        Some("n") -> "\n"
+        Some("r") -> string.from_codepoint(13)
+        Some("t") -> "\t"
+        Some(_) -> expected(p, "valid escape sequence")
+        None -> panic("NullPointerException: switch on a null current character")
+    }
+    read({ ..p, capture_buffer: p.capture_buffer + escaped })
+}
+
+fn read_number(p: Parser) -> (json_bench_value.JsonValue, Parser) {
+    let p = start_capture(p)
+    let (_, p) = read_char(p, "-")
+    let first_digit = p.current
+    let (digit, p) = read_digit(p)
+    if !digit { expected(p, "digit") }
+    let p = if first_digit != Some("0") { read_digits(p) } else { p }
+    let (_, p) = read_fraction(p)
+    let (_, p) = read_exponent(p)
+    let (number, p) = end_capture(p)
+    (json_bench_value.JsonNumber(number), p)
+}
+
+fn read_digits(p: Parser) -> Parser {
+    let (digit, p) = read_digit(p)
+    if digit { read_digits(p) } else { p }
+}
+
+fn read_fraction(p: Parser) -> (Bool, Parser) {
+    let (dot, p) = read_char(p, ".")
+    if !dot {
+        (false, p)
+    } else {
+        let (digit, p) = read_digit(p)
+        if !digit { expected(p, "digit") }
+        (true, read_digits(p))
+    }
+}
+
+fn read_exponent(p: Parser) -> (Bool, Parser) {
+    let (lower_e, p) = read_char(p, "e")
+    let (e, p) = if lower_e { (true, p) } else { read_char(p, "E") }
+    if !e {
+        (false, p)
+    } else {
+        let (plus, p) = read_char(p, "+")
+        let p = if plus { p } else { read_char(p, "-").1 }
+        let (digit, p) = read_digit(p)
+        if !digit { expected(p, "digit") }
+        (true, read_digits(p))
+    }
+}
+
+fn read_char(p: Parser, ch: String) -> (Bool, Parser) {
+    if p.current != Some(ch) { (false, p) } else { (true, read(p)) }
+}
+
+fn read_digit(p: Parser) -> (Bool, Parser) {
+    if !is_digit(p) { (false, p) } else { (true, read(p)) }
+}
+
+fn skip_white_space(p: Parser) -> Parser {
+    if is_white_space(p) { skip_white_space(read(p)) } else { p }
+}
+
+fn read(p: Parser) -> Parser {
+    let p = if p.current == Some("\n") { { ..p, line: p.line + 1, column: 0 } } else { p }
+    let index = p.index + 1
+    { ..p, index: index, current: p.input.char_at(index) }
+}
+
+fn start_capture(p: Parser) -> Parser {
+    { ..p, capture_start: p.index }
+}
+
+fn capture_end(p: Parser) -> Int {
+    if p.current == None { p.index } else { p.index - 1 }
+}
+
+fn pause_capture(p: Parser) -> Parser {
+    let end = capture_end(p)
+    {
+        ..p,
+        capture_buffer: p.capture_buffer + p.input.substring(p.capture_start, end + 1),
+        capture_start: -1
+    }
+}
+
+fn end_capture(p: Parser) -> (String, Parser) {
+    let end = capture_end(p)
+    if "" == p.capture_buffer {
+        (p.input.substring(p.capture_start, end + 1), { ..p, capture_start: -1 })
+    } else {
+        let captured = p.capture_buffer + p.input.substring(p.capture_start, end + 1)
+        (captured, { ..p, capture_buffer: "", capture_start: -1 })
+    }
+}
+
+fn expected(p: Parser, what: String) -> a {
+    if is_end_of_text(p) {
+        error(p, "Unexpected end of input")
+    } else {
+        error(p, "Expected " + what)
+    }
+}
+
+fn error(p: Parser, message: String) -> a {
+    panic("ParseException: #{message} at #{p.index}:#{p.line}:#{p.column - 1}")
+}
+
+fn is_white_space(p: Parser) -> Bool {
+    p.current == Some(" ") or
+        p.current == Some("\t") or
+        p.current == Some("\n") or
+        p.current == Some("\r")
+}
+
+fn is_digit(p: Parser) -> Bool {
+    p.current == Some("0") or
+        p.current == Some("1") or
+        p.current == Some("2") or
+        p.current == Some("3") or
+        p.current == Some("4") or
+        p.current == Some("5") or
+        p.current == Some("6") or
+        p.current == Some("7") or
+        p.current == Some("8") or
+        p.current == Some("9")
+}
+
+fn is_end_of_text(p: Parser) -> Bool {
+    p.current == None
+}

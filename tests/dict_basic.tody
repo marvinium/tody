@@ -1,0 +1,42 @@
+// OUTPUT: 0
+// OUTPUT: true
+// OUTPUT: 3
+// OUTPUT: false
+// OUTPUT: 10
+// OUTPUT: 0
+// OUTPUT: world
+// OUTPUT: hello
+// OUTPUT: 3
+// OUTPUT: 10
+// OUTPUT: 30
+
+import std/io
+import std/dict
+import std/option
+
+pub fn main() {
+    let d0 = dict.new()
+    io.println(d0.length())
+    io.println(d0.is_empty())
+
+    let d1 = d0.insert("a", 10)
+    let d2 = d1.insert("b", 20)
+    let d3 = d2.insert("c", 30)
+    io.println(d3.length())
+    io.println(d3.is_empty())
+
+    io.println(d3.get("a").unwrap_or(99))
+    io.println(d3.get("z").unwrap_or(0))
+
+    let d4 = dict.new().insert(1, "hello")
+    let d5 = d4.insert(2, "world")
+    io.println(d5.get(2).unwrap_or("miss"))
+    io.println(d5.get(1).unwrap_or("miss"))
+
+    let d6 = d3.insert("a", 99)
+    io.println(d6.length())
+
+    let _ks = d3.keys()
+    io.println(d3.get("a").unwrap_or(0))
+    io.println(d3.get("c").unwrap_or(0))
+}

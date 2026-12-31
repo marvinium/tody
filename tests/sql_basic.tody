@@ -1,0 +1,19 @@
+// OUTPUT:  WHERE status = 'unread' AND starred = 1
+// OUTPUT:  WHERE name = 'O''Brien'
+// OUTPUT:
+// OUTPUT:  WHERE title LIKE '%cats%' ESCAPE '\' OR content LIKE '%dogs%' ESCAPE '\'
+
+import std/io
+import std/sql
+
+pub fn main() {
+    let c = [sql.eq_str("status", "unread"), sql.eq_int("starred", 1)]
+    io.println(sql.where_and(c))
+
+    io.println(sql.where_and([sql.eq_str("name", "O'Brien")]))
+
+    io.println(sql.where_and([]))
+
+    let c2 = [sql.like("title", "cats"), sql.like("content", "dogs")]
+    io.println(sql.where_or(c2))
+}

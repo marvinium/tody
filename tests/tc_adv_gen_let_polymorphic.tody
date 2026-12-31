@@ -1,0 +1,13 @@
+// OUTPUT: 7
+// OUTPUT: hi!
+import std/io
+import std/string
+
+fn id(x) {
+    x
+}
+
+pub fn main() {
+    io.println(string.show(id(7)))
+    io.println(id("hi") + "!")
+}

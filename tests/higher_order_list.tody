@@ -1,0 +1,64 @@
+// OUTPUT: 2
+// OUTPUT: 10
+// OUTPUT: 1
+// OUTPUT: 25
+// OUTPUT: 3
+// OUTPUT: 3
+// OUTPUT: 15
+// OUTPUT: 120
+// OUTPUT: 5
+
+import std/io
+import std/list
+import std/option
+
+fn double(x) {
+    x * 2
+}
+
+fn square(x) {
+    x * x
+}
+
+fn is_positive(x) {
+    x > 0
+}
+
+fn is_even(x) {
+    x % 2 == 0
+}
+
+fn add(acc, x) {
+    acc + x
+}
+
+fn multiply(acc, x) {
+    acc * x
+}
+
+fn count_acc(acc, x) {
+    acc + 1
+}
+
+pub fn main() {
+    let arr1 = [1, 2, 3, 4, 5]
+    let doubled = arr1.map(double)
+    io.println(doubled.get(0).unwrap_or(0))
+    io.println(doubled.get(4).unwrap_or(0))
+
+    let squared = arr1.map(square)
+    io.println(squared.get(0).unwrap_or(0))
+    io.println(squared.get(4).unwrap_or(0))
+
+    let arr2 = [-2, -1, 0, 1, 2, 3]
+    let positives = arr2.filter(is_positive)
+    io.println(positives.length())
+
+    let arr3 = [1, 2, 3, 4, 5, 6]
+    let evens = arr3.filter(is_even)
+    io.println(evens.length())
+
+    io.println(arr1.fold(0, add))
+    io.println(arr1.fold(1, multiply))
+    io.println(arr1.fold(0, count_acc))
+}

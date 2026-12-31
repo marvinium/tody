@@ -1,0 +1,13 @@
+// OUTPUT: panic: file.Reader is closed
+// EXIT: 1
+import std/file
+import std/process
+import std/result
+
+pub fn main() {
+    let path = "/tmp/tody-escape-#{process.pid()}"
+    let _ = file.write(path, "x\n")
+    let escaped = file.with_reader(path, fn(r) { r }).unwrap()
+    let _ = file.delete(path)
+    let _ = escaped.read_line()
+}

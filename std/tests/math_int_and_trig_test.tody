@@ -1,0 +1,73 @@
+import std/assert
+import std/math
+import std/string
+
+fn near(a, b) {
+    math.sqrt((a - b) * (a - b)) < 0.000000001
+}
+
+test "isqrt floors the root and is exact on bignums" {
+    assert.eq(math.isqrt(0), 0)
+    assert.eq(math.isqrt(17), 4)
+    assert.eq(math.isqrt(math.pow_int(10, 40)), math.pow_int(10, 20))
+}
+
+test "gcd and lcm are non-negative and treat zero as expected" {
+    assert.eq(math.gcd(12, 18), 6)
+    assert.eq(math.gcd(-4, 6), 2)
+    assert.eq(math.gcd(0, 0), 0)
+    assert.eq(math.lcm(4, 6), 12)
+    assert.eq(math.lcm(-4, 6), 12)
+    assert.eq(math.lcm(0, 5), 0)
+}
+
+test "pow_int is exact at any size" {
+    assert.eq(math.pow_int(2, 10), 1024)
+    assert.eq(math.pow_int(0, 0), 1)
+    assert.eq(math.pow_int(-3, 3), -27)
+    assert.eq(string.show(math.pow_int(2, 100)), "1267650600228229401496703205376")
+}
+
+test "exp and log are inverses and log of a non-positive is nan" {
+    assert.ok(near(math.exp(1.0), math.E), "exp 1")
+    assert.ok(near(math.log(math.E), 1.0), "log e")
+    assert.ok(near(math.log(math.exp(2.5)), 2.5), "roundtrip")
+    assert.eq(string.show(math.log(-1.0)), "nan")
+}
+
+test "trig functions agree at known angles" {
+    assert.ok(near(math.sin(math.PI / 2.0), 1.0), "sin")
+    assert.ok(near(math.cos(math.PI), -1.0), "cos")
+    assert.ok(near(math.tan(math.PI / 4.0), 1.0), "tan")
+    assert.ok(near(math.asin(1.0), math.PI / 2.0), "asin")
+    assert.ok(near(math.acos(1.0), 0.0), "acos")
+    assert.ok(near(math.atan(1.0), math.PI / 4.0), "atan")
+    assert.eq(string.show(math.asin(2.0)), "nan")
+}
+
+test "atan2 takes the quadrant from both arguments" {
+    assert.ok(near(math.atan2(1.0, 1.0), math.PI / 4.0), "first quadrant")
+    assert.ok(near(math.atan2(1.0, -1.0), 3.0 * math.PI / 4.0), "second quadrant")
+    assert.ok(near(math.atan2(-1.0, -1.0), -3.0 * math.PI / 4.0), "third quadrant")
+    assert.ok(near(math.atan2(0.0, -1.0), math.PI), "negative axis")
+}
+
+test "popcount and bit_length follow two's complement on negatives" {
+    assert.eq(math.popcount(0), 0)
+    assert.eq(math.popcount(255), 8)
+    assert.eq(math.popcount(math.pow_int(2, 100)), 1)
+    assert.eq(math.popcount(-1), -1)
+    assert.eq(math.popcount(-8), -4)
+    assert.eq(math.bit_length(0), 0)
+    assert.eq(math.bit_length(255), 8)
+    assert.eq(math.bit_length(256), 9)
+    assert.eq(math.bit_length(-1), 0)
+    assert.eq(math.bit_length(-256), 8)
+    assert.eq(math.bit_length(math.pow_int(2, 100)), 101)
+}
+
+test "bit_not is minus n minus one" {
+    assert.eq(math.bit_not(5), -6)
+    assert.eq(math.bit_not(-1), 0)
+    assert.eq(math.bit_not(math.pow_int(2, 64)), 0 - math.pow_int(2, 64) - 1)
+}

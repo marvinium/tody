@@ -1,0 +1,69 @@
+import std/assert
+import std/bytes
+import std/compress/gzip
+import std/file
+import std/list
+import std/process
+import std/result
+import std/string
+
+fn tmp(name) {
+    "/tmp/tody-gzip-" + string.show(process.pid()) + "-" + name
+}
+
+test "write_gzip produces a file that external gunzip decodes" {
+    let gz = tmp("w.gz")
+    let plain = tmp("w.txt")
+    assert.eq(file.write_gzip(gz, "héllo gzip 你好\nline 2\n"), Ok(()))
+    assert.eq(process.run("gunzip -c " + gz + " > " + plain), Ok(0))
+    assert.eq(file.read(plain), Ok("héllo gzip 你好\nline 2\n"))
+    assert.ok(file.size(gz).unwrap() > 0, "non-empty archive")
+    let _ = file.delete(gz)
+    let _ = file.delete(plain)
+}
+
+test "read_gzip decodes a file made by external gzip and reads a plain file as is" {
+    let gz = tmp("r.gz")
+    let plain = tmp("r.txt")
+    assert.eq(file.write(plain, "from external\n"), Ok(()))
+    assert.eq(process.run("gzip -c " + plain + " > " + gz), Ok(0))
+    assert.eq(file.read_gzip(gz), Ok("from external\n"))
+    assert.eq(file.read_gzip(plain), Ok("from external\n"))
+    assert.eq(file.read_gzip(tmp("missing")), Err("No such file or directory"))
+    let _ = file.delete(gz)
+    let _ = file.delete(plain)
+}
+
+test "write_gzip and read_gzip round-trip and replace an existing file" {
+    let gz = tmp("rt.gz")
+    assert.eq(file.write_gzip(gz, "first"), Ok(()))
+    assert.eq(file.write_gzip(gz, ""), Ok(()))
+    assert.eq(file.read_gzip(gz), Ok(""))
+    assert.eq(file.write_gzip(gz, "second"), Ok(()))
+    assert.eq(file.read_gzip(gz), Ok("second"))
+    assert.eq(file.write_gzip(tmp("missing") + "/x.gz", "x"), Err("No such file or directory"))
+    let _ = file.delete(gz)
+}
+
+test "read_gzip reports a truncated or corrupt gzip file as invalid gzip data" {
+    let gz = tmp("bad.gz")
+    let packed = gzip.compress(bytes.from_string("hello world ".repeat(1000)))
+    let size = packed.length()
+    let bad_checksum = bytes.concat(packed.slice(0, size - 8), bytes.from_string("abcdefgh"))
+    [
+        packed.slice(0, 2),
+        packed.slice(0, 10),
+        packed.slice(0, size / 2),
+        packed.slice(0, size - 1),
+        bad_checksum
+    ].each(fn(data) {
+        assert.eq(file.write_bytes_all(gz, data), Ok(()))
+        assert.eq(file.read_gzip(gz), Err("invalid gzip data"))
+    })
+    let _ = file.delete(gz)
+}
+
+test "read_gzip names the reason a file cannot be read" {
+    assert.eq(file.read_gzip("/tmp"), Err("Is a directory"))
+    assert.eq(file.write_gzip("/tmp", "x"), Err("Is a directory"))
+}

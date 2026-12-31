@@ -1,0 +1,147 @@
+import std/option
+import std/string
+
+pub opaque type Ratio { Ratio(raw: Foreign) }
+
+extern fn prim_new(n: Int, d: Int) -> Foreign = "tody_ratio:new"
+
+extern fn prim_of_int(n: Int) -> Foreign = "exact"
+
+extern fn prim_of_float(f: Float) -> Foreign = "tody_ratio:from_float"
+
+extern fn prim_approx(f: Float, eps: Float) -> Foreign = "tody_ratio:approx"
+
+extern fn prim_add(a: Foreign, b: Foreign) -> Foreign = "+"
+
+extern fn prim_sub(a: Foreign, b: Foreign) -> Foreign = "-"
+
+extern fn prim_mul(a: Foreign, b: Foreign) -> Foreign = "*"
+
+extern fn prim_div(a: Foreign, b: Foreign) -> Foreign = "tody_ratio:div"
+
+extern fn prim_neg(a: Foreign) -> Foreign = "-"
+
+extern fn prim_lt(a: Foreign, b: Foreign) -> Bool = "<"
+
+extern fn prim_eq(a: Foreign, b: Foreign) -> Bool = "="
+
+extern fn prim_numer(a: Foreign) -> Int = "numerator"
+
+extern fn prim_denom(a: Foreign) -> Int = "denominator"
+
+extern fn prim_to_float(a: Foreign) -> Float = "inexact"
+
+extern fn prim_floor(a: Foreign) -> Int = "floor"
+
+extern fn prim_ceil(a: Foreign) -> Int = "ceiling"
+
+extern fn prim_truncate(a: Foreign) -> Int = "truncate"
+
+extern fn prim_show(a: Foreign) -> String = "number->string"
+
+fn raw(a) {
+    case a { Ratio(r) -> r }
+}
+
+pub fn new(n: Int, d: Int) -> Ratio {
+    Ratio(prim_new(n, d))
+}
+
+pub fn from_int(n: Int) -> Ratio {
+    Ratio(prim_of_int(n))
+}
+
+pub fn from_float(f: Float) -> Ratio {
+    Ratio(prim_of_float(f))
+}
+
+pub fn approx(f: Float, eps: Float) -> Ratio {
+    Ratio(prim_approx(f, eps))
+}
+
+pub fn add(a: Ratio, b: Ratio) -> Ratio {
+    Ratio(prim_add(raw(a), raw(b)))
+}
+
+pub fn sub(a: Ratio, b: Ratio) -> Ratio {
+    Ratio(prim_sub(raw(a), raw(b)))
+}
+
+pub fn mul(a: Ratio, b: Ratio) -> Ratio {
+    Ratio(prim_mul(raw(a), raw(b)))
+}
+
+pub fn div(a: Ratio, b: Ratio) -> Ratio {
+    Ratio(prim_div(raw(a), raw(b)))
+}
+
+pub fn neg(a: Ratio) -> Ratio {
+    Ratio(prim_neg(raw(a)))
+}
+
+pub fn abs(a: Ratio) -> Ratio {
+    if sign(a) < 0 { neg(a) } else { a }
+}
+
+pub fn is_zero(a: Ratio) -> Bool {
+    prim_numer(raw(a)) == 0
+}
+
+pub fn sign(a: Ratio) -> Int {
+    let n = prim_numer(raw(a))
+    if n < 0 { -1 } else if n == 0 { 0 } else { 1 }
+}
+
+pub fn compare(a: Ratio, b: Ratio) -> Int {
+    if prim_lt(raw(a), raw(b)) { -1 } else if prim_eq(raw(a), raw(b)) { 0 } else { 1 }
+}
+
+pub fn numer(a: Ratio) -> Int {
+    prim_numer(raw(a))
+}
+
+pub fn denom(a: Ratio) -> Int {
+    prim_denom(raw(a))
+}
+
+pub fn to_float(a: Ratio) -> Float {
+    prim_to_float(raw(a))
+}
+
+pub fn floor(a: Ratio) -> Int {
+    prim_floor(raw(a))
+}
+
+pub fn ceil(a: Ratio) -> Int {
+    prim_ceil(raw(a))
+}
+
+pub fn truncate(a: Ratio) -> Int {
+    prim_truncate(raw(a))
+}
+
+pub fn round(a: Ratio) -> Int {
+    let half = new(1, 2)
+    if sign(a) < 0 { 0 - a.neg().add(half).floor() } else { floor(add(a, half)) }
+}
+
+pub fn show(a: Ratio) -> String {
+    prim_show(raw(a))
+}
+
+pub fn parse(s: String) -> Option(Ratio) {
+    let t = s.trim()
+    case t.split_once("/") {
+        None -> t.parse_int().map(from_int)
+        Some((n, d)) -> {
+            case n.parse_int(), d.parse_int() {
+                Some(a), Some(b) -> if b == 0 or d.starts_with("-") or d.starts_with("+") {
+                    None
+                } else {
+                    Some(new(a, b))
+                }
+                _, _ -> None
+            }
+        }
+    }
+}

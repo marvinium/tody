@@ -1,0 +1,34 @@
+import std/string
+import std/assert
+import driver
+
+fn cfg() {
+    driver.new_cfg(driver.find_home())
+}
+
+test "a plain build leaves the tests out" {
+    case driver.chez_frontend(cfg(), "tests/helpers/main_and_tests.tody", false) {
+        Ok(text) -> {
+            assert.ok(!text.contains("__test_"), "no test constant or test entry")
+            assert.ok(text.contains("(main:main)"), "starts at main")
+        }
+        Err(_) -> assert.fail("builds")
+    }
+}
+
+test "a test build starts at the test entry even when the file has a main" {
+    case driver.chez_frontend(cfg(), "tests/helpers/main_and_tests.tody", true) {
+        Ok(text) -> {
+            assert.ok(text.contains("(main:__test_main)"), "starts at the test entry")
+            assert.ok(text.contains("double doubles"), "has the test")
+        }
+        Err(_) -> assert.fail("builds")
+    }
+}
+
+test "a plain build of a file without main is an error" {
+    assert.ok(
+        driver.chez_frontend(cfg(), "tests/helpers/only_tests.tody", false) == Err(1),
+        "no main"
+    )
+}

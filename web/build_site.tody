@@ -1,0 +1,529 @@
+import std/dict
+import std/file
+import std/html
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+import site/highlight
+import site/hints
+import site/markdown
+import site/samples
+import site/tour
+
+const REPO = "https://github.com/marvinium/tody"
+
+const ROOT = "{{root}}"
+
+const EDITOR_COLUMNS = 55
+
+const SAMPLE_DIR = "_build/web/sample"
+
+const VERSION_LINE = "Tody is at version "
+
+const DOC_PAGES = [
+    ("SPEC.md", "docs/spec/", "Language spec", "Every rule of the language, with examples."),
+    (
+        "docs/std-surface.md",
+        "docs/std/",
+        "Standard library",
+        "Signatures and contracts of every std module."
+    ),
+    (
+        "docs/editors.md",
+        "docs/editors/",
+        "Editors",
+        "Language server, tree-sitter grammar and the Zed extension."
+    ),
+]
+
+type Site = { out: String, layout: String, spec_ids: dict.Dict(String, String) }
+
+type Page = {
+    path: String,
+    title: String,
+    description: String,
+    section: String,
+    body: String,
+    scripts: [String]
+}
+
+pub fn main() {
+    let out = process.args().first().unwrap_or("_build/web/dist")
+    let spec = read("SPEC.md")?
+    let site = { out, layout: read("web/templates/layout.html")?, spec_ids: spec_sections(spec), }
+    let t = tour.parse(read("docs/tour.md")?)
+    fits_editor(t)?
+    let readme = read("README.md")?
+    let home = read("web/templates/home.html")?
+    write_page(site, home_page(home, readme, spec, tour.lessons(t).length())?)?
+    write_page(site, contents_page(t))?
+    write_page(site, everything_page(site, t))?
+    write_page(site, outro_page(t))?
+    let lessons = tour.lessons(t)
+    lessons.enumerate()
+        .map(fn(p) { lesson_page(site, lessons, p.0, p.1) })
+        .fold(Ok(()), fn(acc, page) {
+            case acc {
+                Ok(_) -> write_page(site, page)
+                Err(e) -> Err(e)
+            }
+        })?
+    write_page(site, play_page(readme_example(readme)))?
+    write_page(site, docs_index())?
+    DOC_PAGES.fold(Ok(()), fn(acc, d) {
+        case acc {
+            Ok(_) -> {
+                let (src_path, path, title, description) = d
+                let src = read(src_path)?
+                write_page(site, doc_page(src_path, path, title, description, src))
+            }
+            Err(e) -> Err(e)
+        }
+    })?
+    io.println("wrote #{lessons.length()} lessons and #{DOC_PAGES.length()} docs to #{out}")
+    Ok(())
+}
+
+fn fits_editor(t: tour.Tour) -> Result(Unit, String) {
+    case tour.wider_than(tour.lessons(t), EDITOR_COLUMNS) {
+        [] -> Ok(())
+        wide -> Err(
+            "docs/tour.md: lines wider than the #{EDITOR_COLUMNS}-column editor in #{wide.join(", ")}"
+        )
+    }
+}
+
+fn read(path: String) -> Result(String, String) {
+    file.read(path).context(path)
+}
+
+fn root_of(path: String) -> String {
+    "../".repeat(path.split("/").length() - 1)
+}
+
+fn write_page(site: Site, page: Page) -> Result(Unit, String) {
+    let root = root_of(page.path)
+    let current = fn(name) { if page.section == name { " aria-current=\"page\"" } else { "" } }
+    let scripts = page.scripts.map(fn(s) { "<script src=\"#{root}static/#{s}\" defer></script>" })
+        .join("\n")
+    let text = site.layout.replace("{{title}}", html.escape(page.title))
+        .replace("{{description}}", html.escape(page.description))
+        .replace("{{section}}", page.section)
+        .replace("{{nav_tour}}", current("tour"))
+        .replace("{{nav_play}}", current("play"))
+        .replace("{{nav_docs}}", current("docs"))
+        .replace("{{scripts}}", scripts)
+        .replace("{{root}}", root)
+        .replace("{{body}}", page.body.replace("{{root}}", root))
+    let full = "#{site.out}/#{page.path}"
+    let dir = full.substring(0, full.last_index_of("/").unwrap_or(0))
+    file.mkdir(dir)?
+    file.write(full, text)
+}
+
+fn spec_sections(spec: String) -> dict.Dict(String, String) {
+    dict.from_list(
+        markdown.headings(spec)
+            .filter(fn(h) { h.level >= 2 and h.text.substring(0, 1).is_digit() })
+            .map(fn(h) { (section_number(h.text), h.id) }),
+    )
+}
+
+fn section_number(text: String) -> String {
+    let word = text.split(" ").first().unwrap_or("")
+    word.strip_suffix(".").unwrap_or(word)
+}
+
+fn spec_link(site: Site, spec: String) -> String {
+    let refs = spec.strip_prefix("SPEC ").unwrap_or(spec).split(", ")
+    let links = refs.map(fn(r) {
+        let number = r.strip_prefix("§").unwrap_or(r)
+        case site.spec_ids.get(number) {
+            Some(id) -> "<a href=\"#{ROOT}docs/spec/##{id}\">#{html.escape(r)}</a>"
+            None -> html.escape(r)
+        }
+    })
+    "<p class=\"spec-ref\">Spec: #{links.join(", ")}</p>"
+}
+
+fn link_rewriter(doc_path: String, root: String) -> fn(String) -> String {
+    let base = doc_path.split("/").take(doc_path.split("/").length() - 1)
+    fn(href) {
+        if href.starts_with("http") or href.starts_with("#") or href.starts_with("mailto:") {
+            href
+        } else {
+            let (path, anchor) = case href.split_once("#") {
+                Some((p, a)) -> (p, "#" + a)
+                None -> (href, "")
+            }
+            let target = normalize(base.append(path.split("/")))
+            case target {
+                "SPEC.md" -> "#{root}docs/spec/#{anchor}"
+                "docs/std-surface.md" -> "#{root}docs/std/#{anchor}"
+                "docs/editors.md" -> "#{root}docs/editors/#{anchor}"
+                "docs/tour.md" -> "#{root}tour/"
+                "README.md" -> "#{root}"
+                _ if path.ends_with("/") -> "#{REPO}/tree/main/#{target}"
+                _ -> "#{REPO}/blob/main/#{target}#{anchor}"
+            }
+        }
+    }
+}
+
+fn normalize(parts: [String]) -> String {
+    parts.fold([], fn(acc, p) {
+        case p {
+            "" | "." -> acc
+            ".." -> acc.drop(1)
+            _ -> [p, ..acc]
+        }
+    })
+        .reverse()
+        .join("/")
+}
+
+fn readme_example(readme: String) -> (String, String, String) {
+    let lines = readme.lines()
+    let block = fn(lang) {
+        let start = lines.find_index(fn(l) { l == "```" + lang }).unwrap_or(0) + 1
+        lines.drop(start)
+            .take(lines.drop(start).find_index(fn(l) { l == "```" }).unwrap_or(0))
+            .join("\n")
+    }
+    let sig = block("text").lines().filter(fn(l) { !l.starts_with("$") }).join("\n")
+    (block("tody"), block("output"), sig)
+}
+
+fn checked_signatures(code: String, sig: String) -> Result(String, String) {
+    let path = "#{SAMPLE_DIR}/ports.tody"
+    file.mkdir(SAMPLE_DIR)?
+    file.write(path, code + "\n")?
+    let (_, out, errs) = process.exec_capture(["./tody", "sig", path], "")?
+    let printed = (out + errs).trim()
+    if printed == sig {
+        Ok(sig)
+    } else {
+        Err("README.md: the `tody sig ports.tody` block is out of date; it now prints\n#{printed}")
+    }
+}
+
+fn version_of(readme: String) -> String {
+    readme.lines()
+        .find(fn(l) { l.starts_with(VERSION_LINE) })
+        .map(fn(l) { samples.words([l.replace(VERSION_LINE, "")]).first().unwrap_or("") })
+        .unwrap_or("")
+}
+
+fn home_page(template: String, readme: String, spec: String, lesson_count: Int) -> Result(
+    Page,
+    String
+) {
+    let (code, output, sig) = readme_example(readme)
+    let pieces = hints.annotate(code, checked_signatures(code, sig)?)
+    let line = fn(start) {
+        samples.line_of(code, start)
+            .map(fn(n) { "#{n}" })
+            .ok_or("README.md: the home page has a note beside `#{start}`, which is gone")
+    }
+    let parse_line = line("fn parse_port(")?
+    let check_line = line("fn check(")?
+    let main_line = line("pub fn main(")?
+    let keywords = samples.words(samples.fence_after(spec, "There are 16 keywords"))
+    let body = template.replace("{{example_code}}", hints.markup(pieces))
+        .replace("{{parse_line}}", parse_line)
+        .replace("{{check_line}}", check_line)
+        .replace("{{main_line}}", main_line)
+        .replace("{{example_output}}", html.escape(output))
+        .replace("{{keywords}}", keywords.map(fn(k) { "<li><code>#{k}</code></li>" }).join(""))
+        .replace("{{version}}", version_of(readme))
+        .replace("{{lesson_count}}", "#{lesson_count}")
+    Ok(
+        {
+            path: "index.html",
+            title: "Tody · Small, fast, type-safe",
+            description: "Tody is a small functional language with whole-module type inference, compiled to native code through Chez Scheme.",
+            section: "home",
+            body,
+            scripts: []
+        }
+    )
+}
+
+fn editor(code: String, output: String, runnable: Bool, file_name: String) -> String {
+    let attrs = if runnable { "" } else { " readonly" }
+    let note = if runnable {
+        "<span class=\"status\">Loading the compiler…</span>"
+    } else {
+        "<span class=\"status\">Calls C: shown, not run, in the browser</span>"
+    }
+    let ran = if output == "" { "" } else { html.escape(output) + "\n" }
+    `<section class="bench" data-runnable="` + (if runnable {
+        "yes"
+    } else {
+        "no"
+    }) + `">
+  <div class="editor">
+    <div class="editor-bar"><span class="file">` + file_name + `</span><span class="tools"><button type="button" data-action="reset">Reset</button><button type="button" data-action="format">Format</button><button type="button" class="run" data-action="run">Run</button></span></div>
+    <div class="code-area"><pre class="code-view" aria-hidden="true"><code>` + highlight.tody(
+        code
+    ) + "\n" + `</code></pre><textarea class="code-input" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Program source"` + attrs + `>` + html.escape(
+        code
+    ) + `</textarea></div>
+  </div>
+  <div class="console">
+    <div class="console-bar"><span>Output</span>` + note + `</div>
+    <pre class="console-out">` + ran + `</pre>
+  </div>
+</section>`
+}
+
+fn lesson_page(site: Site, lessons: [tour.Lesson], i: Int, l: tour.Lesson) -> Page {
+    let link = link_rewriter("docs/tour.md", "{{root}}")
+    let prev = case lessons.get(i - 1) {
+        Some(
+            p
+        ) -> "<a class=\"prev\" href=\"#{ROOT}tour/#{p.slug}/\"><span>Previous</span><strong>#{markdown.inline(p.title, link)}</strong></a>"
+        None -> "<a class=\"prev\" href=\"{{root}}tour/\"><span>Previous</span><strong>Contents</strong></a>"
+    }
+    let next = case lessons.get(i + 1) {
+        Some(
+            n
+        ) -> "<a class=\"next\" href=\"#{ROOT}tour/#{n.slug}/\"><span>Next</span><strong>#{markdown.inline(n.title, link)}</strong></a>"
+        None -> "<a class=\"next\" href=\"{{root}}tour/what-next/\"><span>Next</span><strong>What next</strong></a>"
+    }
+    let spec = if l.spec == "" { "" } else { spec_link(site, l.spec) }
+    let body = `<div class="wide lesson">
+  <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="{{root}}tour/">Tour</a></li><li>` + html.escape(
+        l.chapter
+    ) + `</li></ol><span>` + "Lesson #{i + 1} of #{lessons.length()}" + `</span></nav>
+  <article class="lesson-text">
+    <h1>` + markdown.inline(
+        l.title,
+        link
+    ) + `</h1>
+    <div class="prose">` + markdown.render(
+        l.prose,
+        link
+    ) + `</div>
+    ` + spec + `
+    <nav class="pager" aria-label="Lessons">` + prev + next + `</nav>
+  </article>
+  ` + editor(
+        l.code,
+        l.output,
+        l.runnable,
+        "main.tody"
+    ) + `
+</div>`
+    {
+        path: "tour/#{l.slug}/index.html",
+        title: "#{markdown.plain(l.title)} · A Tour of Tody",
+        description: "Tody tour, #{l.chapter}: #{markdown.plain(l.title)}.",
+        section: "tour",
+        body,
+        scripts: ["highlight.js", "bench.js"]
+    }
+}
+
+fn chapter_list(t: tour.Tour, link: fn(String) -> String) -> String {
+    let counter = t.chapters.fold((0, []), fn(acc, c) {
+        let (n, parts) = acc
+        let items = c.lessons.enumerate()
+            .map(fn(p) {
+                "<li value=\"#{n + p.0 + 1}\"><a href=\"#{ROOT}tour/#{p.1.slug}/\">#{markdown.inline(p.1.title, link)}</a></li>"
+            })
+        (
+            n + c.lessons.length(),
+            [
+                "<section class=\"chapter\"><h2>#{html.escape(c.title)}</h2><ol>#{items.join("")}</ol></section>",
+                ..parts
+            ]
+        )
+    })
+    counter.1.reverse().join("\n")
+}
+
+fn contents_page(t: tour.Tour) -> Page {
+    let link = link_rewriter("docs/tour.md", "{{root}}")
+    let first = tour.lessons(t).first().map(fn(l) { l.slug }).unwrap_or("")
+    let body = `<div class="wide tour-home">
+  <header class="tour-head">
+    <h1>A Tour of Tody</h1>
+    <div class="prose">` + markdown.render(
+        t.intro,
+        link
+    ) + `</div>
+    <p class="tour-actions"><a class="btn" href="{{root}}tour/` + first + `/">Start with lesson 1</a><a class="text-link" href="{{root}}tour/everything/">Read it on one page</a></p>
+  </header>
+  <div class="chapters">` + chapter_list(
+        t,
+        link
+    ) + `</div>
+</div>`
+    {
+        path: "tour/index.html",
+        title: "A Tour of Tody",
+        description: "Short lessons with programs you can edit and run in the browser.",
+        section: "tour",
+        body,
+        scripts: []
+    }
+}
+
+fn everything_page(site: Site, t: tour.Tour) -> Page {
+    let link = link_rewriter("docs/tour.md", "{{root}}")
+    let sections = t.chapters.map(fn(c) {
+        let lessons = c.lessons.map(fn(l) {
+            let output = if l.output == "" { "" } else { markdown.code_block("output", [l.output]) }
+            let spec = if l.spec == "" { "" } else { spec_link(site, l.spec) }
+            "<section class=\"lesson-all\" id=\"#{l.slug}\"><h3><a href=\"#{ROOT}tour/#{l.slug}/\">#{markdown.inline(l.title, link)}</a></h3>#{markdown.render(l.prose, link)}#{markdown.code_block("tody", [l.code])}#{output}#{spec}</section>"
+        })
+        "<h2>#{html.escape(c.title)}</h2>#{lessons.join("\n")}"
+    })
+    let body = `<div class="wide doc-single"><article class="doc-content">
+<h1>A Tour of Tody</h1>
+` + markdown.render(
+        t.intro,
+        link
+    ) + sections.join("\n") + `
+<h2>` + html.escape(t.outro_title) + `</h2>
+` + markdown.render(
+        t.outro,
+        link
+    ) + `
+</article></div>`
+    {
+        path: "tour/everything/index.html",
+        title: "A Tour of Tody, on one page",
+        description: "Every lesson of the Tody tour on one page.",
+        section: "tour",
+        body,
+        scripts: []
+    }
+}
+
+fn outro_page(t: tour.Tour) -> Page {
+    let link = link_rewriter("docs/tour.md", "{{root}}")
+    let last = tour.lessons(t).last()
+    let last_slug = last.map(fn(l) { l.slug }).unwrap_or("")
+    let last_title = last.map(fn(l) { markdown.inline(l.title, link) }).unwrap_or("")
+    let body = `<div class="wide doc-single"><article class="doc-content">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="{{root}}tour/">Tour</a></li><li>` + html.escape(
+        t.outro_title
+    ) + `</li></ol></nav>
+<h1>` + html.escape(t.outro_title) + `</h1>
+` + markdown.render(
+        t.outro,
+        link
+    ) + `
+<nav class="pager" aria-label="Lessons"><a class="prev" href="{{root}}tour/` + last_slug + `/"><span>Previous</span><strong>` + last_title + `</strong></a><a class="next" href="{{root}}play/"><span>Next</span><strong>Playground</strong></a></nav>
+</article></div>`
+    {
+        path: "tour/what-next/index.html",
+        title: "What next · A Tour of Tody",
+        description: "Where to go after the Tody tour.",
+        section: "tour",
+        body,
+        scripts: []
+    }
+}
+
+fn play_page(example: (String, String, String)) -> Page {
+    let (code, output, _) = example
+    {
+        path: "play/index.html",
+        title: "Tody Playground",
+        description: "Write and run Tody in the browser. The real compiler and runtime run in WebAssembly.",
+        section: "play",
+        body: `<div class="wide play"><h1 class="visually-hidden">Tody Playground</h1>` + editor(
+            code,
+            output,
+            true,
+            "main.tody"
+        ) + `</div>`,
+        scripts: ["highlight.js", "bench.js"]
+    }
+}
+
+fn docs_menu(current: String) -> String {
+    let items = [("tour/", "Tour")].append(DOC_PAGES.map(fn(d) { (d.1, d.2) }))
+        .map(fn(p) {
+            let mark = if p.0 == current { " aria-current=\"page\"" } else { "" }
+            "<li><a href=\"#{ROOT}#{p.0}\"#{mark}>#{p.1}</a></li>"
+        })
+    "<nav class=\"docs-menu\" aria-label=\"Documentation\"><ol>#{items.join("")}</ol></nav>"
+}
+
+fn docs_index() -> Page {
+    let entries = [
+        (
+            "tour/",
+            "Tour",
+            "Short lessons you can edit and run, from hello world to calling C."
+        )
+    ].append(DOC_PAGES.map(fn(d) { (d.1, d.2, d.3) }))
+        .map(fn(c) { "<li><a href=\"#{ROOT}#{c.0}\">#{c.1}</a><p>#{c.2}</p></li>" })
+    let body = `<div class="wide docs-layout">
+  <aside class="docs-sidebar">` + docs_menu(
+        "docs/"
+    ) + `</aside>
+  <article class="doc-content">
+    <h1>Documentation</h1>
+    <p>Start with the tour. The spec is the authority on every rule; the standard library reference lists every signature.</p>
+    <ul class="doc-list">` + entries.join(
+        ""
+    ) + `</ul>
+  </article>
+</div>`
+    {
+        path: "docs/index.html",
+        title: "Tody docs",
+        description: "The Tody tour, language spec, standard library reference and editor setup.",
+        section: "docs",
+        body,
+        scripts: []
+    }
+}
+
+fn doc_page(
+    src_path: String,
+    path: String,
+    title: String,
+    description: String,
+    src: String
+) -> Page {
+    let link = link_rewriter(src_path, "{{root}}")
+    let toc = markdown.headings(src)
+        .filter(fn(h) { h.level == 2 or h.level == 3 })
+        .map(fn(h) {
+            let class = if h.level == 3 { " class=\"sub\"" } else { "" }
+            "<a href=\"##{h.id}\"#{class}>#{markdown.inline(h.text, link)}</a>"
+        })
+    let on_page = if toc.length() > 1 {
+        "<div class=\"section-toc\"><p>On this page</p>#{toc.join("")}</div>"
+    } else {
+        ""
+    }
+    let body = `<div class="wide docs-layout">
+  <aside class="docs-sidebar">` + docs_menu(
+        path
+    ) + on_page + `</aside>
+  <article class="doc-content">` + markdown.render(
+        src,
+        link
+    ) + `
+    <p class="source">Source: <a href="` + REPO + `/blob/main/` + src_path + `">` + src_path + `</a></p>
+  </article>
+</div>`
+    {
+        path: path + "index.html",
+        title: "#{title} · Tody",
+        description,
+        section: "docs",
+        body,
+        scripts: []
+    }
+}

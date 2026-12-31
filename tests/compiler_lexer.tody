@@ -1,0 +1,272 @@
+import std/list
+import std/assert
+import lexer
+import parser
+
+fn token_kinds(tokens) {
+    tokens.map(fn(t) { t.kind })
+}
+
+fn kinds_eq_one(a, b, i) {
+    case a.get(i) {
+        None -> false
+        Some(ka) -> case b.get(i) {
+            None -> false
+            Some(kb) -> ka == kb
+        }
+    }
+}
+
+fn kinds_eq_at(a, b, i, n) {
+    if i >= n {
+        true
+    } else {
+        if kinds_eq_one(a, b, i) { kinds_eq_at(a, b, i + 1, n) } else { false }
+    }
+}
+
+fn kinds_eq(a, b) {
+    let la = a.length()
+    let lb = b.length()
+    if la != lb { false } else { kinds_eq_at(a, b, 0, la) }
+}
+
+fn kinds_match(source, expected) {
+    let tokens = lexer.lex(source)
+    let actual = token_kinds(tokens)
+    kinds_eq(actual, expected)
+}
+
+fn count_match(source, expected_n) {
+    lexer.lex(source).length() == expected_n
+}
+
+test "simple fn call" {
+    assert.ok(
+        kinds_match(
+            "fn main() { 42 }",
+            [
+                lexer.TK_Fn,
+                lexer.TK_Ident,
+                lexer.TK_LParen,
+                lexer.TK_RParen,
+                lexer.TK_LBrace,
+                lexer.TK_Int,
+                lexer.TK_RBrace
+            ]
+        ),
+        "simple fn call"
+    )
+}
+
+test "all keywords" {
+    assert.ok(
+        kinds_match(
+            "fn pub let const type import extern case true false panic test",
+            [
+                lexer.TK_Fn,
+                lexer.TK_Pub,
+                lexer.TK_Let,
+                lexer.TK_Const,
+                lexer.TK_Type,
+                lexer.TK_Import,
+                lexer.TK_Extern,
+                lexer.TK_Case,
+                lexer.TK_True,
+                lexer.TK_False,
+                lexer.TK_Panic,
+                lexer.TK_Test
+            ]
+        ),
+        "all keywords"
+    )
+}
+
+test "multi-char operators" {
+    assert.ok(
+        kinds_match(
+            "== != <= >= -> => |> ..",
+            [
+                lexer.TK_Eq,
+                lexer.TK_NotEq,
+                lexer.TK_LessEq,
+                lexer.TK_GreaterEq,
+                lexer.TK_Arrow,
+                lexer.TK_FatArrow,
+                lexer.TK_PipeArrow,
+                lexer.TK_DotDot
+            ]
+        ),
+        "multi-char operators"
+    )
+}
+
+test "single-char punctuation" {
+    assert.ok(
+        kinds_match(
+            "( ) { } [ ] , ; : . | + - * / % = < > !",
+            [
+                lexer.TK_LParen,
+                lexer.TK_RParen,
+                lexer.TK_LBrace,
+                lexer.TK_RBrace,
+                lexer.TK_LBracket,
+                lexer.TK_RBracket,
+                lexer.TK_Comma,
+                lexer.TK_Semicolon,
+                lexer.TK_Colon,
+                lexer.TK_Dot,
+                lexer.TK_Pipe,
+                lexer.TK_Plus,
+                lexer.TK_Minus,
+                lexer.TK_Star,
+                lexer.TK_Slash,
+                lexer.TK_Percent,
+                lexer.TK_Assign,
+                lexer.TK_Less,
+                lexer.TK_Greater,
+                lexer.TK_Bang
+            ]
+        ),
+        "single-char punctuation"
+    )
+}
+
+test "float vs int vs range" {
+    assert.ok(
+        kinds_match(
+            "1 1.5 6.022e23 1.5e-10 1..10",
+            [
+                lexer.TK_Int,
+                lexer.TK_Float,
+                lexer.TK_Float,
+                lexer.TK_Float,
+                lexer.TK_Int,
+                lexer.TK_DotDot,
+                lexer.TK_Int
+            ]
+        ),
+        "float vs int vs range"
+    )
+}
+
+test "string with escapes" {
+    assert.ok(kinds_match("\"hello, \\\"world\\\"\\n\"", [lexer.TK_String]), "string with escapes")
+}
+
+test "unterminated string -> Error" {
+    assert.ok(kinds_match("\"oops", [lexer.TK_Error]), "unterminated string -> Error")
+}
+
+test "line comment is trivia" {
+    assert.ok(
+        kinds_match(
+            "let x = 1 // ignored\nlet y = 2",
+            [
+                lexer.TK_Let,
+                lexer.TK_Ident,
+                lexer.TK_Assign,
+                lexer.TK_Int,
+                lexer.TK_Let,
+                lexer.TK_Ident,
+                lexer.TK_Assign,
+                lexer.TK_Int
+            ]
+        ),
+        "line comment is trivia"
+    )
+}
+
+test "doc comment is a token" {
+    assert.ok(
+        kinds_match(
+            "/// docs go here\nfn x() {}",
+            [
+                lexer.TK_Doc_Comment,
+                lexer.TK_Fn,
+                lexer.TK_Ident,
+                lexer.TK_LParen,
+                lexer.TK_RParen,
+                lexer.TK_LBrace,
+                lexer.TK_RBrace
+            ]
+        ),
+        "doc comment is a token"
+    )
+}
+
+test "empty input" {
+    assert.ok(count_match("", 0), "empty input")
+}
+
+test "whitespace-only input" {
+    assert.ok(count_match("  \n\t\r\n   ", 0), "whitespace-only input")
+}
+
+test "backtick multi-line string" {
+    assert.ok(kinds_match("`line1\nline2`", [lexer.TK_String]), "backtick multi-line string")
+}
+
+test "bool literals true/false" {
+    assert.ok(
+        kinds_match("true false", [lexer.TK_True, lexer.TK_False]),
+        "bool literals true/false"
+    )
+}
+
+test "question postfix and string plus" {
+    assert.ok(
+        kinds_match(
+            "\"a\" + f()?",
+            [
+                lexer.TK_String,
+                lexer.TK_Plus,
+                lexer.TK_Ident,
+                lexer.TK_LParen,
+                lexer.TK_RParen,
+                lexer.TK_Question
+            ]
+        ),
+        "question postfix and string plus"
+    )
+}
+
+test "hex/bin/oct integer literals" {
+    assert.ok(
+        kinds_match("0xFF 0b1010 0o77", [lexer.TK_Int, lexer.TK_Int, lexer.TK_Int]),
+        "hex/bin/oct integer literals"
+    )
+}
+
+test "underscore digit separator" {
+    assert.ok(kinds_match("1_000_000", [lexer.TK_Int]), "underscore digit separator")
+}
+
+test "span tracking across newlines" {
+    let src = "let x = 1\nlet y = 2"
+    let tokens = lexer.lex(src)
+    let ok = case tokens.get(4) {
+        Some(tok) -> {
+            let (line, col) = parser.span_to_line_col(src, tok.span.start)
+            tok.kind == lexer.TK_Let and line == 2 and col == 1
+        }
+        None -> false
+    }
+    assert.ok(ok, "span tracking across newlines")
+}
+
+test "`and`, `or`, `if` and `else` are keywords, `as` is an identifier, `&&` and `||` lex as and / or so the parser can name the fix" {
+    let words = lexer.lex("and or && || if else as").map(fn(t) { (t.kind, t.text) })
+    assert.eq(
+        words.take(7),
+        [
+            (lexer.TK_And, "and"),
+            (lexer.TK_Or, "or"),
+            (lexer.TK_And, "&&"),
+            (lexer.TK_Or, "||"),
+            (lexer.TK_If, "if"),
+            (lexer.TK_Else, "else"),
+            (lexer.TK_Ident, "as")
+        ]
+    )
+}

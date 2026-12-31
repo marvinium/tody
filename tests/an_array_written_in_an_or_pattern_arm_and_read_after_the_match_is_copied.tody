@@ -1,0 +1,20 @@
+// OUTPUT: [0, 1] [0]
+// OUTPUT: [0, 2] [0]
+// OUTPUT: [0] [0]
+import std/array
+import std/io
+
+fn pick(xs: array.Array(Int), c: Option(String)) -> String {
+    let grown = case c {
+        Some("-") | Some("0") | Some("1") | Some("2") | Some("3") | Some("4") | Some("5") -> xs.push(1)
+        Some(_) -> xs.push(2)
+        None -> xs
+    }
+    "#{grown.to_list()} #{xs.to_list()}"
+}
+
+pub fn main() {
+    io.println(pick(array.from_list([0]), Some("3")))
+    io.println(pick(array.from_list([0]), Some("x")))
+    io.println(pick(array.from_list([0]), None))
+}

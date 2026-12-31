@@ -1,0 +1,6 @@
+// ERROR: unknown variable 'println'
+// ERROR: `println` is in std/io: write `io.println` and add `import std/io`
+
+pub fn main() {
+    println("hi")
+}

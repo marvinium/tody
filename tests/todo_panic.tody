@@ -1,0 +1,26 @@
+// OUTPUT: zero
+// OUTPUT: one
+// OUTPUT: all ok
+import std/io
+
+pub fn must_impl() {
+    panic("not implemented yet")
+}
+
+pub fn safe_div(a, b) {
+    if b == 0 { panic("division by zero") } else { a / b }
+}
+
+pub fn label(n) {
+    case n {
+        0 -> "zero"
+        1 -> "one"
+        _ -> panic("out of range")
+    }
+}
+
+pub fn main() {
+    io.println(label(0))
+    io.println(label(1))
+    io.println("all ok")
+}

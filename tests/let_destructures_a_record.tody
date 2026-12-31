@@ -1,0 +1,19 @@
+// OUTPUT: 3 4
+// OUTPUT: Ada
+// OUTPUT: 25
+import std/io
+
+type Point = { x: Int, y: Int }
+
+fn dist2(p: Point) {
+    let { x, y } = p
+    x * x + y * y
+}
+
+pub fn main() {
+    let { x, y } = { x: 3, y: 4 }
+    io.println("#{x} #{y}")
+    let { name: who, .. } = { name: "Ada", age: 36 }
+    io.println(who)
+    io.println(dist2({ x: 3, y: 4 }))
+}

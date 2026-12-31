@@ -1,0 +1,5 @@
+import diamond_base
+
+pub fn right(s) {
+    diamond_base.tag(s)
+}

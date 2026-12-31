@@ -1,0 +1,52 @@
+import std/assert
+import std/string
+
+type Color { Red, Green, Blue }
+
+type Shape {
+    Circle(radius: Int)
+    Rect(w: Int, h: Int)
+}
+
+test "assert_eq on primitives" {
+    assert.eq(1 + 1, 2)
+    assert.eq("a" + "b", "ab")
+    assert.eq(3.5, 3.5)
+    assert.eq(true, true)
+}
+
+test "assert_eq on lists" {
+    assert.eq([1, 2, 3], [1, 2, 3])
+    assert.eq(["x", "y"], ["x", "y"])
+    assert.eq([], [])
+}
+
+test "assert_eq on tuples" {
+    assert.eq((1, "a"), (1, "a"))
+    assert.eq((true, 2, "z"), (true, 2, "z"))
+}
+
+test "assert_eq on user ADTs" {
+    assert.eq(Green, Green)
+    assert.eq(Circle(5), Circle(5))
+    assert.eq(Rect(2, 3), Rect(2, 3))
+}
+
+test "assert_eq on nested structures" {
+    assert.eq([Circle(1), Rect(2, 3)], [Circle(1), Rect(2, 3)])
+    assert.eq(Some([1, 2]), Some([1, 2]))
+}
+
+test "show renders user ADTs structurally" {
+    assert.eq(string.show(Green), "Green")
+    assert.eq(string.show(Circle(5)), "Circle(5)")
+    assert.eq(string.show(Rect(2, 3)), "Rect(2, 3)")
+    assert.eq(string.show([Circle(1), Rect(4, 5)]), "[Circle(1), Rect(4, 5)]")
+}
+
+test "assert_ne distinguishes values" {
+    assert.ne(1, 2)
+    assert.ne([1, 2], [1, 2, 3])
+    assert.ne(Red, Blue)
+    assert.ne(Circle(1), Circle(2))
+}

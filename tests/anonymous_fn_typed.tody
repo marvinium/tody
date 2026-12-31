@@ -1,0 +1,13 @@
+// OUTPUT: 10
+
+import std/io
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+pub fn main() {
+    let double = fn(x: Int) -> Int { x * 2 }
+    let result = apply(double, 5)
+    io.println(result)
+}

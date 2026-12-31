@@ -1,0 +1,28 @@
+import std/assert
+import std/list
+import std/math
+
+test "log2 and log10 are exact on powers of their base" {
+    assert.eq(math.log2(8.0), 3.0)
+    assert.eq(math.log2(1024.0), 10.0)
+    assert.eq(math.log10(1000.0), 3.0)
+    assert.ok(math.is_nan(math.log2(-1.0)), "negative")
+}
+
+test "hypot avoids overflow in the squares" {
+    assert.eq(math.hypot(3.0, 4.0), 5.0)
+    assert.ok(math.fabs(math.hypot(3.0e200, 4.0e200) / 5.0e200 - 1.0) < 1.0e-15, "no overflow")
+}
+
+test "fabs is_nan is_inf infinity and nan classify floats" {
+    assert.eq(math.fabs(-2.5), 2.5)
+    assert.ok(math.is_nan(math.nan()) and !math.is_nan(1.0), "nan")
+    assert.ok(math.is_inf(math.infinity()) and math.is_inf(0.0 - math.infinity()), "inf")
+    assert.ok(!math.is_inf(math.nan()) and !math.is_inf(1.0e308), "not inf")
+}
+
+test "clamp bounds ints floats and strings" {
+    assert.eq([-5, 3, 99].map(fn(x) { math.clamp(x, 0, 10) }), [0, 3, 10])
+    assert.eq(math.clamp(1.5, 0.0, 1.0), 1.0)
+    assert.eq(math.clamp("m", "a", "f"), "f")
+}

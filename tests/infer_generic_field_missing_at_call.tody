@@ -1,0 +1,17 @@
+// ERROR: expected {v:
+// ERROR: got {w: Int}
+
+type A = { v: Int }
+
+type B = { w: Int }
+
+type C = { v: String }
+
+fn get_v(p) {
+    p.v
+}
+
+pub fn main() {
+    let _ = get_v({ w: 1 })
+    ()
+}

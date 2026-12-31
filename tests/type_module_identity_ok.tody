@@ -1,0 +1,14 @@
+// OUTPUT: 7 seven
+// OUTPUT: 3
+import std/io
+import helpers/box_a
+import helpers/box_b
+
+fn both(a: box_a.Box, b: box_b.Box) -> String {
+    "#{a.value()} #{b.label()}"
+}
+
+pub fn main() {
+    io.println(both(box_a.make(7), box_b.make("seven")))
+    io.println("#{box_a.hidden(3)}")
+}

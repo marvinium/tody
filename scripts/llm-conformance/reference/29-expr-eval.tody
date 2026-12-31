@@ -1,0 +1,37 @@
+import std/io
+import std/dict
+import std/list
+import std/option
+
+type Expr {
+    Num(value: Int)
+    Var(name: String)
+    Add(left: Expr, right: Expr)
+    Mul(left: Expr, right: Expr)
+    Div(left: Expr, right: Expr)
+}
+
+fn eval(e: Expr, env: dict.Dict(String, Int)) -> Result(Int, String) {
+    case e {
+        Num(n) -> Ok(n)
+        Var(name) -> env.get(name).ok_or("unbound variable: #{name}")
+        Add(l, r) -> Ok(eval(l, env)? + eval(r, env)?)
+        Mul(l, r) -> Ok(eval(l, env)? * eval(r, env)?)
+        Div(l, r) -> {
+            let a = eval(l, env)?
+            let b = eval(r, env)?
+            if b == 0 { Err("division by zero") } else { Ok(a / b) }
+        }
+    }
+}
+
+pub fn main() {
+    let env = dict.from_list([("x", 6), ("y", 0)])
+    let exprs = [Mul(Add(Var("x"), Num(4)), Num(3)), Div(Var("x"), Var("y")), Add(Var("z"), Num(1))]
+    exprs.each(fn(e) {
+        case eval(e, env) {
+            Ok(n) -> io.println("ok #{n}")
+            Err(msg) -> io.println("err #{msg}")
+        }
+    })
+}

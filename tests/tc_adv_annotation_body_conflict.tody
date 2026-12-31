@@ -1,0 +1,10 @@
+// ERROR: declared to return Int
+import std/process
+
+fn f() -> Int {
+    "not an int"
+}
+
+pub fn main() {
+    process.exit(f())
+}

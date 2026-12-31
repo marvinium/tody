@@ -1,0 +1,44 @@
+import std/assert
+import std/path
+
+test "parent is the directory part and empty for a bare name" {
+    assert.eq(path.parent("/a/b/c.txt"), "/a/b")
+    assert.eq(path.parent("c.txt"), "")
+    assert.eq(path.parent("/c.txt"), "/")
+    assert.eq(path.parent("a/b/"), "a/b")
+}
+
+test "last is the final component and empty after a trailing slash" {
+    assert.eq(path.last("/a/b/c.txt"), "c.txt")
+    assert.eq(path.last("a/b/"), "")
+    assert.eq(path.last("c"), "c")
+}
+
+test "extension is the text after the last dot of the last component" {
+    assert.eq(path.extension("/a/b/c.tar.gz"), "gz")
+    assert.eq(path.extension("/a.b/c"), "")
+    assert.eq(path.extension(".bashrc"), "bashrc")
+    assert.eq(path.extension("c"), "")
+}
+
+test "root drops the extension" {
+    assert.eq(path.root("/a/b/c.tar.gz"), "/a/b/c.tar")
+    assert.eq(path.root("c"), "c")
+    assert.eq(path.root(".bashrc"), "")
+}
+
+test "first and rest split off the leading component" {
+    assert.eq(path.first("/a/b/c"), "/")
+    assert.eq(path.first("a/b/c"), "a")
+    assert.eq(path.first("c"), "")
+    assert.eq(path.rest("/a/b/c"), "a/b/c")
+    assert.eq(path.rest("a/b/c"), "b/c")
+    assert.eq(path.rest("c"), "c")
+}
+
+test "is_absolute accepts slash and tilde paths" {
+    assert.ok(path.is_absolute("/a"), "slash")
+    assert.ok(path.is_absolute("~/a"), "tilde")
+    assert.ok(!path.is_absolute("a/b"), "relative")
+    assert.ok(!path.is_absolute(""), "empty")
+}

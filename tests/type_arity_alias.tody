@@ -1,0 +1,10 @@
+// ERROR: type 'Pair' expects 1 type argument, got 2
+type Pair(a) = (a, a)
+
+fn f(x: Pair(Int, String)) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

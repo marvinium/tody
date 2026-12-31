@@ -1,0 +1,37 @@
+import std/array
+import std/bytes
+import std/option
+
+extern fn band(a: Int, b: Int) -> Int = "fxlogand"
+
+extern fn bxor(a: Int, b: Int) -> Int = "fxlogxor"
+
+extern fn shr(a: Int, n: Int) -> Int = "fxsrl"
+
+fn table_entry(c, k) {
+    if k == 0 {
+        c
+    } else if band(c, 1) == 1 {
+        table_entry(bxor(3988292384, shr(c, 1)), k - 1)
+    } else {
+        table_entry(shr(c, 1), k - 1)
+    }
+}
+
+fn step(data, table, i, n, c) {
+    if i >= n {
+        c
+    } else {
+        let t = table.get(band(bxor(c, data.get(i)), 255)).unwrap_or(0)
+        step(data, table, i + 1, n, bxor(t, shr(c, 8)))
+    }
+}
+
+pub fn update(crc: Int, data: Bytes) -> Int {
+    let table = array.generate(256, fn(i) { table_entry(i, 8) })
+    bxor(step(data, table, 0, data.length(), bxor(crc, 4294967295)), 4294967295)
+}
+
+pub fn checksum(data: Bytes) -> Int {
+    update(0, data)
+}

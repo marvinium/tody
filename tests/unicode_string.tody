@@ -1,0 +1,19 @@
+// OUTPUT: 5
+// OUTPUT: 2
+// OUTPUT: e
+// OUTPUT: 中
+// OUTPUT: world
+// OUTPUT: 好世
+
+import std/io
+import std/string
+import std/option
+
+pub fn main() {
+    io.println("hello".length())
+    io.println("中文".length())
+    io.println("hello".char_at(1).unwrap_or(""))
+    io.println("中文".char_at(0).unwrap_or(""))
+    io.println("hello world".substring(6, 11))
+    io.println("你好世界".substring(1, 3))
+}

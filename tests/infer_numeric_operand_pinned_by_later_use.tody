@@ -1,0 +1,43 @@
+// OUTPUT: yy
+// OUTPUT: xz
+// OUTPUT: a
+// OUTPUT: -2.5
+// OUTPUT: 12
+// OUTPUT: 7
+
+import std/io
+
+type Q = { name: String, n: Int }
+
+fn twice(p) {
+    p.name + p.name
+}
+
+fn join(a, b) {
+    a + b
+}
+
+fn smaller(a, b) {
+    if a < b { a } else { b }
+}
+
+fn neg(x) {
+    -x
+}
+
+fn times(a, b) {
+    a * b
+}
+
+fn unused_sum(a, b) {
+    a + b
+}
+
+pub fn main() {
+    io.println(twice({ name: "y", n: 0 }))
+    io.println(join("x", "z"))
+    io.println(smaller("b", "a"))
+    io.println(neg(2.5))
+    io.println(times(3, 4))
+    io.println(unused_sum(3, 4))
+}

@@ -1,0 +1,25 @@
+// OUTPUT: 100 Some(2.5) Some(99.0) Some(-1.0)
+// OUTPUT: 70 Some(false) Some(true) Some(true)
+// OUTPUT: 200 Some(0) Some(199) Some(7)
+import std/array
+import std/io
+import std/math
+
+fn push_all(a: array.Array(Int), i: Int, n: Int) -> array.Array(Int) {
+    if i == n { a } else { push_all(a.push(i), i + 1, n) }
+}
+
+fn mark(a: array.Array(Bool), i: Int) -> array.Array(Bool) {
+    if i >= a.length() { a } else { mark(a.set(i, true), i + 3) }
+}
+
+pub fn main() {
+    let floats = array.generate(100, fn(i) { math.to_float(i) }).set(2, 2.5)
+    let kept = floats.set(99, -1.0)
+    io.println("#{floats.length()} #{floats.get(2)} #{floats.get(99)} #{kept.get(99)}")
+    let bools = mark(array.generate(70, fn(_) { false }), 0)
+    io.println("#{bools.length()} #{bools.get(1)} #{bools.get(3)} #{bools.get(69)}")
+    let grown = push_all(array.from_list([]), 0, 200)
+    let copy = grown.set(0, 7)
+    io.println("#{grown.length()} #{grown.get(0)} #{grown.get(199)} #{copy.get(0)}")
+}

@@ -1,0 +1,20 @@
+// OUTPUT: positive
+// OUTPUT: zero
+// OUTPUT: negative
+
+import std/io
+
+pub fn main() {
+    test_guard(5)
+    test_guard(0)
+    test_guard(-3)
+}
+
+fn test_guard(x) {
+    let result = case x {
+        n if n > 0 -> "positive"
+        n if n == 0 -> "zero"
+        _ -> "negative"
+    }
+    io.println(result)
+}

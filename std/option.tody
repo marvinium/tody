@@ -1,0 +1,76 @@
+pub fn is_some(o) {
+    case o {
+        Some(_) -> true
+        None -> false
+    }
+}
+
+pub fn is_none(o) {
+    case o {
+        Some(_) -> false
+        None -> true
+    }
+}
+
+pub fn map(o, f) {
+    case o {
+        Some(v) -> Some(f(v))
+        None -> None
+    }
+}
+
+pub fn flat_map(o, f) {
+    case o {
+        Some(v) -> f(v)
+        None -> None
+    }
+}
+
+pub fn unwrap_or(o, default) {
+    case o {
+        Some(v) -> v
+        None -> default
+    }
+}
+
+pub fn unwrap(o) {
+    case o {
+        Some(v) -> v
+        None -> panic("unwrap called on None")
+    }
+}
+
+pub fn expect(o, msg) {
+    case o {
+        Some(v) -> v
+        None -> panic(msg)
+    }
+}
+
+pub fn filter(o, pred) {
+    case o {
+        Some(v) -> if pred(v) { Some(v) } else { None }
+        None -> None
+    }
+}
+
+pub fn or_else(o, f) {
+    case o {
+        Some(v) -> Some(v)
+        None -> f()
+    }
+}
+
+pub fn fold(o, default, f) {
+    case o {
+        Some(v) -> f(v)
+        None -> default
+    }
+}
+
+pub fn ok_or(o, err) {
+    case o {
+        Some(v) -> Ok(v)
+        None -> Err(err)
+    }
+}

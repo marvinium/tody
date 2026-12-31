@@ -1,0 +1,88 @@
+import std/math
+import std/list
+import std/string
+
+extern fn prim_args() -> [String] = "tody_process:args"
+
+extern fn prim_env(name: String) -> (Bool, String) = "tody_process:env"
+
+extern fn prim_run(cmd: String) -> (String, Int) = "tody_process:run"
+
+extern fn prim_pid() -> Int = "tody_process:pid"
+
+extern fn prim_chdir(path: String) -> String = "tody_process:chdir"
+
+extern fn prim_run_capture(
+    cmd: String,
+    input: String
+) -> (String, (Int, String, String)) = "tody_process:run_capture"
+
+fn exit_code(status) {
+    let signal = math.bit_and(status, 0x7f)
+    if signal == 0 { math.bit_and(math.shift_right(status, 8), 0xff) } else { 0 - signal }
+}
+
+pub fn args() {
+    prim_args()
+}
+
+pub extern fn exit(code: Int) -> a = "tody_process:exit"
+
+pub fn env(name) {
+    let (set, value) = prim_env(name)
+    if set { Some(value) } else { None }
+}
+
+pub fn run(cmd) {
+    let (err, code) = prim_run(cmd)
+    if err == "" { Ok(code) } else { Err(err) }
+}
+
+pub fn pid() {
+    prim_pid()
+}
+
+pub extern fn cwd() -> String = "current-directory"
+
+pub fn chdir(path) {
+    let err = prim_chdir(path)
+    if err == "" { Ok(()) } else { Err(err) }
+}
+
+pub extern fn set_env(name: String, value: String) -> Unit = "putenv"
+
+pub fn run_capture(cmd) {
+    capture(cmd, "")
+}
+
+fn capture(cmd, input) {
+    let (err, captured) = prim_run_capture(cmd, input)
+    if err == "" {
+        let (status, out, errs) = captured
+        Ok((exit_code(status), out, errs))
+    } else {
+        Err(err)
+    }
+}
+
+fn quote(arg: String) -> String {
+    "'" + arg.replace("'", "'\\''") + "'"
+}
+
+fn exec_command(argv: [String]) -> Result(String, String) {
+    if argv.is_empty() { Err("empty argv") } else { Ok("exec " + argv.map(quote).join(" ")) }
+}
+
+pub fn exec(argv: [String]) -> Result(Int, String) {
+    case exec_command(argv) {
+        Ok(cmd) -> run(cmd)
+        Err(e) -> Err(e)
+    }
+}
+
+pub fn exec_capture(argv: [String], input: String) -> Result((Int, String, String), String) {
+    case exec_command(argv) {
+        Ok(cmd) -> capture(cmd, input)
+        Err(e) -> Err(e)
+    }
+}

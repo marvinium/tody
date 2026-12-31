@@ -1,0 +1,19 @@
+// ERROR: unknown variable 'pritnln'. Did you mean 'io.println'?
+// ERROR: unknown type 'Stirng'. Did you mean 'String'?
+
+import std/io
+
+type Foo = { x: Int }
+
+fn broken_var() -> Unit {
+    let x = 42
+    pritnln(x)
+}
+
+fn broken_type(x: Stirng) -> Unit {
+    io.println(x)
+}
+
+pub fn main() {
+    ()
+}

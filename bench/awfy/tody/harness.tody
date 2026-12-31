@@ -1,0 +1,84 @@
+import std/io
+import std/list
+import std/option
+import std/process
+import std/string
+import std/time
+import bounce
+import cd
+import deltablue
+import havlak
+import json_bench
+import list_bench
+import mandelbrot
+import nbody
+import permute
+import queens
+import richards
+import sieve
+import storage
+import towers
+
+fn suite(name: String) -> Option(fn(Int) -> Bool) {
+    case name {
+        "Bounce" -> Some(bounce.inner_benchmark_loop)
+        "CD" -> Some(cd.inner_benchmark_loop)
+        "DeltaBlue" -> Some(deltablue.inner_benchmark_loop)
+        "Havlak" -> Some(havlak.inner_benchmark_loop)
+        "Json" -> Some(json_bench.inner_benchmark_loop)
+        "List" -> Some(list_bench.inner_benchmark_loop)
+        "Mandelbrot" -> Some(mandelbrot.inner_benchmark_loop)
+        "NBody" -> Some(nbody.inner_benchmark_loop)
+        "Permute" -> Some(permute.inner_benchmark_loop)
+        "Queens" -> Some(queens.inner_benchmark_loop)
+        "Richards" -> Some(richards.inner_benchmark_loop)
+        "Sieve" -> Some(sieve.inner_benchmark_loop)
+        "Storage" -> Some(storage.inner_benchmark_loop)
+        "Towers" -> Some(towers.inner_benchmark_loop)
+        _ -> None
+    }
+}
+
+fn arg(args: [String], i: Int) -> Int {
+    args.drop(i).first().flat_map(fn(s) { s.parse_int() }).unwrap_or(1)
+}
+
+fn measure(name: String, run: fn(Int) -> Bool, inner: Int, left: Int, total: Int) -> Int {
+    if left == 0 {
+        total
+    } else {
+        let start = time.monotonic_us()
+        let ok = run(inner)
+        let elapsed = time.monotonic_us() - start
+        if !ok {
+            io.println("Benchmark failed with incorrect result")
+            process.exit(1)
+        }
+        io.println(name + ": iterations=1 runtime: " + string.show(elapsed) + "us")
+        measure(name, run, inner, left - 1, total + elapsed)
+    }
+}
+
+pub fn main() {
+    let args = process.args()
+    let name = args.first().unwrap_or("")
+    case suite(name) {
+        None -> {
+            io.println("No benchmark found with the name: " + name)
+            process.exit(1)
+        }
+        Some(run) -> {
+            let iterations = arg(args, 1)
+            let inner = arg(args, 2)
+            io.println("Starting " + name + " benchmark ...")
+            let total = measure(name, run, inner, iterations, 0)
+            io.println(
+                name + ": iterations=" + string.show(iterations) + " average: " + string.show(
+                    total / iterations
+                ) + "us total: " + string.show(total) + "us"
+            )
+            io.println("")
+            io.println("Total Runtime: " + string.show(total) + "us")
+        }
+    }
+}

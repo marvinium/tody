@@ -1,0 +1,35 @@
+import std/file
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const SCRIPT: String = "mkfifo \"$1\"; exec 3<>\"$1\"; \"$0\" 3>&- & sleep 1; kill -$2 $!; sleep 1; kill -0 $! && echo cleaning up; kill -$2 $!; wait $!; echo $?; rm -f \"$1\""
+
+fn fill_pipe_nobody_reads(path: String) -> Unit {
+    let _ = file.with_writer(path, fn(w) {
+        list.range(0, 100000).each(fn(_) { w.write_string("a short line\n") })
+    })
+    io.println("not reached")
+}
+
+fn status_after_two(signal: String) -> String {
+    let pipe = "/tmp/tody-second-signal-#{process.pid()}"
+    process.set_env("TODY_UNREAD_PIPE", pipe)
+    let exe = process.env("TODY_EXE").unwrap_or("")
+    let (_, out, _) = process.exec_capture(["bash", "-c", SCRIPT, exe, pipe, signal], "").unwrap()
+    out.trim().replace("\n", ", ")
+}
+
+// OUTPUT: INT: cleaning up, 130
+// OUTPUT: TERM: cleaning up, 143
+pub fn main() {
+    case process.env("TODY_UNREAD_PIPE") {
+        Some(path) -> fill_pipe_nobody_reads(path)
+        None -> ["INT", "TERM"].each(fn(signal) {
+            io.println("#{signal}: #{status_after_two(signal)}")
+        })
+    }
+}

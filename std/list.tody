@@ -1,0 +1,352 @@
+extern fn cons(x: a, xs: [a]) -> [a] = "tody_list:cons"
+
+fn rev_onto(xs, acc) {
+    case xs {
+        [] -> acc
+        [h, ..t] -> rev_onto(t, cons(h, acc))
+    }
+}
+
+fn length_loop(xs, n) {
+    case xs {
+        [] -> n
+        [_, ..t] -> length_loop(t, n + 1)
+    }
+}
+
+pub fn length(xs) {
+    length_loop(xs, 0)
+}
+
+pub fn is_empty(xs) {
+    case xs {
+        [] -> true
+        _ -> false
+    }
+}
+
+pub fn first(xs) {
+    case xs {
+        [] -> None
+        [h, .._] -> Some(h)
+    }
+}
+
+pub fn last(xs) {
+    case xs {
+        [] -> None
+        [x] -> Some(x)
+        [_, ..t] -> last(t)
+    }
+}
+
+pub fn get(xs, index) {
+    if index < 0 {
+        None
+    } else {
+        case xs {
+            [] -> None
+            [h, ..t] -> if index == 0 { Some(h) } else { get(t, index - 1) }
+        }
+    }
+}
+
+pub fn append(xs, ys) {
+    case ys {
+        [] -> xs
+        _ -> rev_onto(rev_onto(xs, []), ys)
+    }
+}
+
+pub fn reverse(xs) {
+    rev_onto(xs, [])
+}
+
+fn take_loop(xs, n, acc) {
+    if n <= 0 {
+        rev_onto(acc, [])
+    } else {
+        case xs {
+            [] -> rev_onto(acc, [])
+            [h, ..t] -> take_loop(t, n - 1, cons(h, acc))
+        }
+    }
+}
+
+pub fn take(xs, n) {
+    take_loop(xs, n, [])
+}
+
+pub fn drop(xs, n) {
+    if n <= 0 {
+        xs
+    } else {
+        case xs {
+            [] -> []
+            [_, ..t] -> drop(t, n - 1)
+        }
+    }
+}
+
+extern fn prim_map(xs: [a], f: fn(a) -> b) -> [b] = "tody_list:map"
+
+pub fn map(xs: [a], f: fn(a) -> b) -> [b] {
+    prim_map(xs, f)
+}
+
+fn filter_loop(xs, pred, acc) {
+    case xs {
+        [] -> rev_onto(acc, [])
+        [h, ..t] -> filter_loop(t, pred, if pred(h) { cons(h, acc) } else { acc })
+    }
+}
+
+pub fn filter(xs, pred) {
+    filter_loop(xs, pred, [])
+}
+
+pub fn fold(xs, init, f) {
+    case xs {
+        [] -> init
+        [h, ..t] -> fold(t, f(init, h), f)
+    }
+}
+
+pub fn each(xs, f) {
+    case xs {
+        [] -> ()
+        [h, ..t] -> {
+            f(h)
+            each(t, f)
+        }
+    }
+}
+
+pub fn any(xs, pred) {
+    case xs {
+        [] -> false
+        [h, ..t] -> if pred(h) { true } else { any(t, pred) }
+    }
+}
+
+pub fn all(xs, pred) {
+    case xs {
+        [] -> true
+        [h, ..t] -> if pred(h) { all(t, pred) } else { false }
+    }
+}
+
+pub fn find(xs, pred) {
+    case xs {
+        [] -> None
+        [h, ..t] -> if pred(h) { Some(h) } else { find(t, pred) }
+    }
+}
+
+pub fn contains(xs, x) {
+    case xs {
+        [] -> false
+        [h, ..t] -> if h == x { true } else { contains(t, x) }
+    }
+}
+
+fn range_loop(start, i, acc) {
+    if i < start { acc } else { range_loop(start, i - 1, cons(i, acc)) }
+}
+
+pub fn range(start, end) {
+    range_loop(start, end - 1, [])
+}
+
+pub fn sum(xs) {
+    fold(xs, 0, fn(acc, x) { acc + x })
+}
+
+fn max_loop(xs, best) {
+    case xs {
+        [] -> best
+        [h, ..t] -> max_loop(t, if h > best { h } else { best })
+    }
+}
+
+pub fn max(xs) {
+    case xs {
+        [] -> None
+        [h, ..t] -> Some(max_loop(t, h))
+    }
+}
+
+fn min_loop(xs, best) {
+    case xs {
+        [] -> best
+        [h, ..t] -> min_loop(t, if h < best { h } else { best })
+    }
+}
+
+pub fn min(xs) {
+    case xs {
+        [] -> None
+        [h, ..t] -> Some(min_loop(t, h))
+    }
+}
+
+fn concat_rev_loop(rev_xss, acc) {
+    case rev_xss {
+        [] -> acc
+        [xs, ..rest] -> concat_rev_loop(rest, append(xs, acc))
+    }
+}
+
+pub fn concat(xss) {
+    concat_rev_loop(rev_onto(xss, []), [])
+}
+
+pub fn flat_map(xs, f) {
+    concat(map(xs, f))
+}
+
+fn zip_loop(xs, ys, acc) {
+    case xs, ys {
+        [x, ..xt], [y, ..yt] -> zip_loop(xt, yt, cons((x, y), acc))
+        _, _ -> rev_onto(acc, [])
+    }
+}
+
+pub fn zip(xs, ys) {
+    zip_loop(xs, ys, [])
+}
+
+fn zip_with_loop(xs, ys, f, acc) {
+    case xs, ys {
+        [x, ..xt], [y, ..yt] -> zip_with_loop(xt, yt, f, cons(f(x, y), acc))
+        _, _ -> rev_onto(acc, [])
+    }
+}
+
+pub fn zip_with(xs, ys, f) {
+    zip_with_loop(xs, ys, f, [])
+}
+
+fn split_rev(xs, n, acc) {
+    if n <= 0 {
+        (acc, xs)
+    } else {
+        case xs {
+            [] -> (acc, [])
+            [h, ..t] -> split_rev(t, n - 1, cons(h, acc))
+        }
+    }
+}
+
+extern fn prim_sort_by(xs: [a], less: fn(a, a) -> Bool) -> [a] = "tody_list:sort_by"
+
+pub fn sort_by(xs: [a], less: fn(a, a) -> Bool) -> [a] {
+    prim_sort_by(xs, less)
+}
+
+pub fn sort(xs) {
+    sort_by(xs, fn(a, b) { a < b })
+}
+
+pub fn partition(xs, pred) {
+    let (yes, no) = fold(xs, ([], []), fn(acc, x) {
+        let (y, n) = acc
+        if pred(x) { (cons(x, y), n) } else { (y, cons(x, n)) }
+    })
+    (rev_onto(yes, []), rev_onto(no, []))
+}
+
+extern fn prim_unique(xs: [a]) -> [a] = "tody_list:unique"
+
+pub fn unique(xs) {
+    prim_unique(xs)
+}
+
+fn enumerate_loop(xs, i, acc) {
+    case xs {
+        [] -> rev_onto(acc, [])
+        [h, ..t] -> enumerate_loop(t, i + 1, cons((i, h), acc))
+    }
+}
+
+pub fn enumerate(xs) {
+    enumerate_loop(xs, 0, [])
+}
+
+fn chunk_loop(xs, n, acc) {
+    case xs {
+        [] -> rev_onto(acc, [])
+        _ -> {
+            let (rev_front, back) = split_rev(xs, n, [])
+            chunk_loop(back, n, cons(rev_onto(rev_front, []), acc))
+        }
+    }
+}
+
+pub fn chunk(xs, n) {
+    if n <= 0 { panic("list.chunk: size must be positive") } else { chunk_loop(xs, n, []) }
+}
+
+fn take_while_loop(xs, pred, acc) {
+    case xs {
+        [h, ..t] -> if pred(h) { take_while_loop(t, pred, cons(h, acc)) } else { rev_onto(acc, []) }
+        [] -> rev_onto(acc, [])
+    }
+}
+
+pub fn take_while(xs, pred) {
+    take_while_loop(xs, pred, [])
+}
+
+pub fn drop_while(xs, pred) {
+    case xs {
+        [h, ..t] -> if pred(h) { drop_while(t, pred) } else { xs }
+        [] -> []
+    }
+}
+
+fn best_by(xs, key, better) {
+    case xs {
+        [] -> None
+        [h, ..t] -> {
+            let (best, _) = fold(t, (h, key(h)), fn(acc, x) {
+                let (_, k) = acc
+                let kx = key(x)
+                if better(kx, k) { (x, kx) } else { acc }
+            })
+            Some(best)
+        }
+    }
+}
+
+pub fn max_by(xs, key) {
+    best_by(xs, key, fn(a, b) { a > b })
+}
+
+pub fn min_by(xs, key) {
+    best_by(xs, key, fn(a, b) { a < b })
+}
+
+pub fn count(xs, pred) {
+    fold(xs, 0, fn(n, x) { if pred(x) { n + 1 } else { n } })
+}
+
+fn find_index_loop(xs, pred, i) {
+    case xs {
+        [] -> None
+        [h, ..t] -> if pred(h) { Some(i) } else { find_index_loop(t, pred, i + 1) }
+    }
+}
+
+pub fn find_index(xs, pred) {
+    find_index_loop(xs, pred, 0)
+}
+
+pub fn unzip(pairs) {
+    let (xs, ys) = fold(pairs, ([], []), fn(acc, p) {
+        let (xs, ys) = acc
+        let (x, y) = p
+        (cons(x, xs), cons(y, ys))
+    })
+    (rev_onto(xs, []), rev_onto(ys, []))
+}

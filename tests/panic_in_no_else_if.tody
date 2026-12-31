@@ -1,0 +1,16 @@
+// OUTPUT: ok
+// OUTPUT: after
+
+import std/io
+
+pub fn main() {
+    if 1 == 2 { panic("never") }
+    io.println("ok")
+
+    do_step()
+    io.println("after")
+}
+
+fn do_step() {
+    if false { panic("never") }
+}

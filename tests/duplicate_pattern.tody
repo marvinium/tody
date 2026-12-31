@@ -1,0 +1,14 @@
+// ERROR: duplicate pattern
+
+import std/io
+
+pub fn main() {
+    let x = 42
+    let r = case x {
+        1 -> 10
+        2 -> 20
+        1 -> 30
+        _ -> 0
+    }
+    io.println(r)
+}

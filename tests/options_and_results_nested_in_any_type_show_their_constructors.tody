@@ -1,0 +1,53 @@
+// OUTPUT: Some(None)
+// OUTPUT: Some(Some(1))
+// OUTPUT: Ok(None)
+// OUTPUT: Some(Err("e"))
+// OUTPUT: Ok(Ok(2))
+// OUTPUT: [Some(1), None]
+// OUTPUT: (Some("a"), None)
+// OUTPUT: {a: Some(1), b: None}
+// OUTPUT: Box(Some(3))
+// OUTPUT: Pair(Some([None]), 2)
+// OUTPUT: dict.from_list([(Some(1), None)])
+// OUTPUT: array.from_list([Some(1), None])
+// OUTPUT: true
+// OUTPUT: false
+// OUTPUT: 1
+// OUTPUT: None
+import std/array
+import std/dict
+import std/io
+import std/option
+import std/string
+
+type Box(a) { Box(v: a) }
+
+type Pair { Pair(o: Option([Option(Int)]), n: Int) }
+
+fn twice(o) {
+    case o {
+        Some(Some(x)) -> Some(x)
+        _ -> None
+    }
+}
+
+pub fn main() {
+    let none: Option(Int) = None
+    io.println(Some(none))
+    io.println(Some(Some(1)))
+    io.println(Ok(none))
+    let e: Result(Int, String) = Err("e")
+    io.println(Some(e))
+    io.println(Ok(Ok(2)))
+    io.println([Some(1), None])
+    io.println((Some("a"), none))
+    io.println({ a: Some(1), b: none })
+    io.println(Box(Some(3)))
+    io.println(Pair(Some([None]), 2))
+    io.println(dict.new().insert(Some(1), none))
+    io.println(array.from_list([Some(1), None]))
+    io.println(Some(none) == Some(None))
+    io.println(Some(none) == None)
+    io.println(twice(Some(Some(1))).unwrap_or(0))
+    io.println(string.show(twice(Some(none))))
+}

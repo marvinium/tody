@@ -1,0 +1,13 @@
+pub extern fn parent(p: String) -> String = "path-parent"
+
+pub extern fn last(p: String) -> String = "path-last"
+
+pub extern fn extension(p: String) -> String = "path-extension"
+
+pub extern fn root(p: String) -> String = "path-root"
+
+pub extern fn first(p: String) -> String = "path-first"
+
+pub extern fn rest(p: String) -> String = "path-rest"
+
+pub extern fn is_absolute(p: String) -> Bool = "path-absolute?"

@@ -1,0 +1,10 @@
+// OUTPUT: hi there
+// OUTPUT: 6
+import std/io
+import std/list
+import helpers/inferred_const_mod as m
+
+pub fn main() {
+    io.println(m.GREETING + " there")
+    io.println(m.SIZES.sum())
+}

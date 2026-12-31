@@ -1,0 +1,28 @@
+import std/bytes
+
+extern "c" fn tody_gzip_compress(input: Bytes, n: Int, out: Bytes, cap: Int) -> Int
+
+extern "c" fn tody_gzip_decompress(input: Bytes, n: Int, out: Bytes, cap: Int) -> Int
+
+fn run(f, data: Bytes, cap: Int) -> Result(Bytes, String) {
+    let out = bytes.new(cap)
+    let n = f(data, data.length(), out, cap)
+    if n == -2 {
+        run(f, data, cap * 2)
+    } else if n < 0 {
+        Err("invalid gzip data")
+    } else {
+        Ok(out.slice(0, n))
+    }
+}
+
+pub fn compress(data: Bytes) -> Bytes {
+    case run(tody_gzip_compress, data, data.length() + data.length() / 8 + 128) {
+        Ok(out) -> out
+        Err(e) -> panic("gzip.compress: " + e)
+    }
+}
+
+pub fn decompress(data: Bytes) -> Result(Bytes, String) {
+    run(tody_gzip_decompress, data, data.length() * 4 + 64)
+}

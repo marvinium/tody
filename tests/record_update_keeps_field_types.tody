@@ -1,0 +1,6 @@
+// ERROR: update of field 'age'
+
+pub fn main() {
+    let p = { age: 1 }
+    let _ = { ..p, age: "old" }
+}

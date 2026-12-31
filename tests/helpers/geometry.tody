@@ -1,0 +1,9 @@
+import mymath
+
+pub fn square(x: Int) -> Int {
+    mymath.multiply(x, x)
+}
+
+pub fn sum_of_squares(a: Int, b: Int) -> Int {
+    mymath.add(mymath.multiply(a, a), mymath.multiply(b, b))
+}

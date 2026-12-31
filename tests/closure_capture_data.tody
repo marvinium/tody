@@ -1,0 +1,38 @@
+// OUTPUT: 6
+// OUTPUT: 60
+// OUTPUT: 21
+// OUTPUT: hello,bob
+
+import std/io
+import std/list
+
+fn make_summer(xs) {
+    fn() { xs.fold(0, fn(a, b) { a + b }) }
+}
+
+fn make_pair_sum(p) {
+    fn(extra) { case p { (a, b) -> a + b + extra } }
+}
+
+fn make_greeter(prefix) {
+    fn(name) {
+        case prefix {
+            Some(p) -> "#{p},#{name}"
+            None -> name
+        }
+    }
+}
+
+pub fn main() {
+    let s1 = make_summer([1, 2, 3])
+    io.println(s1())
+
+    let s2 = make_summer([10, 20, 30])
+    io.println(s2())
+
+    let g = make_pair_sum((10, 5))
+    io.println(g(6))
+
+    let h = make_greeter(Some("hello"))
+    io.println(h("bob"))
+}

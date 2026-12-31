@@ -1,0 +1,5 @@
+// ERROR: unknown operator `<>`; strings are concatenated with `+`.
+pub fn f(n: Int) -> String {
+    let s = "count: " <> n
+    s
+}

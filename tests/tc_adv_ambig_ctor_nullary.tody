@@ -1,0 +1,11 @@
+// ERROR: ambiguous constructor
+import std/io
+
+type North { Up }
+
+type South { Up }
+
+pub fn main() {
+    let d = Up
+    io.println("unreached")
+}

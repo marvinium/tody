@@ -1,0 +1,203 @@
+import std/array
+import std/assert
+import std/list
+import std/option
+
+fn fill(a, i, n, x) {
+    if i >= n { a } else { fill(a.set(i, x), i + 1, n, x) }
+}
+
+fn values(a) {
+    a.to_list()
+}
+
+fn keep(a, b) {
+    (a, b)
+}
+
+type Box = { arr: array.Array(Int), n: Int }
+
+fn box_fill(b: Box, i: Int, n: Int, x: Int) -> Box {
+    if i >= n { b } else { box_fill({ ..b, arr: b.arr.set(i, x), n: b.n + 1 }, i + 1, n, x) }
+}
+
+fn fill_pair(a: array.Array(Int), x: Int) -> (array.Array(Int), Int) {
+    (fill(a, 0, a.length(), x), x)
+}
+
+fn both(a: array.Array(Int)) -> (array.Array(Int), array.Array(Int)) {
+    (a, a)
+}
+
+fn total(acc: Box, x: Int) -> Box {
+    { ..acc, arr: acc.arr.set(0, acc.arr.get(0).unwrap_or(0) + x) }
+}
+
+type Holder = { items: array.Array(Int) }
+
+fn first_item(h: Holder) -> Int {
+    h.items.get(0).unwrap_or(-1)
+}
+
+fn hand_over_and_return(receiver: fn(array.Array(Int)) -> b) -> (b, array.Array(Int)) {
+    let b = array.generate(40, fn(i) { i })
+    (receiver(b), b)
+}
+
+fn capture_and_return() -> (fn() -> Option(Int), array.Array(Int)) {
+    let b = array.generate(40, fn(i) { i })
+    (fn() { b.get(5) }, b)
+}
+
+test "an array read after it was handed to a write keeps its old contents" {
+    let a = array.generate(100, fn(i) { i })
+    let b = fill(a, 0, 100, 7)
+    assert.eq(a.get(50), Some(50))
+    assert.eq(b.get(50), Some(7))
+}
+
+test "an alias made with let sees no write through the other name" {
+    let a = array.generate(40, fn(i) { i })
+    let b = a
+    let c = fill(a, 0, 40, 0)
+    assert.eq(b.get(39), Some(39))
+    assert.eq(c.get(39), Some(0))
+}
+
+test "an array captured by a lambda keeps its contents" {
+    let a = array.generate(40, fn(i) { i })
+    let later = fn() { a.get(10) }
+    let c = fill(a, 0, 40, 0)
+    assert.eq(later(), Some(10))
+    assert.eq(c.get(10), Some(0))
+}
+
+test "an array stored in a list or a record keeps its contents" {
+    let a = array.generate(40, fn(i) { i })
+    let held = [a]
+    let rec = { arr: a }
+    let c = fill(a, 0, 40, 1)
+    assert.eq(held.first().flat_map(fn(x) { x.get(5) }), Some(5))
+    assert.eq(rec.arr.get(6), Some(6))
+    assert.eq(c.get(6), Some(1))
+}
+
+test "an array handed to an unknown function that keeps it keeps its contents" {
+    let a = array.generate(40, fn(i) { i })
+    let (held, returned) = hand_over_and_return(fn(x) { [x, a] })
+    let c = fill(returned, 0, 40, 2)
+    let d = fill(a, 0, 40, 3)
+    assert.eq(held.map(fn(x) { x.get(20) }), [Some(20), Some(20)])
+    assert.eq((c.get(20), d.get(20)), (Some(2), Some(3)))
+}
+
+test "an array handed over in only one branch keeps its contents on the other" {
+    let a = array.generate(40, fn(i) { i })
+    let flag = a.length() > 100
+    let b = if flag { fill(a, 0, 40, 3) } else { a }
+    assert.eq(b.get(1), Some(1))
+    assert.eq(a.get(1), Some(1))
+}
+
+test "an array passed twice to one call is not written in place" {
+    let a = array.generate(40, fn(i) { i })
+    let (x, y) = keep(fill(a, 0, 40, 4), a)
+    assert.eq(x.get(3), Some(4))
+    assert.eq(y.get(3), Some(3))
+}
+
+test "a copy made by set is untouched by later in-place writes to either array" {
+    let a = array.generate(2000, fn(i) { i })
+    let b = a.set(0, -1)
+    let a2 = fill(a, 1, 2000, 9)
+    let b2 = fill(b, 1000, 2000, 8)
+    assert.eq(values(a2).take(2), [0, 9])
+    assert.eq(values(b2).take(2), [-1, 1])
+    assert.eq(b2.get(1500), Some(8))
+    assert.eq(a2.get(1500), Some(9))
+}
+
+test "float arrays written in place keep their values" {
+    let a = array.generate(100, fn(i) { 0.5 })
+    let b = fill(a, 10, 20, 1.5)
+    assert.eq(b.get(10), Some(1.5))
+    assert.eq(b.get(30), Some(0.5))
+    assert.eq(a.get(10), Some(0.5))
+}
+
+test "pushes past many tail boundaries keep every element" {
+    let a = list.range(0, 5000).fold(array.from_list([]), fn(acc, i) { acc.push(i) })
+    assert.eq(a.length(), 5000)
+    assert.eq(a.get(4096), Some(4096))
+    assert.eq(values(a).take(3), [0, 1, 2])
+}
+
+test "an array a function returns along with a lambda that captured it is not written in place" {
+    let (later, c) = capture_and_return()
+    let d = fill(c, 0, 40, 0)
+    assert.eq(d.get(5), Some(0))
+    assert.eq(later(), Some(5))
+}
+
+test "an array in a fresh record is written in place only through that record" {
+    let b = box_fill({ arr: array.generate(40, fn(i) { i }), n: 0 }, 0, 40, 5)
+    assert.eq(b.arr.get(39), Some(5))
+    assert.eq(b.n, 40)
+}
+
+test "a record that someone else still holds keeps its array" {
+    let a = { arr: array.generate(40, fn(i) { i }), n: 0 }
+    let kept = a
+    let b = box_fill(a, 0, 40, 6)
+    assert.eq(kept.arr.get(7), Some(7))
+    assert.eq(a.arr.get(7), Some(7))
+    assert.eq(b.arr.get(7), Some(6))
+}
+
+test "a record copied with an update shares its array with the original" {
+    let a = { arr: array.generate(40, fn(i) { i }), n: 0 }
+    let b = box_fill({ ..a, n: 1 }, 0, 40, 7)
+    assert.eq(a.arr.get(8), Some(8))
+    assert.eq(b.arr.get(8), Some(7))
+}
+
+test "an array returned in a tuple stays fresh for the caller" {
+    let (a, x) = fill_pair(array.generate(40, fn(i) { i }), 3)
+    let b = fill(a, 0, 40, x + 1)
+    assert.eq(b.get(0), Some(4))
+}
+
+test "one array returned twice in a tuple is never written in place through either half" {
+    let (a, b) = both(array.generate(40, fn(i) { i }))
+    let c = fill(a, 0, 40, 9)
+    assert.eq(b.get(9), Some(9))
+    assert.eq(c.get(9), Some(9))
+    let d = fill(b, 0, 40, 1)
+    assert.eq(c.get(2), Some(9))
+    assert.eq(d.get(2), Some(1))
+}
+
+test "a fold threading a record writes its array without touching the one it started from" {
+    let start = { arr: array.generate(4, fn(_) { 0 }), n: 0 }
+    let kept = start.arr
+    let done = list.range(1, 11).fold(start, total)
+    let arr_done = array.from_list([1, 2, 3]).fold({ arr: array.generate(2, fn(_) { 0 }), n: 0 }, total)
+    assert.eq(done.arr.get(0), Some(55))
+    assert.eq(kept.get(0), Some(0))
+    assert.eq(arr_done.arr.get(0), Some(6))
+}
+
+test "an array folded over while it is also the accumulator keeps the values being read" {
+    let a = array.generate(5, fn(i) { i })
+    let b = a.fold(a, fn(acc, x) { acc.set(4 - x, x * 10) })
+    assert.eq(b.to_list(), [40, 30, 20, 10, 0])
+    assert.eq(a.to_list(), [0, 1, 2, 3, 4])
+}
+
+test "an array taken out of a record and written leaves the record's array as it was" {
+    let h = { items: array.generate(4, fn(i) { i }) }
+    let v = h.items
+    let w = fill(v, 0, 4, 9)
+    assert.eq(first_item(h), 0)
+    assert.eq(w.get(0), Some(9))
+}

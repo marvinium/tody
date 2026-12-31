@@ -1,0 +1,7 @@
+// ERROR: `where` names 'q', which is not a type variable of this signature
+
+fn f(x: Int) -> Int where q: Num {
+    x
+}
+
+pub fn main() { }

@@ -1,0 +1,42 @@
+// ERROR: type 'Dict' is defined in module 'dict'; write 'dict.Dict'
+// ERROR: type 'Box' is defined in module 'box_a'; write 'box_a.Box'
+// ERROR: type 'Hidden' is private to module 'box_a'
+// ERROR: type 'Node' is private to module 'dict'
+// ERROR: module 'dict' has no type 'Nope'
+// ERROR: unknown module 'json' in type 'json.Json'; import it first
+import std/dict
+import helpers/box_a
+
+fn bare_param(d: Dict(String, Int)) -> Int {
+    dict.length(d)
+}
+
+fn bare_in_let() -> Int {
+    let b: Box = box_a.make(1)
+    box_a.value(b)
+}
+
+fn private_bare(h: Hidden) -> Int {
+    0
+}
+
+fn private_qualified() -> Int {
+    let f = fn(n: dict.Node(String, Int)) -> Int { 0 }
+    0
+}
+
+fn no_such_type(x: dict.Nope) -> Int {
+    0
+}
+
+fn not_imported(j: json.Json) -> Int {
+    0
+}
+
+fn imported_alias(p: box_a.Pair(Int)) -> Int {
+    0
+}
+
+pub fn main() {
+    ()
+}

@@ -1,0 +1,43 @@
+// OUTPUT: Ok(["0", "0", "0", "0"])
+// OUTPUT: runtime copies left in the cache: 1
+
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+const PROG: String = "import std/io\npub fn main() { io.println(\"hi\") }\n"
+
+fn tody() -> String {
+    process.env("TODY").unwrap_or("#{process.env("TODY_HOME").unwrap_or(".")}/tody")
+}
+
+fn start_build(dir, i) {
+    "'#{tody()}' build '#{dir}/prog.tody' -o '#{dir}/out#{i}' >/dev/null 2>&1 & p#{i}=$!"
+}
+
+fn race(dir, n) {
+    let ids = list.range(0, n)
+    let starts = ids.map(fn(i) { start_build(dir, i) })
+    let waits = ids.map(fn(i) { "wait $p#{i}; echo $?" })
+    let script = starts.append(waits).join("\n")
+    process.exec_capture(["sh", "-c", script], "").map(fn(r) { r.1.trim().split("\n") })
+}
+
+pub fn main() {
+    let dir = "/tmp/tody_cache_race_test_#{process.pid()}"
+    let _ = process.run("mkdir -p '#{dir}' && printf '#{PROG}' > '#{dir}/prog.tody'")
+    process.set_env("XDG_CACHE_HOME", "#{dir}/cache")
+    io.println(race(dir, 4))
+    let copies = case process.exec_capture(
+        ["sh", "-c", "ls '#{dir}'/cache/tody/rt/*/ | wc -l"],
+        ""
+    ) {
+        Ok((_, out, _)) -> out.trim()
+        Err(e) -> e
+    }
+    io.println("runtime copies left in the cache: #{copies}")
+    let _ = process.run("rm -rf '#{dir}'")
+}

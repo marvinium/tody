@@ -1,0 +1,4 @@
+// ERROR: selective import is not supported. Write `import std/list` and call `list.map(...)`.
+import std/list.{ map }
+
+pub fn f(xs: [Int]) -> [Int] { map(xs, fn(x) { x + 1 }) }

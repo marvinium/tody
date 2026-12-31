@@ -1,0 +1,60 @@
+// OUTPUT: ok is_ok
+// OUTPUT: ok is_err
+// OUTPUT: ok map
+// OUTPUT: ok map_err
+// OUTPUT: ok chain
+// OUTPUT: ok chain err
+// OUTPUT: ok unwrap_or
+// OUTPUT: ok unwrap
+// OUTPUT: ok expect
+// OUTPUT: ok fold
+// OUTPUT: ok ok
+// OUTPUT: ok err
+// OUTPUT: ok context
+// OUTPUT: 13/13 result checks passed
+import std/io
+import std/list
+import std/result
+import std/string
+
+fn report(results) {
+    results.each(fn(r) {
+        let (name, ok) = r
+        io.println(if ok { "ok " + name } else { "FAIL " + name })
+    })
+    let passed = results.filter(fn(r) { r.1 }).length()
+    io.println(string.show(passed) + "/" + string.show(results.length()) + " result checks passed")
+}
+
+pub fn main() {
+    let good = Ok(2)
+    let bad = Err("boom")
+    report(
+        [
+            ("is_ok", good.is_ok() and !bad.is_ok()),
+            ("is_err", bad.is_err() and !good.is_err()),
+            ("map", good.map(fn(x) { x + 1 }) == Ok(3) and bad.map(fn(x) { x + 1 }) == Err("boom")),
+            (
+                "map_err",
+                bad.map_err(fn(e) { e + "!" }) == Err("boom!") and
+                    good.map_err(fn(e) { e + "!" }) == Ok(2)
+            ),
+            ("chain", good.flat_map(fn(x) { if x > 0 { Ok(x * 2) } else { Err("neg") } }) == Ok(4)),
+            ("chain err", bad.flat_map(fn(x) { Ok(x) }) == Err("boom")),
+            ("unwrap_or", good.unwrap_or(0) == 2 and bad.unwrap_or(0) == 0),
+            ("unwrap", good.unwrap() == 2),
+            ("expect", good.expect("fine") == 2),
+            (
+                "fold",
+                good.fold(fn(e) { e }, fn(x) { string.show(x) }) == "2" and
+                    bad.fold(fn(e) { e }, fn(x) { string.show(x) }) == "boom"
+            ),
+            ("ok", good.ok() == Some(2) and bad.ok() == None),
+            ("err", bad.err() == Some("boom") and good.err() == None),
+            (
+                "context",
+                bad.context("loading") == Err("loading: boom") and good.context("loading") == Ok(2)
+            )
+        ]
+    )
+}

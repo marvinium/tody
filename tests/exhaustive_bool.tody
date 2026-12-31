@@ -1,0 +1,6 @@
+// ERROR: error[non_exhaustive_case]: `case` on `Bool` does not cover `false`. Add an arm for it.
+
+pub fn main() {
+    let flag = true
+    let _r = case flag { true -> 1 }
+}

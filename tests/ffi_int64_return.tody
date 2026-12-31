@@ -1,0 +1,19 @@
+// OUTPUT: 9223372036854775807
+// OUTPUT: -9223372036854775808
+// OUTPUT: 4294967296
+// OUTPUT: panic: extern 'labs': Int argument 9223372036854775808 does not fit in 64 bits
+// EXIT: 1
+
+import std/io
+import std/bytes
+
+extern "c" fn strtoll(s: String, end: Ptr, base: CInt) -> Int
+
+extern "c" fn labs(n: Int) -> Int
+
+pub fn main() {
+    io.println(strtoll("9223372036854775807", bytes.null(), 10))
+    io.println(strtoll("-9223372036854775808", bytes.null(), 10))
+    io.println(labs(-4294967296))
+    io.println(labs(9223372036854775808))
+}

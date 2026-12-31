@@ -1,0 +1,351 @@
+import std/array
+import std/dict
+import std/option
+import std/set
+import havlak_cfg
+import havlak_lsg
+import havlak_union_find as uf
+
+type BasicBlockClass { BbTop, BbNonHeader, BbReducible, BbSelf, BbIrreducible, BbDead, BbLast }
+
+pub type HavlakLoopFinder = {
+    cfg: havlak_cfg.ControlFlowGraph,
+    lsg: havlak_lsg.LoopStructureGraph,
+    non_back_preds: array.Array(set.Set(Int)),
+    back_preds: array.Array(array.Array(Int)),
+    number: dict.Dict(Int, Int),
+    max_size: Int,
+    header: array.Array(Int),
+    types: array.Array(Option(BasicBlockClass)),
+    last: array.Array(Int),
+    nodes: uf.Nodes
+}
+
+const UNVISITED = 2147483647
+
+const MAXNONBACKPREDS = 32768
+
+pub fn new(
+    cfg: havlak_cfg.ControlFlowGraph,
+    lsg: havlak_lsg.LoopStructureGraph
+) -> HavlakLoopFinder {
+    {
+        cfg: cfg,
+        lsg: lsg,
+        non_back_preds: array.from_list([]),
+        back_preds: array.from_list([]),
+        number: dict.new(),
+        max_size: 0,
+        header: array.from_list([]),
+        types: array.from_list([]),
+        last: array.from_list([]),
+        nodes: array.from_list([])
+    }
+}
+
+fn int_at(xs: array.Array(Int), i: Int) -> Int {
+    case xs.get(i) {
+        Some(x) -> x
+        None -> panic("index out of range")
+    }
+}
+
+fn number_of(f: HavlakLoopFinder, bb: Int) -> Int {
+    case f.number.get(bb) {
+        Some(n) -> n
+        None -> panic("basic block has no number")
+    }
+}
+
+fn type_at(f: HavlakLoopFinder, w: Int) -> Option(BasicBlockClass) {
+    f.types.get(w).flat_map(fn(t) { t })
+}
+
+fn set_type(f: HavlakLoopFinder, w: Int, t: BasicBlockClass) -> HavlakLoopFinder {
+    { ..f, types: f.types.set(w, Some(t)) }
+}
+
+fn back_preds_at(f: HavlakLoopFinder, w: Int) -> array.Array(Int) {
+    case f.back_preds.get(w) {
+        Some(v) -> v
+        None -> panic("index out of range")
+    }
+}
+
+fn non_back_preds_at(f: HavlakLoopFinder, w: Int) -> set.Set(Int) {
+    case f.non_back_preds.get(w) {
+        Some(s) -> s
+        None -> panic("index out of range")
+    }
+}
+
+fn is_ancestor(f: HavlakLoopFinder, w: Int, v: Int) -> Bool {
+    w <= v and v <= int_at(f.last, w)
+}
+
+fn do_dfs(f: HavlakLoopFinder, current_node: Int, current: Int) -> (HavlakLoopFinder, Int) {
+    let f = { ..f, nodes: uf.init_node(f.nodes, current, current_node, current) }
+    let f = { ..f, number: f.number.insert(current_node, current) }
+    let outer_blocks = havlak_cfg.block(f.cfg, current_node).out_edges
+    let (f, last_id) = visit_outer_blocks(f, outer_blocks, 0, current)
+    ({ ..f, last: f.last.set(current, last_id) }, last_id)
+}
+
+fn visit_outer_blocks(
+    f: HavlakLoopFinder,
+    outer_blocks: array.Array(Int),
+    i: Int,
+    last_id: Int
+) -> (HavlakLoopFinder, Int) {
+    if i == outer_blocks.length() {
+        (f, last_id)
+    } else {
+        let target = int_at(outer_blocks, i)
+        if number_of(f, target) == UNVISITED {
+            let (f, last_id) = do_dfs(f, target, last_id + 1)
+            visit_outer_blocks(f, outer_blocks, i + 1, last_id)
+        } else {
+            visit_outer_blocks(f, outer_blocks, i + 1, last_id)
+        }
+    }
+}
+
+fn init_all_nodes(f: HavlakLoopFinder) -> HavlakLoopFinder {
+    let f = f.cfg.basic_block_map.fold(f, fn(f, bb) {
+        case bb {
+            Some(block) -> { ..f, number: f.number.insert(block.name, UNVISITED) }
+            None -> panic("basic block map has a hole")
+        }
+    })
+    case f.cfg.start_node {
+        Some(start) -> do_dfs(f, start, 0).0
+        None -> f
+    }
+}
+
+fn identify_edges(f: HavlakLoopFinder, size: Int) -> HavlakLoopFinder {
+    identify_edges_from(f, 0, size)
+}
+
+fn identify_edges_from(f: HavlakLoopFinder, w: Int, size: Int) -> HavlakLoopFinder {
+    if w == size {
+        f
+    } else {
+        let f = { ..f, header: f.header.set(w, 0) }
+        let f = set_type(f, w, BbNonHeader)
+        let f = case uf.node_at(f.nodes, w).bb {
+            None -> set_type(f, w, BbDead)
+            Some(node_w) -> process_edges(f, node_w, w)
+        }
+        identify_edges_from(f, w + 1, size)
+    }
+}
+
+fn process_edges(f: HavlakLoopFinder, node_w: Int, w: Int) -> HavlakLoopFinder {
+    let bb = havlak_cfg.block(f.cfg, node_w)
+    if havlak_cfg.num_pred(bb) > 0 {
+        bb.in_edges.fold(f, fn(f, node_v) {
+            let v = number_of(f, node_v)
+            if v != UNVISITED {
+                if is_ancestor(f, w, v) {
+                    { ..f, back_preds: f.back_preds.set(w, back_preds_at(f, w).push(v)) }
+                } else {
+                    {
+                        ..f,
+                        non_back_preds: f.non_back_preds.set(w, non_back_preds_at(f, w).insert(v))
+                    }
+                }
+            } else {
+                f
+            }
+        })
+    } else {
+        f
+    }
+}
+
+fn append_fresh_collections(f: HavlakLoopFinder, i: Int, size: Int) -> HavlakLoopFinder {
+    if i == size {
+        f
+    } else {
+        let f = {
+            ..f,
+            non_back_preds: f.non_back_preds.push(set.new()),
+            back_preds: f.back_preds.push(array.from_list([])),
+            nodes: f.nodes.set(i, Some(uf.new()))
+        }
+        append_fresh_collections(f, i + 1, size)
+    }
+}
+
+pub fn find_loops(f: HavlakLoopFinder) -> HavlakLoopFinder {
+    case f.cfg.start_node {
+        None -> f
+        Some(_) -> {
+            let size = havlak_cfg.num_nodes(f.cfg)
+            let f = {
+                ..f,
+                non_back_preds: array.from_list([]),
+                back_preds: array.from_list([]),
+                number: dict.new()
+            }
+            let f = if size > f.max_size {
+                {
+                    ..f,
+                    header: array.generate(size, fn(_) { 0 }),
+                    types: array.generate(size, fn(_) { None }),
+                    last: array.generate(size, fn(_) { 0 }),
+                    nodes: array.generate(size, fn(_) { None }),
+                    max_size: size
+                }
+            } else {
+                f
+            }
+            let f = append_fresh_collections(f, 0, size)
+            let f = init_all_nodes(f)
+            let f = identify_edges(f, size)
+            let f = { ..f, header: f.header.set(0, 0) }
+            step_c(f, size - 1)
+        }
+    }
+}
+
+fn step_c(f: HavlakLoopFinder, w: Int) -> HavlakLoopFinder {
+    if w < 0 {
+        f
+    } else {
+        let node_pool = array.from_list([])
+        case uf.node_at(f.nodes, w).bb {
+            None -> step_c(f, w - 1)
+            Some(node_w) -> {
+                let (f, node_pool) = step_d(f, w, node_pool)
+                let work_list = node_pool.fold(array.from_list([]), fn(work_list, niter) {
+                    work_list.push(niter)
+                })
+                let f = if node_pool.length() != 0 { set_type(f, w, BbReducible) } else { f }
+                case work_the_list(f, w, node_pool, work_list, 0) {
+                    None -> f
+                    Some((f, node_pool)) -> {
+                        if node_pool.length() > 0 or type_at(f, w) == Some(BbSelf) {
+                            let (lsg, lp) = havlak_lsg.create_new_loop(
+                                f.lsg,
+                                node_w,
+                                type_at(f, w) != Some(BbIrreducible)
+                            )
+                            let f = set_loop_attributes({ ..f, lsg: lsg }, w, node_pool, lp)
+                            step_c(f, w - 1)
+                        } else {
+                            step_c(f, w - 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn work_the_list(
+    f: HavlakLoopFinder,
+    w: Int,
+    node_pool: array.Array(Int),
+    work_list: array.Array(Int),
+    first: Int,
+) -> Option((HavlakLoopFinder, array.Array(Int))) {
+    if first == work_list.length() {
+        Some((f, node_pool))
+    } else {
+        let x = int_at(work_list, first)
+        let non_back_size = non_back_preds_at(f, uf.node_at(f.nodes, x).dfs_number).length()
+        if non_back_size > MAXNONBACKPREDS {
+            None
+        } else {
+            let (f, node_pool, work_list) = step_e_process_non_back_preds(
+                f,
+                w,
+                node_pool,
+                work_list,
+                x
+            )
+            work_the_list(f, w, node_pool, work_list, first + 1)
+        }
+    }
+}
+
+fn has_some(node_pool: array.Array(Int), ydash: Int, i: Int) -> Bool {
+    case node_pool.get(i) {
+        None -> false
+        Some(e) -> e == ydash or has_some(node_pool, ydash, i + 1)
+    }
+}
+
+fn step_e_process_non_back_preds(
+    f: HavlakLoopFinder,
+    w: Int,
+    node_pool: array.Array(Int),
+    work_list: array.Array(Int),
+    x: Int,
+) -> (HavlakLoopFinder, array.Array(Int), array.Array(Int)) {
+    non_back_preds_at(f, uf.node_at(f.nodes, x).dfs_number)
+        .fold((f, node_pool, work_list), fn(acc, iter) {
+            let (f, node_pool, work_list) = acc
+            let (nodes, ydash) = uf.find_set(f.nodes, iter)
+            let f = { ..f, nodes: nodes }
+            let ydash_number = uf.node_at(f.nodes, ydash).dfs_number
+            if !is_ancestor(f, w, ydash_number) {
+                let f = set_type(f, w, BbIrreducible)
+                (
+                    {
+                        ..f,
+                        non_back_preds: f.non_back_preds.set(
+                            w,
+                            non_back_preds_at(f, w).insert(ydash_number)
+                        )
+                    },
+                    node_pool,
+                    work_list
+                )
+            } else if ydash_number != w and !has_some(node_pool, ydash, 0) {
+                (f, node_pool.push(ydash), work_list.push(ydash))
+            } else {
+                (f, node_pool, work_list)
+            }
+        })
+}
+
+fn set_loop_attributes(
+    f: HavlakLoopFinder,
+    w: Int,
+    node_pool: array.Array(Int),
+    lp: Int
+) -> HavlakLoopFinder {
+    let f = { ..f, nodes: uf.set_loop(f.nodes, w, lp) }
+    node_pool.fold(f, fn(f, node) {
+        let f = { ..f, header: f.header.set(uf.node_at(f.nodes, node).dfs_number, w) }
+        let f = { ..f, nodes: uf.union(f.nodes, node, w) }
+        let member = uf.node_at(f.nodes, node)
+        case member.loop {
+            Some(inner) -> { ..f, lsg: havlak_lsg.set_parent(f.lsg, inner, lp) }
+            None -> case member.bb {
+                Some(bb) -> { ..f, lsg: havlak_lsg.add_node(f.lsg, lp, bb) }
+                None -> panic("a live union-find node has no basic block")
+            }
+        }
+    })
+}
+
+fn step_d(
+    f: HavlakLoopFinder,
+    w: Int,
+    node_pool: array.Array(Int)
+) -> (HavlakLoopFinder, array.Array(Int)) {
+    back_preds_at(f, w)
+        .fold((f, node_pool), fn(acc, v) {
+            let (f, node_pool) = acc
+            if v != w {
+                let (nodes, root) = uf.find_set(f.nodes, v)
+                ({ ..f, nodes: nodes }, node_pool.push(root))
+            } else {
+                (set_type(f, w, BbSelf), node_pool)
+            }
+        })
+}

@@ -1,0 +1,20 @@
+// OUTPUT: cleanup of main
+// EXIT: 130
+
+import std/file
+
+extern "c" fn kill(pid: CInt, sig: CInt) -> CInt
+
+extern "c" fn getpid() -> CInt
+
+fn spin(n) {
+    spin(n + 1)
+}
+
+pub fn main() {
+    file.with_appender("/dev/stdout", fn(w) {
+        w.write_string("cleanup of main\n")
+        let _ = kill(getpid(), 2)
+        spin(0)
+    })
+}

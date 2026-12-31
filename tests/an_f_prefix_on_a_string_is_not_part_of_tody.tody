@@ -1,0 +1,7 @@
+// ERROR: strings take no `f` prefix: every string interpolates, write `"x = #{x}"`
+import std/io
+
+pub fn main() {
+    let name = "x"
+    io.println(f"hi {name}")
+}

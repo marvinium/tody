@@ -1,0 +1,186 @@
+import std/list
+import ast
+import std/option
+
+pub fn expand_module_aliases(m) {
+    let aliases = collect_aliases(m.decls)
+    if aliases.length() == 0 {
+        m
+    } else {
+        { ..m, decls: m.decls.map(fn(d) { expand_decl_aliases(d, aliases) }) }
+    }
+}
+
+pub fn ann_references_self(ta, target, aliases, seen) {
+    case ta {
+        ast.Named(n, args, _) -> {
+            if n == target and seen.length() > 1 {
+                true
+            } else if seen.any(fn(s) { s == n }) and n != target {
+                false
+            } else {
+                let in_args = args.any(fn(a) { ann_references_self(a, target, aliases, seen) })
+                if in_args {
+                    true
+                } else {
+                    case find_alias(aliases, n, 0, aliases.length()) {
+                        Some(found) -> {
+                            let (_, _, tgt) = found
+                            ann_references_self(tgt, target, aliases, seen.append([n]))
+                        }
+                        None -> false
+                    }
+                }
+            }
+        }
+        ast.FnType(ps, ret, _) -> ps.any(fn(p) { ann_references_self(p, target, aliases, seen) }) or
+            ann_references_self(ret, target, aliases, seen)
+        ast.ListType(e, _) -> ann_references_self(e, target, aliases, seen)
+        ast.TupleType(es, _) -> es.any(fn(e) { ann_references_self(e, target, aliases, seen) })
+        ast.RecordType(fs, _, _) -> ast.field_anns(fs)
+            .any(fn(e) { ann_references_self(e, target, aliases, seen) })
+        ast.Unit(_) -> false
+    }
+}
+
+pub fn collect_aliases(decls) {
+    decls.flat_map(fn(d) {
+        case d {
+            ast.Type_Alias(_, name, gens, target, _) -> [(name, gens, target)]
+            _ -> []
+        }
+    })
+}
+
+fn expand_decl_aliases(d, aliases) {
+    case d {
+        ast.Fn(p, n, params, ret, ws, body, s) -> ast.Fn(
+            p,
+            n,
+            params.map(fn(pm) { { name: pm.name, ann: expand_ann(pm.ann, aliases, []) } }),
+            expand_ann(ret, aliases, []),
+            ws,
+            body,
+            s
+        )
+        ast.Extern_Fn(p, n, params, ret, bind, lib, va, s) -> ast.Extern_Fn(
+            p,
+            n,
+            params.map(fn(pm) { { name: pm.name, ann: expand_ann(pm.ann, aliases, []) } }),
+            expand_ann(ret, aliases, []),
+            bind,
+            lib,
+            va,
+            s
+        )
+        ast.Const(p, n, ann, v, s) -> ast.Const(p, n, expand_ann(ann, aliases, []), v, s)
+        ast.Type(p, o, n, generics, vnames, vfields, s) -> ast.Type(
+            p,
+            o,
+            n,
+            generics,
+            vnames,
+            vfields.map(fn(fields) {
+                fields.map(fn(pm) { { name: pm.name, ann: expand_ann(pm.ann, aliases, []) } })
+            }),
+            s
+        )
+        _ -> d
+    }
+}
+
+pub fn expand_ann(ta, aliases, seen) {
+    case ta {
+        ast.Named(n, args, s) -> {
+            let args2 = args.map(fn(a) { expand_ann(a, aliases, seen) })
+            if seen.any(fn(x) { x == n }) {
+                ast.Named(n, args2, s)
+            } else {
+                case find_alias(aliases, n, 0, aliases.length()) {
+                    Some(found) -> {
+                        let (_, gens, target) = found
+                        if args2.length() != gens.length() {
+                            ast.Named(alias_arity_poison(n, gens.length(), args2.length()), [], s)
+                        } else {
+                            expand_ann(
+                                subst_ann(target, gens, args2, 0, gens.length()),
+                                aliases,
+                                seen.append([n])
+                            )
+                        }
+                    }
+                    None -> ast.Named(n, args2, s)
+                }
+            }
+        }
+        ast.Unit(s) -> ast.Unit(s)
+        ast.FnType(ps, ret, s) -> ast.FnType(
+            ps.map(fn(p) { expand_ann(p, aliases, seen) }),
+            expand_ann(ret, aliases, seen),
+            s
+        )
+        ast.ListType(e, s) -> ast.ListType(expand_ann(e, aliases, seen), s)
+        ast.TupleType(es, s) -> ast.TupleType(es.map(fn(e) { expand_ann(e, aliases, seen) }), s)
+        ast.RecordType(fs, r, s) -> ast.RecordType(
+            ast.map_field_anns(fs, fn(e) { expand_ann(e, aliases, seen) }),
+            r,
+            s
+        )
+    }
+}
+
+fn alias_arity_poison(name, expected, got) {
+    let unit = if expected == 1 { "type argument" } else { "type arguments" }
+    "@arity:type '#{name}' expects #{expected} #{unit}, got #{got}"
+}
+
+fn find_alias(aliases, name, i, n) {
+    if i >= n {
+        None
+    } else {
+        case aliases.get(i) {
+            None -> None
+            Some(a) -> {
+                let (an, _, _) = a
+                if an == name { Some(a) } else { find_alias(aliases, name, i + 1, n) }
+            }
+        }
+    }
+}
+
+fn subst_ann(ta, gens, args, i, n) {
+    if i >= n {
+        ta
+    } else {
+        let gname = gens.get(i).unwrap_or("")
+        let aval = args.get(i).unwrap_or(ast.Named(gname, [], { start: 0, end: 0, expn: 0 }))
+        subst_ann(subst_one(ta, gname, aval), gens, args, i + 1, n)
+    }
+}
+
+pub fn instantiate(target, generics, args) {
+    generics.zip(args).fold(target, fn(t, ga) { subst_one(t, ga.0, ga.1) })
+}
+
+fn subst_one(ta, gname, aval) {
+    case ta {
+        ast.Named(n, args, s) -> if n == gname and args.length() == 0 {
+            aval
+        } else {
+            ast.Named(n, args.map(fn(a) { subst_one(a, gname, aval) }), s)
+        }
+        ast.Unit(s) -> ast.Unit(s)
+        ast.FnType(ps, ret, s) -> ast.FnType(
+            ps.map(fn(p) { subst_one(p, gname, aval) }),
+            subst_one(ret, gname, aval),
+            s
+        )
+        ast.ListType(e, s) -> ast.ListType(subst_one(e, gname, aval), s)
+        ast.TupleType(es, s) -> ast.TupleType(es.map(fn(e) { subst_one(e, gname, aval) }), s)
+        ast.RecordType(fs, r, s) -> ast.RecordType(
+            ast.map_field_anns(fs, fn(e) { subst_one(e, gname, aval) }),
+            r,
+            s
+        )
+    }
+}

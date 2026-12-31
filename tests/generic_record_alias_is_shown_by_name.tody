@@ -1,0 +1,17 @@
+// ERROR: function 'unwrap' returns Box(Box(Int)) but is declared to return String
+// ERROR: function 'mixed' returns {left: Int, right: String} but is declared to return Int
+type Box(a) = { value: a }
+
+type Pair(a) = { left: a, right: a }
+
+fn unwrap(b: Int) -> String {
+    { value: { value: b } }
+}
+
+fn mixed(n: Int) -> Int {
+    { left: n, right: "x" }
+}
+
+pub fn main() {
+    ()
+}

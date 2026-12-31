@@ -1,0 +1,1053 @@
+import std/list
+import std/string
+import std/option
+import ast
+import core
+import core_build
+import parser
+import buf
+
+pub type ModInfo = {
+    alias: String,
+    disk: String,
+    src: String,
+    cm: core.Module,
+    lines: parser.LineIndex,
+    src_id: Int
+}
+
+pub fn mod_info(alias, disk, src, cm) {
+    { alias: alias, disk: disk, src: src, cm: cm, lines: parser.line_index(src), src_id: -1 }
+}
+
+pub fn with_source_ids(mods: [ModInfo]) -> [ModInfo] {
+    mods.zip_with(list.range(0, mods.length()), fn(mi, i) {
+        if mi.src == "" { mi } else { { ..mi, src_id: i } }
+    })
+}
+
+fn at_source(mi: ModInfo, sp: ast.Span, code: String) -> String {
+    if has_source(mi, sp) { "(%@ #{mi.src_id} #{sp.start} #{sp.end} #{code})" } else { code }
+}
+
+pub fn mod_prefix(alias) {
+    if alias == "" { "main:" } else { "#{alias}:" }
+}
+
+fn local(name) {
+    "v:#{name}"
+}
+
+fn ctor_sym(prefix, type_name, variant) {
+    if type_name == "" { "#{prefix}#{variant}" } else { "#{prefix}#{type_name}.#{variant}" }
+}
+
+fn ref_ctor_sym(module, type_name, variant) {
+    if module == "%prelude" {
+        "tody:#{variant}"
+    } else {
+        ctor_sym(mod_prefix(module), type_name, variant)
+    }
+}
+
+pub fn int_literal(text) {
+    if text.starts_with("-") {
+        "-#{int_literal(text.substring(1, text.length()))}"
+    } else {
+        let n = text.length()
+        if text.starts_with("0x") or text.starts_with("0X") {
+            "#x#{text.substring(2, n)}"
+        } else if text.starts_with("0b") or text.starts_with("0B") {
+            "#b#{text.substring(2, n)}"
+        } else if text.starts_with("0o") or text.starts_with("0O") {
+            "#o#{text.substring(2, n)}"
+        } else {
+            text
+        }
+    }
+}
+
+fn float_literal(text) {
+    case text.index_of(".") {
+        Some(_) -> text
+        None -> case text.index_of("e") {
+            Some(_) -> text
+            None -> case text.index_of("E") {
+                Some(_) -> text
+                None -> "#{text}.0"
+            }
+        }
+    }
+}
+
+pub fn scheme_string(text) {
+    "\"#{string.join(scheme_string_at(text, 0, text.length(), buf.new()).to_list(), "")}\""
+}
+
+fn scheme_string_at(s, i, n, acc) {
+    if i >= n {
+        acc
+    } else {
+        let ch = s.char_at(i).unwrap_or("")
+        if ch == "\\" and i + 1 < n {
+            let nxt = s.char_at(i + 1).unwrap_or("")
+            let piece = if nxt == "n" {
+                "\\n"
+            } else if nxt == "t" {
+                "\\t"
+            } else if nxt == "r" {
+                "\\r"
+            } else if nxt == "0" {
+                "\\x0;"
+            } else if nxt == "\"" {
+                "\\\""
+            } else if nxt == "\\" {
+                "\\\\"
+            } else if nxt == "#" {
+                "#"
+            } else {
+                "\\\\#{nxt}"
+            }
+            scheme_string_at(s, i + 2, n, acc.push(piece))
+        } else if ch == "\\" {
+            scheme_string_at(s, i + 1, n, acc.push("\\\\"))
+        } else if ch == "\"" {
+            scheme_string_at(s, i + 1, n, acc.push("\\\""))
+        } else {
+            scheme_string_at(s, i + 1, n, acc.push(ch))
+        }
+    }
+}
+
+fn emit_lit(l) {
+    case l {
+        core.LInt(t) -> int_literal(t)
+        core.LFloat(t) -> float_literal(t)
+        core.LString(t) -> scheme_string(t)
+    }
+}
+
+fn string_lit_text(code) {
+    code.substring(1, code.length() - 1)
+}
+
+fn emit_desc(d) {
+    if d == "#f" { "#f" } else if d.contains(",") { "`" + d } else { "'" + d }
+}
+
+fn emit_ref(r) {
+    case r {
+        core.Local(n) -> local(n)
+        core.Global(m, n) -> "#{mod_prefix(m)}#{n}"
+        core.Prim(n) -> if n.starts_with(core.DESC) {
+            emit_desc(n.substring(core.DESC.length(), n.length()))
+        } else {
+            n
+        }
+        core.Ctor(m, tn, vn, _) -> if m == "%builtin" {
+            if vn == "true" {
+                "#t"
+            } else if vn == "false" {
+                "#f"
+            } else if vn == "nil" {
+                "'()"
+            } else if vn == "cons" {
+                "cons"
+            } else if vn == "tuple" {
+                "vector"
+            } else {
+                "(void)"
+            }
+        } else {
+            ref_ctor_sym(m, tn, vn)
+        }
+    }
+}
+
+pub fn emit_expr(mi, e) {
+    case e {
+        core.Var(core.Ctor("%builtin", _, _, _), _) | core.Var(core.Prim(_), _) -> emit_bare(mi, e)
+        _ -> at_source(mi, core_build.span_of(e), emit_bare(mi, e))
+    }
+}
+
+fn has_source(mi: ModInfo, sp: ast.Span) -> Bool {
+    mi.src_id >= 0 and sp.end > sp.start and sp.end <= string.length(mi.src)
+}
+
+pub fn code_lines(mi: ModInfo) -> [Int] {
+    let spans = mi.cm.decls.fold([], fn(acc, d) {
+        case d {
+            core.Def(_, _, _, v, _) -> body_spans(mi, lambda_body(v), acc)
+            _ -> acc
+        }
+    })
+    spans.map(fn(sp) { parser.index_line_col(mi.lines, sp.start).0 }).unique()
+}
+
+fn lambda_body(e) {
+    case e {
+        core.Lambda(_, _, b, _) -> b
+        _ -> e
+    }
+}
+
+fn body_spans(mi, e, acc) {
+    let here = case e {
+        core.Var(core.Ctor("%builtin", _, _, _), _) | core.Var(core.Prim(_), _) -> acc
+        _ -> {
+            let sp = core_build.span_of(e)
+            if has_source(mi, sp) { [sp, ..acc] } else { acc }
+        }
+    }
+    case e {
+        core.Lambda(_, _, b, _) -> body_spans(mi, b, here)
+        core.Call(c, args, _) -> args.fold(body_spans(mi, c, here), fn(a, x) {
+            body_spans(mi, x, a)
+        })
+        core.Let(_, _, v, b, _) -> body_spans(mi, b, body_spans(mi, v, here))
+        core.Case(sub, arms, _) -> arms.fold(body_spans(mi, sub, here), fn(a, arm) {
+            body_spans(mi, arm.body, a)
+        })
+        core.Field(o, _, _, _) -> body_spans(mi, o, here)
+        _ -> here
+    }
+}
+
+fn emit_bare(mi, e) {
+    case e {
+        core.Lit(l, _) -> emit_lit(l)
+        core.Var(r, _) -> emit_ref(r)
+        core.Lambda(_, _, _, sp) -> {
+            let loc = panic_loc(mi, sp)
+            if loc == "" {
+                emit_lambda(mi, e)
+            } else {
+                let escaped = loc.replace("\\", "\\\\").replace("|", "\\|")
+                let name = "|#{escaped}|"
+                "(let ((#{name} #{emit_lambda(mi, e)})) #{name})"
+            }
+        }
+        core.Call(core.Var(core.Prim("%concat_all"), _), [parts], _) if ends_in_nil(parts) -> {
+            let (heads, _) = cons_parts(parts, buf.new())
+            in_order(mi, heads, fn(hs) { apply("string-append", hs) })
+        }
+        core.Call(core.Var(core.Prim(p), _), [a, b], _) if literal_comparison(p, a, b).is_some() -> case literal_comparison(
+            p,
+            a,
+            b
+        ) {
+            Some((form, other, text, negated)) -> {
+                let code = "(#{form} #{emit_expr(mi, other)} #{scheme_string(text)})"
+                if negated { "(not #{code})" } else { code }
+            }
+            None -> ""
+        }
+        core.Call(core.Var(core.Prim("%receive"), _), [producer, consumer], _) -> "(call-with-values (lambda () #{emit_expr(mi, producer)}) #{emit_expr(mi, consumer)})"
+        core.Call(core.Var(core.Prim("%values"), _), args, _) -> in_order(mi, args, fn(a) {
+            apply("values", a)
+        })
+        core.Call(core.Var(core.Prim(p), _), args, sp) -> if p.starts_with("%") {
+            in_order(mi, args, fn(a) { emit_prim(mi, p, a, sp) })
+        } else {
+            in_order(mi, args, fn(a) { apply(p, a) })
+        }
+        core.Call(core.Var(core.Ctor("%builtin", _, "cons", _), _), _, _) -> emit_cons(mi, e)
+        core.Call(callee, args, _) -> in_order(mi, [callee, ..args], fn(parts) {
+            apply(parts.first().unwrap_or(""), parts.drop(1))
+        })
+        core.Let(_, _, _, _, _) -> emit_lets(mi, e)
+        core.Case(subj, arms, _) -> emit_case(mi, subj, arms)
+        core.Field(obj, name, idx, _) -> {
+            let o = emit_expr(mi, obj)
+            case name.parse_int() {
+                Some(i) -> "(vector-ref #{o} #{i})"
+                None -> if idx >= 0 {
+                    "(tody:record-ref #{o} #{idx})"
+                } else {
+                    "(tody:field-cached #{o} '#{name} #{mod_prefix(mi.alias)}#{FIELD_CACHE}#{name})"
+                }
+            }
+        }
+    }
+}
+
+fn string_literal(e) -> Option(String) {
+    case e {
+        core.Lit(core.LString(text), _) -> Some(text)
+        _ -> None
+    }
+}
+
+fn some_string_literal(e) -> Option(String) {
+    case e {
+        core.Call(core.Var(core.Ctor("%prelude", _, "Some", _), _), [inner], _) -> string_literal(inner)
+        _ -> None
+    }
+}
+
+fn literal_comparison(p: String, a, b) -> Option((String, core.Expr, String, Bool)) {
+    let negated = p == "%str_ne" or p == "%ne"
+    if p == "%str_eq" or p == "%str_ne" {
+        case string_literal(b), string_literal(a) {
+            Some(t), _ -> Some(("tody:string=lit?", a, t, negated))
+            _, Some(t) -> Some(("tody:string=lit?", b, t, negated))
+            _, _ -> None
+        }
+    } else if p == "%eq" or p == "%ne" {
+        case some_string_literal(b), some_string_literal(a) {
+            Some(t), _ -> Some(("tody:some-string=lit?", a, t, negated))
+            _, Some(t) -> Some(("tody:some-string=lit?", b, t, negated))
+            _, _ -> None
+        }
+    } else {
+        None
+    }
+}
+
+fn emit_lambda(mi, e) {
+    case e {
+        core.Lambda(ps, _, body, _) -> {
+            let formals = string.join(ps.map(fn(p) { local(p.name) }), " ")
+            "(lambda (#{formals}) #{emit_expr(mi, body)})"
+        }
+        _ -> emit_expr(mi, e)
+    }
+}
+
+fn apply(callee, args) {
+    string.join(["(#{callee}", ..args], " ") + ")"
+}
+
+const IMPURE_PRIMS: [String] = ["%div", "%mod", "%panic", "%unreachable"]
+
+fn is_pure(e) {
+    case e {
+        core.Lit(_, _) | core.Var(_, _) | core.Lambda(_, _, _, _) -> true
+        core.Field(obj, _, _, _) -> is_pure(obj)
+        core.Call(core.Var(core.Ctor(_, _, _, _), _), args, _) -> args.all(is_pure)
+        core.Call(core.Var(core.Prim(p), _), args, _) -> p.starts_with("%") and
+            !IMPURE_PRIMS.contains(generic_prim(p)) and
+            args.all(is_pure)
+        _ -> false
+    }
+}
+
+fn in_order(mi, exprs, build) {
+    let codes = exprs.map(fn(a) { emit_expr(mi, a) })
+    if exprs.filter(fn(e) { !is_pure(e) }).length() <= 1 {
+        build(codes)
+    } else {
+        let slots = list.zip_with(exprs, list.range(0, exprs.length()), fn(e, i) {
+            if is_pure(e) { -1 } else { i }
+        })
+        let binds = list.zip_with(slots, codes, fn(i, code) {
+            if i < 0 { "" } else { "(t:#{i} #{code})" }
+        })
+        let args = list.zip_with(slots, codes, fn(i, code) { if i < 0 { code } else { "t:#{i}" } })
+        "(let* (#{string.join(binds.filter(fn(b) { b != "" }), " ")}) #{build(args)})"
+    }
+}
+
+fn panic_loc(mi, sp) {
+    if mi.src == "" or sp.start == 0 and sp.end == 0 {
+        ""
+    } else {
+        let (line, _) = parser.index_line_col(mi.lines, sp.start)
+        "#{mi.disk}:#{line}"
+    }
+}
+
+const TYPED_OPS: [(String, String)] = [
+    ("%fl_add", "fl+"),
+    ("%fl_sub", "fl-"),
+    ("%fl_mul", "fl*"),
+    ("%fl_div", "fl/"),
+    ("%fl_neg", "fl-"),
+    ("%fl_eq", "fl="),
+    ("%fl_ne", "!fl="),
+    ("%fl_lt", "fl<"),
+    ("%fl_le", "fl<="),
+    ("%fl_gt", "fl>"),
+    ("%fl_ge", "fl>="),
+    ("%int_eq", "="),
+    ("%int_ne", "!="),
+    ("%int_lt", "<"),
+    ("%int_le", "<="),
+    ("%int_gt", ">"),
+    ("%int_ge", ">="),
+    ("%str_eq", "string=?"),
+    ("%str_ne", "!string=?"),
+    ("%str_lt", "string<?"),
+    ("%str_le", "string<=?"),
+    ("%str_gt", "string>?"),
+    ("%str_ge", "string>=?"),
+    ("%bool_eq", "eq?"),
+    ("%bool_ne", "!eq?"),
+    ("%enum_eq", "eq?"),
+    ("%enum_ne", "!eq?")
+]
+
+fn generic_prim(p) {
+    ["%int_", "%fl_", "%str_", "%bool_", "%enum_"].fold(p, fn(acc, kind) {
+        if acc.starts_with(kind) { "%#{acc.substring(kind.length(), acc.length())}" } else { acc }
+    })
+}
+
+fn emit_prim(mi, p0, a, sp) {
+    case TYPED_OPS.find(fn(kv) { kv.0 == p0 }) {
+        Some(kv) -> {
+            let form = kv.1
+            let joined = string.join(a, " ")
+            if form.starts_with("!") {
+                "(not (#{form.substring(1, form.length())} #{joined}))"
+            } else {
+                "(#{form} #{joined})"
+            }
+        }
+        None -> case p0, a {
+            "%str_show", [x] -> x
+            "%int_show", [x] -> "(tody:int->string #{x})"
+            "%bool_show", [x] -> "(if #{x} \"true\" \"false\")"
+            "%plain_some", [x] -> x
+            "%some", [x] -> "(tody:Some #{x})"
+            "%int_mod", [x, k] if fixnum_safe_divisor(k) -> "(tody:remainder-by #{x} #{k})"
+            "%int_div", [x, k] if fixnum_safe_divisor(k) -> "(tody:quotient-by #{x} #{k})"
+            "%int_mod", [x, k] if nonzero_int(k) -> "(remainder #{x} #{k})"
+            "%int_div", [x, k] if nonzero_int(k) -> "(quotient #{x} #{k})"
+            _, _ -> emit_generic_prim(mi, generic_prim(p0), a, sp)
+        }
+    }
+}
+
+fn emit_generic_prim(mi, p, a, sp) {
+    let x = a.first().unwrap_or("(void)")
+    let y = a.get(1).unwrap_or("(void)")
+    if p.starts_with(RECORD) {
+        "(#{mod_prefix(mi.alias)}#{p} #{string.join(a, " ")})"
+    } else if p.starts_with(RECORD_SET) {
+        let (all, updated) = record_set_shape(p)
+        let values = updated.zip(a.drop(1))
+        let fields = all.zip(list.range(0, all.length()))
+            .map(fn(fi) {
+                case values.find(fn(v) { v.0 == fi.0 }) {
+                    Some(v) -> v.1
+                    None -> "(tody:record-ref %rec #{fi.1})"
+                }
+            })
+        "(let ((%rec #{x})) (#{mod_prefix(mi.alias)}#{RECORD}#{string.join(all, ".")} #{string.join(fields, " ")}))"
+    } else if p.starts_with(RECORD_WITH) {
+        let shape = p.substring(RECORD_WITH.length(), p.length())
+        let names = string.join(shape.split("."), " ")
+        "(tody:record-with #{x} #{mod_prefix(mi.alias)}#{WITH_CACHE}#{shape} '(#{names}) (vector #{string.join(a.drop(1), " ")}))"
+    } else if p == "%add" {
+        "(+ #{x} #{y})"
+    } else if p == "%sub" {
+        "(- #{x} #{y})"
+    } else if p == "%mul" {
+        "(* #{x} #{y})"
+    } else if p == "%div" {
+        "(tody:div #{x} #{y} #{scheme_string(panic_loc(mi, sp))})"
+    } else if p == "%mod" {
+        "(tody:mod #{x} #{y} #{scheme_string(panic_loc(mi, sp))})"
+    } else if p == "%eq" {
+        "(tody:eq? #{x} #{y})"
+    } else if p == "%ne" {
+        "(not (tody:eq? #{x} #{y}))"
+    } else if p == "%lt" {
+        "(tody:lt? #{x} #{y})"
+    } else if p == "%le" {
+        "(tody:le? #{x} #{y})"
+    } else if p == "%gt" {
+        "(tody:gt? #{x} #{y})"
+    } else if p == "%ge" {
+        "(tody:ge? #{x} #{y})"
+    } else if p == "%add_any" {
+        "(tody:add #{x} #{y})"
+    } else if p == "%concat" {
+        "(string-append #{x} #{y})"
+    } else if p == "%neg" {
+        "(- #{x})"
+    } else if p == "%not" {
+        "(not #{x})"
+    } else if p == "%show" {
+        "(tody:show #{x})"
+    } else if p == core.SHOW_DESC {
+        "(tody:show/d #{x} #{y})"
+    } else if p == "%show_d_fn" {
+        "(lambda (%v) (tody:show/d #{x} %v))"
+    } else if p == "%set_err_desc" {
+        "(tody:set-err-desc! #{x})"
+    } else if p == "%register_descs" {
+        let tname = string_lit_text(x)
+        let vname = string_lit_text(y)
+        "(tody:register-field-descs! (record-type-descriptor rtd:#{ctor_sym(mod_prefix(mi.alias), tname, vname)}) (list #{string.join(a.drop(2), " ")}))"
+    } else if p == "%concat_all" {
+        "(tody:concat-all #{x})"
+    } else if p == "%panic" {
+        "(tody:panic #{scheme_string(panic_loc(mi, sp))} #{x})"
+    } else if p == "%unreachable" {
+        "(tody:panic #{scheme_string(panic_loc(mi, sp))} \"no case arm matched\")"
+    } else if p == "%const" {
+        "(tody:const #{x})"
+    } else if a.is_empty() {
+        "(#{p})"
+    } else {
+        "(#{p} #{string.join(a, " ")})"
+    }
+}
+
+fn emit_cons(mi, e) {
+    let (heads, tail) = cons_parts(e, buf.new())
+    case tail {
+        core.Var(core.Ctor("%builtin", _, "nil", _), _) -> in_order(mi, heads, fn(hs) {
+            apply("list", hs)
+        })
+        _ -> in_order(mi, heads.append([tail]), fn(parts) { apply("cons*", parts) })
+    }
+}
+
+fn ends_in_nil(e) {
+    case cons_parts(e, buf.new()) {
+        (_, core.Var(core.Ctor("%builtin", _, "nil", _), _)) -> true
+        _ -> false
+    }
+}
+
+fn cons_parts(e, acc) {
+    case e {
+        core.Call(core.Var(core.Ctor("%builtin", _, "cons", _), _), [h, t], _) -> cons_parts(
+            t,
+            acc.push(h)
+        )
+        _ -> (acc.to_list(), e)
+    }
+}
+
+fn emit_lets(mi, e) {
+    let (pieces, last) = let_pieces(mi, e, buf.new())
+    let opened = pieces.to_list()
+    string.join(opened.append([emit_expr(mi, last), ")".repeat(opened.length())]), "")
+}
+
+fn let_pieces(mi, e, acc) {
+    case e {
+        core.Let(name, _, value, body, _) -> {
+            let v = emit_expr(mi, value)
+            let piece = if name == "_" {
+                "(begin #{v} "
+            } else {
+                case value {
+                    core.Lambda(_, _, _, _) -> "(letrec ((#{local(name)} #{v})) "
+                    _ -> "(let ((#{local(name)} #{v})) "
+                }
+            }
+            let_pieces(mi, body, acc.push(piece))
+        }
+        _ -> (acc, e)
+    }
+}
+
+fn is_builtin(r, variant) {
+    case r {
+        core.Ctor(m, _, v, _) -> m == "%builtin" and v == variant
+        _ -> false
+    }
+}
+
+fn emit_case(mi, subj, arms) {
+    case bool_arms(arms) {
+        Some(tf) -> "(if #{emit_expr(mi, subj)} #{emit_expr(mi, tf.0)} #{emit_expr(mi, tf.1)})"
+        None -> {
+            let (x, wrap) = case subj {
+                core.Var(core.Local(n), _) -> (local(n), false)
+                _ -> ("%c", true)
+            }
+            let tests = arms.map(fn(a) { arm_test(x, a.pat) })
+            let form = if tests.unique().length() == tests.length() {
+                "exclusive-cond"
+            } else {
+                "cond"
+            }
+            let body = case_clauses(mi, x, arms, form, buf.new())
+            if wrap { "(let ((%c #{emit_expr(mi, subj)})) #{body})" } else { body }
+        }
+    }
+}
+
+fn bool_arms(arms) {
+    case arms {
+        [a, b] -> case a.pat, b.pat {
+            core.PCtor(r, _), core.Bind("_") -> if is_builtin(r, "true") {
+                Some((a.body, b.body))
+            } else if is_builtin(r, "false") {
+                Some((b.body, a.body))
+            } else {
+                None
+            }
+            core.PCtor(r, _), core.PCtor(_, _) -> if is_builtin(r, "true") {
+                Some((a.body, b.body))
+            } else if is_builtin(r, "false") {
+                Some((b.body, a.body))
+            } else {
+                None
+            }
+            _, _ -> None
+        }
+        _ -> None
+    }
+}
+
+fn case_clauses(mi, x, arms, form, acc) {
+    case arms {
+        [] -> finish_cond(form, acc)
+        [a, ..rest] -> {
+            let binds = arm_binds(x, a.pat)
+            let inner = emit_expr(mi, a.body)
+            let body = if binds.is_empty() {
+                inner
+            } else {
+                at_source(mi, core_build.span_of(a.body), with_binds(binds, inner))
+            }
+            let t = arm_test(x, a.pat)
+            if rest.length() == 0 or t == "#t" {
+                if acc.is_empty() { body } else { finish_cond(form, acc.push("(else #{body})")) }
+            } else {
+                case_clauses(mi, x, rest, form, acc.push("(#{t} #{body})"))
+            }
+        }
+    }
+}
+
+fn finish_cond(form, acc) {
+    "(#{form} #{string.join(acc.to_list(), " ")})"
+}
+
+fn arm_test(x, p) {
+    case p {
+        core.Bind(_) -> "#t"
+        core.PCtor(core.Ctor(m, tn, vn, _), _) -> if m == "%builtin" {
+            if vn == "true" {
+                x
+            } else if vn == "false" {
+                "(not #{x})"
+            } else if vn == "nil" {
+                "(null? #{x})"
+            } else if vn == "cons" {
+                "(pair? #{x})"
+            } else {
+                "#t"
+            }
+        } else {
+            "(#{ref_ctor_sym(m, tn, vn)}? #{x})"
+        }
+        core.PCtor(_, _) -> "#t"
+    }
+}
+
+fn arm_binds(x, p) {
+    case p {
+        core.Bind(n) -> if n == "_" { [] } else { [(n, x)] }
+        core.PCtor(r, bs) -> {
+            let indexed = bs.zip(list.range(0, bs.length()))
+            indexed.flat_map(fn(bi) {
+                if bi.0 == "_" { [] } else { [(bi.0, field_accessor(r, x, bi.1))] }
+            })
+        }
+    }
+}
+
+fn field_accessor(r, x, i) {
+    case r {
+        core.Ctor(m, tn, vn, fields) -> if m == "%builtin" {
+            if vn == "cons" {
+                if i == 0 { "(car #{x})" } else { "(cdr #{x})" }
+            } else {
+                "(vector-ref #{x} #{i})"
+            }
+        } else {
+            case fields.get(i) {
+                Some(f) -> "(#{ref_ctor_sym(m, tn, vn)}-#{f} #{x})"
+                None -> "(tody:field #{x} #{i})"
+            }
+        }
+        _ -> "(tody:field #{x} #{i})"
+    }
+}
+
+fn with_binds(binds, body) {
+    if binds.length() == 0 {
+        body
+    } else {
+        let bs = string.join(binds.map(fn(b: (_, _)) { "(#{local(b.0)} #{b.1})" }), " ")
+        "(let (#{bs}) #{body})"
+    }
+}
+
+fn emit_type(prefix, tname, variants) {
+    list.map(variants, fn(v) {
+        let vn = v.name
+        let fs = v.fields
+        let sym = ctor_sym(prefix, tname, vn)
+        if fs.length() == 0 {
+            "(tody:define-nullary rtd:#{sym} #{sym} #{sym}? #{vn})"
+        } else {
+            let specs = fs.map(fn(p) { "(#{p.name} #{sym}-#{p.name})" })
+            "(tody:define-variant rtd:#{sym} #{sym} #{sym}? #{vn} #{string.join(specs, " ")})"
+        }
+    })
+}
+
+fn emit_decl(mi, d) {
+    let prefix = mod_prefix(mi.alias)
+    case d {
+        core.Def(_, name, ann, value, _) -> case value {
+            core.Call(
+                core.Var(core.Prim("%extern"), _),
+                [core.Lit(core.LString(lib), _), core.Lit(core.LInt(va), _)],
+                _
+            ) -> case ann {
+                ast.FnType(ps, ret, _) -> [emit_extern_lib(prefix, name, ps, ret, lib, va)]
+                _ -> []
+            }
+            core.Call(core.Var(core.Prim("%binding"), _), _, _) -> []
+            core.Call(
+                core.Var(core.Prim("%const"), _),
+                [core.Lambda([], _, body, _)],
+                _
+            ) if is_constant(body) -> ["(define #{prefix}#{name} (lambda () #{emit_expr(mi, body)}))"]
+            core.Lambda(ps, _, body, _) if calls_itself_in_tail(mi.alias, name, body) -> {
+                let formals = string.join(ps.map(fn(p) { local(p.name) }), " ")
+                let inits = string.join(ps.map(fn(p) { "(#{local(p.name)} #{local(p.name)})" }), " ")
+                ["(define #{prefix}#{name} (lambda (#{formals}) (let #{prefix}#{name} (#{inits}) #{emit_expr(mi, body)})))"]
+            }
+            _ -> ["(define #{prefix}#{name} #{emit_lambda(mi, value)})"]
+        }
+        core.Type(_, tname, _, variants, _) -> emit_type(prefix, tname, variants)
+        core.Import(_, _, _) -> []
+    }
+}
+
+fn is_self(alias, name, callee) {
+    case callee {
+        core.Var(core.Global(m, n), _) -> n == name and mod_prefix(m) == mod_prefix(alias)
+        _ -> false
+    }
+}
+
+fn computes_floats(e) -> Bool {
+    case e {
+        core.Call(core.Var(core.Prim(p), _), args, _) -> p.starts_with("%fl_") or args.any(computes_floats)
+        core.Call(c, args, _) -> computes_floats(c) or args.any(computes_floats)
+        core.Let(_, _, v, b, _) -> computes_floats(v) or computes_floats(b)
+        core.Case(s, arms, _) -> computes_floats(s) or arms.any(fn(a) { computes_floats(a.body) })
+        core.Field(o, _, _, _) -> computes_floats(o)
+        _ -> false
+    }
+}
+
+fn calls_itself_in_tail(alias, name, e) {
+    case e {
+        core.Call(callee, _, _) -> is_self(alias, name, callee)
+        core.Let(_, _, _, body, _) -> calls_itself_in_tail(alias, name, body)
+        core.Case(_, arms, _) -> arms.any(fn(a) { calls_itself_in_tail(alias, name, a.body) })
+        _ -> false
+    }
+}
+
+const CHEZ_FIXNUM_BOUND: Int = 1152921504606846976
+
+fn fixnum_safe_divisor(code) {
+    case code.parse_int() {
+        Some(n) -> n != 0 and n != -1 and n >= -CHEZ_FIXNUM_BOUND and n < CHEZ_FIXNUM_BOUND
+        None -> false
+    }
+}
+
+fn nonzero_int(code) {
+    case code.parse_int() {
+        Some(n) -> n != 0
+        None -> false
+    }
+}
+
+fn is_constant(e) {
+    case e {
+        core.Lit(_, _) -> true
+        core.Call(core.Var(core.Prim(p), _), args, _) -> {
+            let known = TYPED_OPS.any(fn(kv) { kv.0 == p }) or
+                ["%add", "%sub", "%mul", "%neg"].contains(p)
+            known and args.all(is_constant)
+        }
+        _ -> false
+    }
+}
+
+fn ann_kind(ta) {
+    case ta {
+        ast.Named(n, _, _) -> n
+        ast.Unit(_) -> "Unit"
+        ast.FnType(_, _, _) -> "fn"
+        _ -> "?"
+    }
+}
+
+fn ffi_arg_type(ta) {
+    let k = ann_kind(ta)
+    if k == "Int" {
+        "integer-64"
+    } else if k == "CInt" {
+        "int"
+    } else if k == "Float" {
+        "double"
+    } else if k == "Bool" {
+        "boolean"
+    } else if k == "String" or k == "Bytes" {
+        "u8*"
+    } else {
+        "void*"
+    }
+}
+
+fn ffi_ret_type(ta) {
+    let k = ann_kind(ta)
+    if k == "Int" {
+        "integer-64"
+    } else if k == "CInt" {
+        "int"
+    } else if k == "Float" {
+        "double"
+    } else if k == "Bool" {
+        "boolean"
+    } else if k == "Unit" {
+        "void"
+    } else {
+        "void*"
+    }
+}
+
+fn indexed(prefix, n) {
+    list.range(0, n).map(fn(i) { "#{prefix}#{i}" })
+}
+
+fn emit_callback(f, ps, rt) {
+    let bs = indexed("%b", ps.length())
+    let args = ps.zip_with(bs, fn(t, b) {
+        if ann_kind(t) == "String" { "(tody_ffi:from-cstr #{b})" } else { b }
+    })
+    let call = "(#{f} #{string.join(args, " ")})"
+    let k = ann_kind(rt)
+    let body = if k == "Int" {
+        "(tody_ffi:cb-int #{call})"
+    } else if k == "CInt" {
+        "(tody_ffi:cb-int32 #{call})"
+    } else if k == "Unit" {
+        "(begin #{call} (void))"
+    } else {
+        call
+    }
+    let types = string.join(ps.map(ffi_ret_type), " ")
+    "(tody_ffi:lock (foreign-callable (lambda (#{string.join(bs, " ")}) #{body}) (#{types}) #{ffi_ret_type(rt)}))"
+}
+
+pub fn emit_extern_lib(prefix, name, anns, ret, lib, va) {
+    let idx = list.range(0, anns.length())
+    let kind_at = fn(i) { anns.get(i).map(ann_kind).unwrap_or("?") }
+    let has_cb = idx.any(fn(i) { kind_at(i) == "fn" })
+    let locks = fn(i) { has_cb and ["Bytes", "fn"].contains(kind_at(i)) }
+    let conv = fn(i) {
+        let a = "%a#{i}"
+        let k = kind_at(i)
+        let rhs = if k == "Int" {
+            "(tody_ffi:int #{a} \"#{name}\")"
+        } else if k == "CInt" {
+            "(tody_ffi:int32 #{a} \"#{name}\")"
+        } else if k == "String" {
+            "(tody_ffi:cstr #{a})"
+        } else if k == "Bytes" and has_cb {
+            "(tody_ffi:lock #{a})"
+        } else if k == "fn" {
+            case anns.get(i) {
+                Some(ast.FnType(cps, crt, _)) -> emit_callback(a, cps, crt)
+                _ -> a
+            }
+        } else {
+            a
+        }
+        "(%c#{i} #{rhs})"
+    }
+    let binds = idx.filter(fn(i) { !locks(i) }).map(conv).append(idx.filter(locks).map(conv))
+    let call_args = idx.map(fn(i) {
+        if kind_at(i) == "fn" { "(foreign-callable-entry-point %c#{i})" } else { "%c#{i}" }
+    })
+    let unlocks = idx.filter(locks)
+        .map(fn(i) { "(tody_ffi:unlock %c#{i})" })
+        .append(idx.filter(fn(i) { has_cb and kind_at(i) == "String" })
+            .map(fn(i) { "(keep-live %c#{i})" }))
+    let rk = ann_kind(ret)
+    let result = if rk == "String" {
+        "(tody_ffi:from-cstr %r)"
+    } else if rk == "Unit" {
+        "(void)"
+    } else {
+        "%r"
+    }
+    let callconv = if va == "0" { "" } else { "(__varargs_after #{va}) " }
+    let types = string.join(anns.map(ffi_arg_type), " ")
+    let fp = "(foreign-procedure #{callconv}\"#{name}\" (#{types}) #{ffi_ret_type(ret)})"
+    let resolve = "(unless %fp (set! %fp (tody_ffi:resolve \"#{lib}\" \"#{name}\" (lambda () #{fp}))))"
+    let tail = string.join(unlocks.append([result]), " ")
+    let invoke = "(%fp #{string.join(call_args, " ")})"
+    let guarded = if has_cb { "(tody_ffi:c-frame (lambda () #{invoke}))" } else { invoke }
+    let call = "(let ((%r #{guarded})) #{tail})"
+    let avs = idx.map(fn(i) { "%a#{i}" })
+    "(define #{prefix}#{name} (let ((%fp #f)) (lambda (#{string.join(avs, " ")}) #{resolve} (let* (#{string.join(binds, " ")}) #{call}))))"
+}
+
+fn emit_module(mi) {
+    let shown = if mi.alias == "" { "main" } else { mi.alias }
+    let header = ";; module #{shown} (#{mi.disk})"
+    let shapes = mi.cm.decls.fold([], fn(acc, d) {
+        case d {
+            core.Def(_, _, _, v, _) -> record_shapes(v, acc)
+            _ -> acc
+        }
+    })
+    let cached = mi.cm.decls.fold([], fn(acc, d) {
+        case d {
+            core.Def(_, _, _, v, _) -> named_fields(v, acc)
+            _ -> acc
+        }
+    })
+    let caches = cached.reverse()
+        .map(fn(n) { "(define #{mod_prefix(mi.alias)}#{FIELD_CACHE}#{n} (tody:field-cache))" })
+    let with_caches = shapes_with(mi)
+        .map(fn(shape) {
+            "(define #{mod_prefix(mi.alias)}#{WITH_CACHE}#{shape} (tody:record-with-cache))"
+        })
+    let ctors = shapes.reverse().flat_map(fn(p) { record_shape_defs(mod_prefix(mi.alias), p) })
+    [
+        header,
+        ..caches.append(with_caches)
+            .append(ctors)
+            .append(mi.cm.decls.flat_map(fn(d) { emit_decl(mi, d) }))
+    ]
+}
+
+const RECORD: String = "%record:"
+
+fn record_shape_defs(prefix, p) {
+    let shape = p.substring(RECORD.length(), p.length())
+    let names = shape.split(".").filter(fn(n) { n != "" })
+    let rtd = "#{prefix}%rtd:#{shape}"
+    let ctor = "#{prefix}#{p}"
+    let uid = "tody-record" + string.join(names.map(fn(n) { ":" + n }), "")
+    let fields = string.join(names.map(fn(n) { "(immutable #{n})" }), " ")
+    let quoted = string.join(names, " ")
+    [
+        "(define #{rtd} (make-record-type-descriptor '%record #f '#{uid} #t #f '#(#{fields})))",
+        "(define #{ctor} (record-constructor (make-record-constructor-descriptor #{rtd} #f #f)))",
+        "(define #{prefix}%reg:#{shape} (tody:register-shape! #{rtd} #{ctor} '(#{quoted})))"
+    ]
+}
+
+const RECORD_WITH: String = "%record_with:"
+
+const RECORD_SET: String = "%record_set:"
+
+fn record_set_shape(p) {
+    let parts = p.substring(RECORD_SET.length(), p.length()).split("|")
+    (parts.first().unwrap_or("").split("."), parts.get(1).unwrap_or("").split("."))
+}
+
+const FIELD_CACHE: String = "%field:"
+
+const WITH_CACHE: String = "%with:"
+
+fn shapes_with(mi) {
+    mi.cm.decls.fold([], fn(acc, d) {
+        case d {
+            core.Def(_, _, _, v, _) -> with_shapes(v, acc)
+            _ -> acc
+        }
+    })
+        .reverse()
+}
+
+fn with_shapes(e, acc) {
+    case e {
+        core.Var(core.Prim(p), _) if p.starts_with(RECORD_WITH) -> {
+            let shape = p.substring(RECORD_WITH.length(), p.length())
+            if acc.contains(shape) { acc } else { [shape, ..acc] }
+        }
+        core.Lambda(_, _, b, _) -> with_shapes(b, acc)
+        core.Call(c, args, _) -> args.fold(with_shapes(c, acc), fn(a, x) { with_shapes(x, a) })
+        core.Let(_, _, v, b, _) -> with_shapes(b, with_shapes(v, acc))
+        core.Case(sub, arms, _) -> arms.fold(with_shapes(sub, acc), fn(a, arm) {
+            with_shapes(arm.body, a)
+        })
+        core.Field(o, _, _, _) -> with_shapes(o, acc)
+        _ -> acc
+    }
+}
+
+fn named_fields(e, acc) {
+    case e {
+        core.Field(o, n, i, _) -> {
+            let acc2 = named_fields(o, acc)
+            if i < 0 and n.parse_int().is_none() and !acc2.contains(n) { [n, ..acc2] } else { acc2 }
+        }
+        core.Lambda(_, _, b, _) -> named_fields(b, acc)
+        core.Call(c, args, _) -> args.fold(named_fields(c, acc), fn(a, x) { named_fields(x, a) })
+        core.Let(_, _, v, b, _) -> named_fields(b, named_fields(v, acc))
+        core.Case(sub, arms, _) -> arms.fold(named_fields(sub, acc), fn(a, arm) {
+            named_fields(arm.body, a)
+        })
+        _ -> acc
+    }
+}
+
+fn record_shapes(e, acc) {
+    case e {
+        core.Var(core.Prim(p), _) if p.starts_with(RECORD) and !acc.contains(p) -> [p, ..acc]
+        core.Var(core.Prim(p), _) if p.starts_with(RECORD_SET) -> {
+            let shape = RECORD + record_set_shape(p).0.join(".")
+            if acc.contains(shape) { acc } else { [shape, ..acc] }
+        }
+        core.Lambda(_, _, b, _) -> record_shapes(b, acc)
+        core.Call(c, args, _) -> args.fold(record_shapes(c, acc), fn(a, x) { record_shapes(x, a) })
+        core.Let(_, _, v, b, _) -> record_shapes(b, record_shapes(v, acc))
+        core.Case(sub, arms, _) -> arms.fold(record_shapes(sub, acc), fn(a, arm) {
+            record_shapes(arm.body, a)
+        })
+        core.Field(o, _, _, _) -> record_shapes(o, acc)
+        _ -> acc
+    }
+}
+
+pub fn emit_forms(mods, exports) {
+    let defs = mods.flat_map(emit_module)
+    let names = exports.map(fn(n) { "#{mod_prefix("")}#{n}" })
+    "#{string.join(defs, "\n")}\n(vector #{string.join(names, " ")})\n"
+}
+
+pub fn emit_program(mods, entry, is_int_main) {
+    let libs = "(chezscheme) (core) (ffi) (prims) (program)"
+    let defs = mods.flat_map(emit_module)
+    let flag = if is_int_main { "#t" } else { "#f" }
+    let main = "#{mod_prefix("")}#{entry}"
+    let start = "(tody:start (let ((#{main} (lambda () (#{main})))) #{main}) #{flag})"
+    let sources = mods.filter(fn(mi) { mi.src_id >= 0 })
+        .map(fn(mi) { "(#{mi.src_id} . #{scheme_path(mi.disk)})" })
+    let header = if sources.is_empty() {
+        []
+    } else {
+        ["(%tody-sources #{string.join(sources, " ")})"]
+    }
+    let lines = ["#!chezscheme", ..header].append(["(import #{libs})", ..defs.append([start])])
+    "#{string.join(lines, "\n")}\n"
+}
+
+fn scheme_path(path) {
+    "\"#{path.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+}

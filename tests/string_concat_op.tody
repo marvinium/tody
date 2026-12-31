@@ -1,0 +1,20 @@
+// OUTPUT: Hello, World!
+// OUTPUT: Tody is awesome
+// OUTPUT: ABC
+import std/io
+
+pub fn main() {
+    let hello = "Hello"
+    let world = "World"
+    let greeting = hello + ", " + world + "!"
+    io.println(greeting)  // OUTPUT: Hello, World!
+
+    let msg = "Tody" + " is " + "awesome"
+    io.println(msg)  // OUTPUT: Tody is awesome
+
+    let a = "A"
+    let b = "B"
+    let c = "C"
+    let abc = a + b + c
+    io.println(abc)  // OUTPUT: ABC
+}

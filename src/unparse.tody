@@ -1,0 +1,280 @@
+import std/list
+import std/string
+import std/option
+import ast
+import parser
+
+fn indent(level) {
+    "    ".repeat(level)
+}
+
+pub fn type_ann(ta) {
+    case ta {
+        ast.Named(n, args, _) -> if args.is_empty() {
+            n
+        } else {
+            "#{n}(#{join(args.map(type_ann))})"
+        }
+        ast.Unit(_) -> "Unit"
+        ast.FnType(ps, ret, _) -> "fn(#{join(ps.map(type_ann))}) -> #{type_ann(ret)}"
+        ast.ListType(elem, _) -> "[#{type_ann(elem)}]"
+        ast.TupleType(es, _) -> "(#{join(es.map(type_ann))})"
+        ast.RecordType(fs, rest, _) -> {
+            let shown = fs.map(fn(f) { "#{f.name}: #{type_ann(f.ann)}" })
+            let tail = if rest == "" { [] } else if rest == "_" { [".."] } else { ["..#{rest}"] }
+            "{#{join(shown.append(tail))}}"
+        }
+    }
+}
+
+fn join(xs) {
+    string.join(xs, ", ")
+}
+
+fn param(p) {
+    case p.ann {
+        ast.Named("_", [], _) -> p.name
+        _ -> "#{p.name}: #{type_ann(p.ann)}"
+    }
+}
+
+fn params(ps) {
+    join(ps.map(param))
+}
+
+pub fn pattern(pat) {
+    case pat {
+        ast.Wildcard(_) -> "_"
+        ast.Bind(n, _) -> n
+        ast.PInt(t, _) -> t
+        ast.PBool(v, _) -> if v { "true" } else { "false" }
+        ast.PString(t, _) -> string_literal(t)
+        ast.Constructor(tn, vn, fs, _) -> {
+            let head = if tn == "" { vn } else { "#{tn}.#{vn}" }
+            if fs.is_empty() { head } else { "#{head}(#{join(fs.map(pattern))})" }
+        }
+        ast.PTuple(ps, _) -> "(#{join(ps.map(pattern))})"
+        ast.PRecord(names, ps, open, _) -> {
+            let fields = names.zip(ps).map(fn(np) { "#{np.0}: #{pattern(np.1)}" })
+            "{ " + join(if open { fields.append([".."]) } else { fields }) + " }"
+        }
+        ast.PList(heads, tail, _) -> {
+            let items = heads.map(pattern)
+            if tail == "" { "[#{join(items)}]" } else { "[#{join(items.append(["..#{tail}"]))}]" }
+        }
+        ast.POr(alts, _) -> string.join(alts.map(pattern), " | ")
+    }
+}
+
+fn string_literal(t) {
+    if has_bare_quote(t, 0, t.length()) and !t.contains("`") {
+        "`" + t + "`"
+    } else {
+        "\"" + t + "\""
+    }
+}
+
+fn has_bare_quote(t, i, n) {
+    if i >= n {
+        false
+    } else {
+        let c = t.char_at(i).unwrap_or("")
+        if c == "\\" {
+            has_bare_quote(t, i + 2, n)
+        } else if c == "\"" {
+            true
+        } else {
+            has_bare_quote(t, i + 1, n)
+        }
+    }
+}
+
+fn paren_if(cond, s) {
+    if cond { "(#{s})" } else { s }
+}
+
+fn prec(e) {
+    case e {
+        ast.Bin(op, _, _, _) -> parser.op_prec(op)
+        ast.Unary(_, _, _) -> 7
+        _ -> 100
+    }
+}
+
+pub fn expr(e, lvl) {
+    let sub = fn(x) { expr(x, lvl) }
+    case e {
+        ast.Int(t, _) -> t
+        ast.Float(t, _) -> t
+        ast.String(t, _) -> string_literal(t)
+        ast.Bool(v, _) -> if v { "true" } else { "false" }
+        ast.Var(n, _) -> n
+        ast.Field(o, n, _) -> "#{sub(o)}.#{n}"
+        ast.Call(c, args, _) -> "#{sub(c)}(#{join(args.map(sub))})"
+        ast.Bin(op, l, r, _) -> {
+            let p = parser.op_prec(op)
+            "#{paren_if(prec(l) < p, sub(l))} #{op.bin_op_show()} #{paren_if(prec(r) <= p, sub(r))}"
+        }
+        ast.Unary(op, x, _) -> op.unary_op_show() + paren_if(prec(x) < 7, sub(x))
+        ast.Let(n, ann, v, _) -> {
+            let a = case ann {
+                ast.Named("_", _, _) -> ""
+                _ -> ": #{type_ann(ann)}"
+            }
+            "let #{n}#{a} = #{sub(v)}"
+        }
+        ast.List(es, _) -> "[#{join(es.map(sub))}]"
+        ast.ListCons(hs, t, _) -> "[#{join(hs.map(sub).append(["..#{sub(t)}"]))}]"
+        ast.Tuple(es, _) -> "(#{join(es.map(sub))})"
+        ast.Lambda(ps, ret, body, sp) -> case partial_application(ps, body, sp) {
+            Some(call) -> sub(call)
+            None -> {
+                let r = case ret {
+                    ast.Named("_", [], _) -> ""
+                    _ -> "-> #{type_ann(ret)} "
+                }
+                "fn(#{params(ps)}) #{r}#{block(body, lvl)}"
+            }
+        }
+        ast.Case(subj, pats, guards, bodies, _) -> {
+            let arms = pats.zip(guards)
+                .zip_with(bodies, fn(pg, b) {
+                    let g = case pg.1 {
+                        ast.Bool(true, _) -> ""
+                        _ -> " if #{expr(pg.1, lvl + 1)}"
+                    }
+                    "#{indent(lvl + 1)}#{pattern(pg.0)}#{g} -> #{expr(b, lvl + 1)}"
+                })
+            "case #{sub(subj)} {\n#{string.join(arms, "\n")}\n#{indent(lvl)}}"
+        }
+        ast.Block(body, _) -> block(body, lvl)
+        ast.Panic(msgs, _) -> "panic(#{join(msgs.map(sub))})"
+        ast.Record_Update("", src, names, values, _) -> "{ " + join(
+            ["..#{sub(src)}", ..fields(names, values, lvl)]
+        ) + " }"
+        ast.Record_Update(
+            ctor,
+            src,
+            names,
+            values,
+            _
+        ) -> "#{ctor}(#{join(["..#{sub(src)}", ..fields(names, values, lvl)])})"
+        ast.Record_Construct("", names, values, _) -> "{ " + join(
+            fields(names, values, lvl)
+        ) + " }"
+        ast.Record_Construct(
+            ctor,
+            names,
+            values,
+            _
+        ) -> "#{ctor}(#{join(fields(names, values, lvl))})"
+        ast.Try(inner, _) -> paren_if(prec(inner) < 100, sub(inner)) + "?"
+        ast.ErrorExpr(_) -> "/* parse error */"
+    }
+}
+
+fn fields(names: [String], values: [ast.Expr], lvl: Int) -> [String] {
+    names.zip_with(values, fn(n: String, v: ast.Expr) -> String { "#{n}: #{expr(v, lvl)}" })
+}
+
+fn block(body: [ast.Expr], lvl: Int) -> String {
+    case body {
+        [] -> "{ }"
+        [one] -> "{ #{expr(one, lvl)} }"
+        _ -> {
+            let lines = body.map(fn(e: ast.Expr) -> String { indent(lvl + 1) + expr(e, lvl + 1) })
+            "{\n#{string.join(lines, "\n")}\n#{indent(lvl)}}"
+        }
+    }
+}
+
+fn partial_application(ps: [ast.Param], body: [ast.Expr], sp: ast.Span) -> Option(ast.Expr) {
+    case body {
+        [ast.Call(callee, args, csp)] -> if csp.start == sp.start and
+            !ps.is_empty() and
+            ps.all(fn(p: ast.Param) -> Bool { p.name.starts_with("__p") }) {
+            let placeholders = args.map(fn(a: ast.Expr) -> ast.Expr {
+                case a {
+                    ast.Var(n, s) -> if n.starts_with("__p") { ast.Var("_", s) } else { a }
+                    _ -> a
+                }
+            })
+            Some(ast.Call(callee, placeholders, csp))
+        } else {
+            None
+        }
+        _ -> None
+    }
+}
+
+pub fn decl(d: ast.Decl) -> String {
+    let vis = fn(is_pub: Bool) -> String { if is_pub { "pub " } else { "" } }
+    let gens = fn(gs: [String]) -> String { if gs.is_empty() { "" } else { "(#{join(gs)})" } }
+    case d {
+        ast.Import(path, alias, _) -> if alias == "" {
+            "import #{path}"
+        } else {
+            "import #{path} as #{alias}"
+        }
+        ast.Fn(
+            is_pub,
+            name,
+            ps,
+            ret,
+            ws,
+            body,
+            _
+        ) -> "#{vis(is_pub)}fn #{name}(#{params(ps)})#{return_type(ret)}#{wheres(ws)} #{block(body, 0)}"
+        ast.Type(is_pub, _, name, gs, vnames, vfields, _) -> {
+            let variants = vnames.zip_with(vfields, fn(vn: String, fs: [ast.Param]) -> String {
+                if fs.is_empty() { "    #{vn}" } else { "    #{vn}(#{params(fs)})" }
+            })
+            "#{vis(is_pub)}type #{name}#{gens(gs)} {\n#{string.join(variants, "\n")}\n}"
+        }
+        ast.Extern_Fn(is_pub, name, ps, ret, binding, lib, va, _) -> {
+            let kw = if lib != "" { "extern \"#{lib}\" fn " } else { "extern fn " }
+            let shown = if va == 0 {
+                params(ps)
+            } else {
+                join(ps.take(va).map(param).append([".."]).append(ps.drop(va).map(param)))
+            }
+            let sig = "#{vis(is_pub)}#{kw}#{name}(#{shown}) -> #{type_ann(ret)}"
+            if lib != "" { sig } else { "#{sig} = \"#{binding}\"" }
+        }
+        ast.Const(
+            is_pub,
+            name,
+            ann,
+            value,
+            _
+        ) -> "#{vis(is_pub)}const #{name}: #{type_ann(ann)} = #{expr(value, 0)}"
+        ast.Type_Alias(
+            is_pub,
+            name,
+            gs,
+            target,
+            _
+        ) -> "#{vis(is_pub)}type #{name}#{gens(gs)} = #{type_ann(target)}"
+        ast.ErrorDecl(_) -> "// <parse error>"
+    }
+}
+
+pub fn decls(ds) {
+    list.map(ds, decl)
+}
+
+fn wheres(ws) {
+    if ws.is_empty() {
+        ""
+    } else {
+        " where " + join(ws.map(fn(w) { case w { ast.Where_Is(v, c, _) -> "#{v}: #{c}" } }))
+    }
+}
+
+fn return_type(ret) {
+    case ret {
+        ast.Unit(_) -> " -> Unit"
+        ast.Named("_", [], _) -> ""
+        _ -> " -> #{type_ann(ret)}"
+    }
+}

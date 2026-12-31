@@ -1,0 +1,18 @@
+// OUTPUT: 1
+// OUTPUT: 42
+// OUTPUT: 1
+// OUTPUT: 0
+
+import std/io
+import std/option
+
+pub fn main() {
+    let some_val = Some(42)
+
+    io.println(if some_val.is_some() { "1" } else { "0" })
+    io.println(some_val.unwrap_or(0))
+
+    let none_val = None
+    io.println(if none_val.is_none() { "1" } else { "0" })
+    io.println(none_val.unwrap_or(0))
+}

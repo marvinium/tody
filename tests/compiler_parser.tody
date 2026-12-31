@@ -1,0 +1,630 @@
+import std/list
+import std/option
+import std/string
+import std/assert
+import lint
+import infer
+import ast
+import unparse
+import driver
+
+fn parse_str(src) {
+    driver.parse_text(src)
+}
+
+fn parse_errors(src) {
+    let (_, errs) = driver.parse_text_count_errors(src)
+    errs
+}
+
+fn decl_count_is(src, expected) {
+    let mod = parse_str(src)
+    mod.decls.length() == expected
+}
+
+fn first_fn(mod) {
+    case mod.decls.get(0) {
+        Some(d) -> Some(d)
+        None -> None
+    }
+}
+
+fn first_fn_ok(mod, check) {
+    first_fn(mod).fold(false, fn(d) { check(d) })
+}
+
+fn fn_body_count(d) {
+    case d {
+        ast.Fn(_, _, _, _, _, body, _) -> body.length()
+        _ -> -1
+    }
+}
+
+fn fn_param_count(d) {
+    case d {
+        ast.Fn(_, _, params, _, _, _, _) -> params.length()
+        _ -> -1
+    }
+}
+
+fn fn_is_pub(d) {
+    case d {
+        ast.Fn(is_pub, _, _, _, _, _, _) -> is_pub
+        _ -> false
+    }
+}
+
+fn import_path(d) {
+    case d {
+        ast.Import(p, _, _) -> p
+        _ -> ""
+    }
+}
+
+fn count_warnings(src, code) {
+    let mod = driver.parse_text(src)
+    if code == "non_exhaustive_match" or
+        code == "unreachable_pattern" or
+        code == "duplicate_pattern" {
+        let needle = if code == "non_exhaustive_match" {
+            "non_exhaustive_case"
+        } else if code == "unreachable_pattern" {
+            "unreachable"
+        } else {
+            "duplicate"
+        }
+        infer.check_module_with_env(mod, infer.prelude_tenv())
+            .filter(fn(w) { w.msg.contains(needle) })
+            .length()
+    } else {
+        let diags = lint.collect_warning_diagnostics_src(mod, src)
+        diags.fold(0, fn(acc, d) { if d.code == code { acc + 1 } else { acc } })
+    }
+}
+
+test "parse empty fn" {
+    assert.ok(decl_count_is("fn main() -> Unit {}", 1), "parse empty fn")
+}
+
+test "parse pub fn with one stmt" {
+    let mod = parse_str("pub fn answer() -> Int { 42 }")
+    assert.ok(
+        first_fn_ok(mod, fn(d) { fn_is_pub(d) and fn_body_count(d) == 1 }),
+        "parse pub fn with one stmt"
+    )
+}
+
+test "parse fn with two params" {
+    let mod = parse_str("fn add(a: Int, b: Int) -> Int { a + b }")
+    assert.ok(
+        first_fn_ok(mod, fn(d) { fn_param_count(d) == 2 and fn_body_count(d) == 1 }),
+        "parse fn with two params"
+    )
+}
+
+test "parse let stmt with binary expr" {
+    let mod = parse_str("fn f() -> Int { let x = 1 + 2 * 3 }")
+    assert.ok(first_fn_ok(mod, fn(d) { fn_body_count(d) == 1 }), "parse let stmt with binary expr")
+}
+
+test "parse import std/io" {
+    let mod = parse_str("import std/io")
+    assert.ok(first_fn_ok(mod, fn(d) { import_path(d) == "std/io" }), "parse import std/io")
+}
+
+test "parse field-and-call" {
+    let mod = parse_str("fn main() -> Unit { io.println(x) }")
+    assert.ok(first_fn_ok(mod, fn(d) { fn_body_count(d) == 1 }), "parse field-and-call")
+}
+
+test "parse import + fn" {
+    let src = "import std/io
+pub fn main() -> Unit {
+    let x = 1 + 2
+    io.println(x)
+}"
+    assert.ok(decl_count_is(src, 2), "parse import + fn")
+}
+
+test "checker recognizes the Ptr and Foreign FFI types" {
+    let src = "pub fn foo(p: Ptr, h: Foreign, b: Bytes) -> Int { 0 }"
+    let mod = driver.parse_text(src)
+    assert.ok(infer.check_module(mod).length() == 0, "checker recognizes Ptr / Foreign / Bytes")
+}
+
+test "Ptr takes no type argument" {
+    let src = "pub fn foo(p: Ptr(Int)) -> Int { 0 }"
+    let mod = driver.parse_text(src)
+    assert.ok(infer.check_module(mod).length() > 0, "Ptr(Int) is an arity error")
+}
+
+test "parse if/else expr" {
+    let mod = parse_str("fn main() -> Unit { if true { 1 } else { 2 } }")
+    assert.ok(first_fn_ok(mod, fn(d) { fn_body_count(d) == 1 }), "parse if/else expr")
+}
+
+test "parse unary - and !" {
+    let mod = parse_str("fn main() -> Int { -42 + !flag }")
+    assert.ok(first_fn_ok(mod, fn(d) { fn_body_count(d) == 1 }), "parse unary - and !")
+}
+
+test "parse list literal" {
+    let mod = parse_str("fn main() -> Unit { let xs = [1, 2, 3, 4] }")
+    assert.ok(first_fn_ok(mod, fn(d) { fn_body_count(d) == 1 }), "parse list literal")
+}
+
+test "parse lambda" {
+    let mod = parse_str("fn main() -> Unit { let f = fn(x: Int) -> Int { x + 1 } }")
+    assert.ok(first_fn_ok(mod, fn(d) { fn_body_count(d) == 1 }), "parse lambda")
+}
+
+test "parse nested if/lambda/let" {
+    let src = "fn main() -> Unit {
+    let f = fn(x: Int) -> Int {
+        if x > 0 {
+            x + 1
+        } else {
+            -x
+        }
+    }
+}"
+    assert.ok(decl_count_is(src, 1), "parse nested if/lambda/let")
+}
+
+test "parse two type decls" {
+    let src = "type Color { Red, Green, Blue }
+type Tree { Leaf(v: Int), Node(left: Tree, right: Tree) }"
+    assert.ok(decl_count_is(src, 2), "parse two type decls")
+}
+
+test "parse pub type" {
+    assert.ok(decl_count_is("pub type Box { Box(v: Int) }", 1), "parse pub type")
+}
+
+test "parse case with literal + wildcard" {
+    let src = "fn main() -> Int {
+    case x {
+        0 -> 1
+        _ -> 2
+    }
+}"
+    assert.ok(decl_count_is(src, 1), "parse case with literal + wildcard")
+}
+
+test "parse case with module-qualified constructors" {
+    let src = "fn main() -> Int {
+    case j {
+        json.Int(v) -> v
+        _ -> 0
+    }
+}"
+    assert.ok(parse_errors(src) == 0, "parse case with module-qualified constructors")
+}
+
+test "parse tuple literal" {
+    assert.ok(decl_count_is("fn main() -> Unit { let p = (1, 2, 3) }", 1), "parse tuple literal")
+}
+
+test "parse unit `()`" {
+    assert.ok(decl_count_is("fn f() -> Unit { () }", 1), "parse unit `()`")
+}
+
+test "parse const decl" {
+    assert.ok(decl_count_is("const max: Int = 42", 1), "parse const decl")
+}
+
+test "parse pub const" {
+    assert.ok(decl_count_is("pub const greeting: String = \"hello\"", 1), "parse pub const")
+}
+
+test "parse list spread" {
+    assert.eq(parse_errors("fn main() -> Unit { let xs = [1, 2, ..rest] }"), 0)
+    assert.eq(parse_errors("fn main() -> Unit { let xs = [..rest] }"), 0)
+}
+
+test "list spread only at the end" {
+    assert.eq(parse_errors("fn main() -> Unit { let xs = [1, ..rest, 3] }"), 1)
+    assert.eq(parse_errors("fn main() -> Unit { let xs = [..a, ..b] }"), 1)
+}
+
+test "parse or-pattern in case" {
+    assert.ok(
+        decl_count_is("fn main() -> Int { case x {\n 1 | 2 | 3 -> 1\n _ -> 0\n } }", 1),
+        "parse or-pattern in case"
+    )
+}
+
+test "`pat as name` is a parse error" {
+    assert.eq(parse_errors("fn main() -> Int { case x {\n Some(v) as whole -> v\n _ -> 0\n } }"), 1)
+}
+
+test "parse list pattern with tail" {
+    assert.ok(
+        decl_count_is("fn main() -> Int { case xs { [] -> 0, [h, ..t] -> h } }", 1),
+        "parse list pattern with tail"
+    )
+}
+
+test "parse pattern guard `if cond`" {
+    assert.ok(
+        decl_count_is("fn main() -> Int { case n {\n x if x > 0 -> 1\n _ -> 0\n } }", 1),
+        "parse pattern guard `if cond`"
+    )
+}
+
+test "parse let with type annotation" {
+    assert.ok(
+        decl_count_is("fn main() -> Unit { let x: Int = 42 }", 1),
+        "parse let with type annotation"
+    )
+}
+
+test "parse panic(\"msg\")" {
+    assert.ok(decl_count_is("fn f() -> Int { panic(\"boom\") }", 1), "parse panic(\"msg\")")
+}
+
+test "parse question postfix" {
+    assert.ok(
+        decl_count_is("fn f(o: Option(Int)) -> Option(Int) { let x = o? \n Some(x + 1) }", 1),
+        "parse question postfix"
+    )
+}
+
+test "parse named construction and update" {
+    assert.ok(
+        decl_count_is(
+            "type P { P(x: Int, y: Int) }\nfn f(p: P) -> P { let q = P(x: 1, y: 2) \n P(..q, y: p.y) }",
+            2
+        ),
+        "parse named construction and update"
+    )
+}
+
+test "parse newline-separated case arms and variants" {
+    assert.ok(
+        decl_count_is(
+            "type C { A\n B(n: Int) }\nfn f(c: C) -> Int { case c {\n A -> 0\n B(n) -> n\n } }",
+            2
+        ),
+        "parse newline-separated case arms and variants"
+    )
+}
+
+test "parse extern fn" {
+    assert.ok(decl_count_is("pub extern fn now() -> Int = \"tody_time:now\"", 1), "parse extern fn")
+}
+
+test "removed forms are parse errors: extern types, bindings on library externs, attributes" {
+    assert.ok(
+        parse_errors("extern \"c\" type Stat { mode: Int }\nfn g() -> Int { 1 }") >= 1,
+        "extern type"
+    )
+    assert.ok(
+        parse_errors("extern \"c\" fn f(x: Int) -> Int = \"f\"\nfn g() -> Int { 1 }") >= 1,
+        "binding"
+    )
+    assert.eq(parse_errors("@fip fn f(x: Int) -> Int { x }"), 1)
+    assert.eq(parse_errors("extern \"c\" fn qsort(@callback cmp: fn(Ptr, Ptr) -> CInt) -> Unit"), 1)
+}
+
+test "unsafe is an ordinary identifier" {
+    assert.eq(parse_errors("fn f(unsafe: Int) -> Int { let x = unsafe + 1\n x }"), 0)
+}
+
+test "parse shared-library extern (SPEC 8)" {
+    let mod = parse_str(
+        "extern \"c\" fn strlen(s: String) -> Int\npub extern \"c\" fn cos(x: Float) -> Float\nextern \"sqlite3\" fn sqlite3_libversion() -> String\nextern \"libfoo.so.2\" fn foo() -> Int"
+    )
+    let libs = mod.decls.flat_map(fn(d) {
+        case d {
+            ast.Extern_Fn(_, name, _, _, binding, lib, _, _) -> [(name, binding, lib)]
+            _ -> []
+        }
+    })
+    assert.eq(
+        libs,
+        [
+            ("strlen", "strlen", "c"),
+            ("cos", "cos", "c"),
+            ("sqlite3_libversion", "sqlite3_libversion", "sqlite3"),
+            ("foo", "foo", "libfoo.so.2")
+        ]
+    )
+}
+
+test "format prints the shared-library extern form" {
+    let src = "pub extern \"c\" fn strlen(s: String) -> Int"
+    let out = parse_str(src).decls.map(unparse.decl)
+    assert.eq(out, [src])
+}
+
+test "`..` in an extern splits fixed from variadic parameters and is dropped from the param list" {
+    let mod = parse_str("extern \"c\" fn open(path: String, flags: CInt, .., mode: CInt) -> CInt")
+    let got = mod.decls.flat_map(fn(d) {
+        case d {
+            ast.Extern_Fn(_, _, ps, _, _, _, va, _) -> [(ps.map(fn(p) { p.name }), va)]
+            _ -> []
+        }
+    })
+    assert.eq(got, [(["path", "flags", "mode"], 2)])
+}
+
+test "`..` is a parse error outside a library extern and when misplaced" {
+    assert.eq(parse_errors("extern \"c\" fn f(.., a: Int) -> CInt"), 1)
+    assert.eq(parse_errors("extern \"c\" fn f(a: Int, ..) -> CInt"), 1)
+    assert.eq(parse_errors("extern \"c\" fn f(a: Int, .., ) -> CInt"), 1)
+    assert.eq(parse_errors("extern \"c\" fn f(a: Int, .., b: Int, .., c: Int) -> CInt"), 1)
+    assert.eq(parse_errors("extern fn f(a: Int, .., b: Int) -> Int = \"x:y\""), 1)
+    assert.eq(parse_errors("fn f(a: Int, .., b: Int) -> Int { a }"), 1)
+    assert.eq(parse_errors("fn g() { fn(a, .., b) { a } }"), 1)
+}
+
+test "format prints `..` where it was written in a variadic extern" {
+    let src = "pub extern \"c\" fn printf(fmt: String, .., a: Int, b: Float) -> CInt"
+    assert.eq(parse_str(src).decls.map(unparse.decl), [src])
+}
+
+test "shared-library extern types are checked" {
+    let ok = parse_str(
+        "extern \"c\" fn f(a: Int, b: Float, c: Bool, d: String, e: Bytes, p: Ptr, h: Foreign, cb: fn(Ptr, String) -> Int) -> Foreign"
+    )
+    assert.eq(infer.check_module(ok).length(), 0)
+    let bad = parse_str("extern \"c\" fn f(xs: [Int], x) -> Bytes")
+    assert.eq(infer.check_module(bad).length(), 3)
+}
+
+test "parse import with alias" {
+    let mod = parse_str("import std/io as console")
+    let ok = case first_fn(mod) {
+        Some(d) -> case d {
+            ast.Import(p, alias, _) -> p == "std/io" and alias == "console"
+            _ -> false
+        }
+        None -> false
+    }
+    assert.ok(ok, "parse import with alias")
+}
+
+test "parse tuple .0 field access" {
+    assert.ok(
+        decl_count_is("fn main() -> Int { let p = (1, 2) \n p.0 }", 1),
+        "parse tuple .0 field access"
+    )
+}
+
+test "parse partial-app placeholder" {
+    assert.ok(
+        decl_count_is(
+            "fn add(a: Int, b: Int) -> Int { a + b } \n fn main() -> Int { let f = add(10, _) \n f(5) }",
+            2
+        ),
+        "parse partial-app placeholder"
+    )
+}
+
+test "parse private fn (no `pub`)" {
+    let mod = parse_str("fn helper() -> Int { 1 }")
+    assert.ok(first_fn_ok(mod, fn(d) { !fn_is_pub(d) }), "parse private fn (no `pub`)")
+}
+
+test "parse if without else" {
+    assert.ok(decl_count_is("fn main() -> Unit { if true { 42 } }", 1), "parse if without else")
+}
+
+test "parse operator precedence" {
+    assert.ok(decl_count_is("fn main() -> Int { 1 + 2 * 3 - 4 }", 1), "parse operator precedence")
+}
+
+test "parse left-assoc subtraction" {
+    assert.ok(decl_count_is("fn main() -> Int { 10 - 3 - 2 }", 1), "parse left-assoc subtraction")
+}
+
+test "parse generic type decl" {
+    assert.ok(
+        decl_count_is(
+            "type Box(a) { Boxed(value: a) }
+type Pair(a, b) = { first: a, second: b }",
+            2
+        ),
+        "parse generic type decl"
+    )
+}
+
+test "parse doc comment before fn" {
+    assert.ok(
+        decl_count_is("/// adds two numbers
+fn add(a: Int, b: Int) -> Int { a + b }", 1),
+        "parse doc comment before fn"
+    )
+}
+
+test "parse type with named fields" {
+    assert.ok(
+        decl_count_is("type Shape { Rect(w: Int, h: Int), Circle(r: Int) }", 1),
+        "parse type with named fields"
+    )
+}
+
+test "with is a plain identifier" {
+    assert.ok(
+        parse_errors("fn f(with: Int) -> Int { with + 1 }") == 0,
+        "with is a plain identifier"
+    )
+}
+
+test "`and` / `or` are operators, `&&` / `||` are errors, and the words are reserved" {
+    assert.ok(parse_errors("fn f(a: Bool, b: Bool) -> Bool { a and b }") == 0, "and")
+    assert.ok(parse_errors("fn f(a: Bool, b: Bool) -> Bool { a or b }") == 0, "or")
+    assert.ok(parse_errors("fn f(a: Bool, b: Bool) -> Bool { a && b }") == 1, "&&")
+    assert.ok(parse_errors("fn f(a: Bool, b: Bool) -> Bool { a || b }") == 1, "||")
+    assert.ok(parse_errors("fn f(and: Int) -> Int { and }") > 0, "and as a variable")
+}
+
+test "reject `<>`" {
+    assert.ok(parse_errors("fn f(a: String) -> String { a <> a }") == 1, "<>")
+}
+
+test "reject `with` binding" {
+    assert.ok(parse_errors("fn f() -> Int {\n with x = g()\n x\n }") > 0, "with")
+}
+
+test "reject `Type.Ctor` in expressions and patterns" {
+    assert.ok(parse_errors("fn f() -> Option(Int) { Option.Some(1) }") == 1, "expr")
+    assert.ok(
+        parse_errors(
+            "fn f(o: Option(Int)) -> Int { case o {\n Option.Some(x) -> x\n None -> 0\n } }"
+        ) == 1,
+        "pattern"
+    )
+}
+
+test "reject comma after a case arm" {
+    assert.ok(
+        parse_errors("fn f(n: Int) -> Int { case n {\n 0 -> 1,\n _ -> 2\n } }") == 1,
+        "multi-line"
+    )
+    assert.ok(parse_errors("fn f(n: Int) -> Int { case n { 0 -> 1, _ -> 2 } }") == 1, "one line")
+}
+
+test "variant commas only within one line" {
+    assert.ok(parse_errors("type C { Red, Green, Blue }") == 0, "one line")
+    assert.ok(parse_errors("type C {\n Red\n Green\n }") == 0, "newlines")
+    assert.ok(parse_errors("type C {\n Red,\n Green\n }") == 1, "trailing comma")
+}
+
+test "reject selective import" {
+    assert.ok(parse_errors("import std/list.{map}\nfn f() -> Int { 1 }") == 1, "selective import")
+}
+
+test "reject `panic as`" {
+    assert.ok(parse_errors("fn f() -> Int { panic as \"no\" }") == 1, "panic as")
+}
+
+test "parse negative int via unary minus" {
+    assert.ok(
+        decl_count_is("fn main() -> Int { let n = -42 \n n }", 1),
+        "parse negative int via unary minus"
+    )
+}
+
+test "parse `(x)` as just x" {
+    assert.ok(
+        decl_count_is("fn main() -> Int { let y = (1 + 2) \n y }", 1),
+        "parse `(x)` as just x"
+    )
+}
+
+test "recover: multiple decl-entry errors" {
+    let src = "12345\npub fn a() -> Int { 1 }\n@badtoken\npub fn b() -> Int { 2 }"
+    let (mod, errs) = driver.parse_text_count_errors(src)
+    assert.ok(errs >= 2 and mod.decls.length() >= 2, "recover: multiple decl-entry errors")
+}
+
+test "recover: == used where = expected" {
+    let src = "pub fn main() -> Unit { let x = 1\n let y == 2\n }"
+    let (_, errs) = driver.parse_text_count_errors(src)
+    assert.ok(errs >= 1, "recover: == used where = expected")
+}
+
+test "recover: unclosed '(' keeps later decls" {
+    let src = "pub fn a() -> Int { let z = (1 + 2 \n 0 }\n pub fn b() -> Int { 7 }"
+    let (mod, errs) = driver.parse_text_count_errors(src)
+    assert.ok(errs >= 1 and mod.decls.length() >= 2, "recover: unclosed '(' keeps later decls")
+}
+
+test "recover: clean input -> 0 errors" {
+    let src = "pub fn main() -> Int { 42 }"
+    let (_, errs) = driver.parse_text_count_errors(src)
+    assert.ok(errs == 0, "recover: clean input -> 0 errors")
+}
+
+test "lint: let shadows fn param" {
+    let src = "pub fn f(x: Int) -> Int { let x = x + 1\n x }"
+    let n = count_warnings(src, "shadowed_variable")
+    assert.ok(n >= 1, "lint: let shadows fn param")
+}
+
+test "lint: _-prefixed names skip shadow check" {
+    let src = "pub fn f(x: Int) -> Int { let _x = x + 1\n x }"
+    let n = count_warnings(src, "shadowed_variable")
+    assert.ok(n == 0, "lint: _-prefixed names skip shadow check")
+}
+
+test "lint: lambda param shadows outer" {
+    let src = "pub fn f(y: Int) -> Int { let lam = fn(y: Int) -> Int { y + 1 }\n lam(y) }"
+    let n = count_warnings(src, "shadowed_variable")
+    assert.ok(n >= 1, "lint: lambda param shadows outer")
+}
+
+test "lint: non-exhaustive case warned" {
+    let src = "pub type Color { Red, Green, Blue }\npub fn name(c: Color) -> String {\n case c {\n  Red -> \"r\"\n  Green -> \"g\"\n } }"
+    let n = count_warnings(src, "non_exhaustive_match")
+    assert.ok(n >= 1, "lint: non-exhaustive case warned")
+}
+
+test "lint: exhaustive case -> no warning" {
+    let src = "pub type Color { Red, Green, Blue }\npub fn name(c: Color) -> String {\n case c {\n  Red -> \"r\"\n  Green -> \"g\"\n  Blue -> \"b\"\n } }"
+    let n = count_warnings(src, "non_exhaustive_match")
+    assert.ok(n == 0, "lint: exhaustive case -> no warning")
+}
+
+fn fn_wheres(src) {
+    case parse_str(src).decls.first() {
+        Some(ast.Fn(_, _, _, _, ws, _, _)) -> ws
+        _ -> []
+    }
+}
+
+test "where clause parses classes in order" {
+    let ws = fn_wheres("fn f(p: a, x: t) -> t where t: Num, a: Ord { x }")
+    let shown = ws.map(fn(w) { case w { ast.Where_Is(v, c, _) -> "#{v}: #{c}" } })
+    assert.eq(shown, ["t: Num", "a: Ord"])
+}
+
+test "where clause rejects a tuple index" {
+    assert.eq(parse_errors("fn second(p: a) -> b where a.1: b { p.1 }"), 1)
+}
+
+test "where clause may follow the parameters when there is no return type" {
+    assert.eq((fn_wheres("fn f(x: t) where t: Ord { x }")).length(), 1)
+}
+
+test "where is still an ordinary name outside a signature" {
+    assert.eq(parse_errors("fn f() { let where = 1\n where }"), 0)
+}
+
+test "where clause rejects a class other than Num and Ord" {
+    assert.eq(parse_errors("fn f(x: t) -> t where t: Show { x }"), 1)
+}
+
+fn body_dump(src) {
+    case parse_str(src).decls.first() {
+        Some(ast.Fn(_, _, _, _, _, [e], _)) -> unparse.expr(e, 0)
+        _ -> ""
+    }
+}
+
+test "a brace starting with name: is a record literal, otherwise a block" {
+    assert.eq(body_dump("fn f() { { a: 1, b: 2 } }"), "{ a: 1, b: 2 }")
+    assert.eq(body_dump("fn f() { { ..r, a: 1 } }"), "{ ..r, a: 1 }")
+    assert.eq(parse_errors("fn f() { { a: 1,\n b: 2,\n } }"), 0)
+}
+
+test "record types parse closed, open and with a named rest" {
+    let ann = fn(src) {
+        case parse_str(src).decls.first() {
+            Some(ast.Fn(_, _, [p], _, _, _, _)) -> unparse.type_ann(p.ann)
+            _ -> ""
+        }
+    }
+    assert.eq(ann("fn f(p: { a: Int, b: [String] }) { p }"), "{a: Int, b: [String]}")
+    assert.eq(ann("fn f(p: { a: Int, .. }) { p }"), "{a: Int, ..}")
+    assert.eq(ann("fn f(p: { a: Int, ..r }) { p }"), "{a: Int, ..r}")
+}
+
+test "pub opaque type parses as an opaque type" {
+    case parse_str("pub opaque type T { T(x: Int) }").decls.first() {
+        Some(ast.Type(is_pub, opaque, _, _, _, _, _)) -> assert.ok(is_pub and opaque, "pub opaque")
+        _ -> assert.fail("not a type")
+    }
+}

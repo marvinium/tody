@@ -1,0 +1,74 @@
+// OUTPUT: [9, 2] [1, 2]
+// OUTPUT: [9, 2] [1, 2]
+// OUTPUT: [9] [1]
+// OUTPUT: [9] 1
+// OUTPUT: [1, 2, 3] []
+// OUTPUT: [9, 2] [1, 2]
+import std/array
+import std/io
+import std/list
+import std/option
+
+fn fresh() -> array.Array(Int) {
+    array.from_list([1, 2])
+}
+
+fn used_again_after_the_match() -> String {
+    let t = (fresh(), 0)
+    let (a, _) = t
+    let b = a.set(0, 9)
+    "#{b.to_list()} #{t.0.to_list()}"
+}
+
+fn stored_before_the_match() -> String {
+    let t = (fresh(), 0)
+    let kept = [t]
+    let (a, _) = t
+    let b = a.set(0, 9)
+    let old = kept.first().map(fn(k) { k.0.to_list() }).unwrap_or([])
+    "#{b.to_list()} #{old}"
+}
+
+fn twice(x: array.Array(Int)) -> (array.Array(Int), array.Array(Int)) {
+    (x, x)
+}
+
+fn returned_twice() -> String {
+    let (p, q) = twice(array.from_list([1]))
+    let p = p.set(0, 9)
+    "#{p.to_list()} #{q.to_list()}"
+}
+
+fn captured_after_the_match() -> String {
+    let (a, _) = (array.from_list([1]), 0)
+    let peek = fn() { a.get(0).unwrap_or(0) }
+    let b = a.set(0, 9)
+    "#{b.to_list()} #{peek()}"
+}
+
+fn same_array_in_two_components_of_a_fold_state() -> String {
+    let start = array.from_list([])
+    let (grown, other) = array.from_list([1, 2, 3])
+        .fold((start, start), fn(state, x) {
+            let (p, q) = state
+            (p.push(x), q)
+        })
+    "#{grown.to_list()} #{other.to_list()}"
+}
+
+fn record_field_moved_beside_its_record() -> String {
+    let r = { items: fresh(), n: 0 }
+    let s = { ..r, n: 1 }
+    let (a, _) = (r.items, s)
+    let b = a.set(0, 9)
+    "#{b.to_list()} #{s.items.to_list()}"
+}
+
+pub fn main() {
+    io.println(used_again_after_the_match())
+    io.println(stored_before_the_match())
+    io.println(returned_twice())
+    io.println(captured_after_the_match())
+    io.println(same_array_in_two_components_of_a_fold_state())
+    io.println(record_field_moved_beside_its_record())
+}

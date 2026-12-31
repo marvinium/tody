@@ -1,0 +1,6 @@
+// ERROR: unknown type 'Nope'
+extern "c" fn foo(x: Nope) -> Int
+
+pub fn main() {
+    ()
+}

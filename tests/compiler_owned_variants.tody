@@ -1,0 +1,21 @@
+import std/string
+import std/assert
+import driver
+
+fn emitted() {
+    case driver.chez_frontend(
+        driver.new_cfg(driver.find_home()),
+        "tests/helpers/idle_variant.tody",
+        false
+    ) {
+        Ok(text) -> text
+        Err(_) -> ""
+    }
+}
+
+test "a copy for an owned field the function never writes is dropped and its callers call the original" {
+    let out = emitted()
+    assert.ok(!out.contains("(define main:put_a$own"), "no copy of put_a")
+    assert.ok(out.contains("(main:put_a "), "the call goes to put_a")
+    assert.ok(out.contains("(define main:bump_b$own"), "the copy that writes in place stays")
+}

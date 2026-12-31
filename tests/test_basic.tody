@@ -1,0 +1,26 @@
+import std/assert
+
+fn add(a, b) {
+    a + b
+}
+
+test "int assertions" {
+    assert.eq(add(1, 2), 3)
+    assert.eq(add(0, 0), 0)
+    assert.eq(add(-1, 1), 0)
+    assert.ne(1, 2)
+}
+
+test "bool assertions" {
+    assert.ok(1 == 1, "1 == 1")
+    assert.ok(!(1 == 2), "1 != 2")
+}
+
+test "string assertions" {
+    assert.eq("hello", "hello")
+}
+
+test "float assertions" {
+    assert.eq(3.14, 3.14)
+    assert.eq(0.0, 0.0)
+}

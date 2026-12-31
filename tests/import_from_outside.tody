@@ -1,0 +1,17 @@
+import std/io
+import std/option
+import std/process
+
+// OUTPUT: 25
+// OUTPUT: via entry dir: sibling
+// OUTPUT: rc 0
+pub fn main() {
+    let home = process.env("TODY_HOME").unwrap_or(".")
+    let tody = process.env("TODY").unwrap_or("#{home}/tody")
+    let exe = "/tmp/tody_import_outside_#{process.pid()}"
+    let cmd = "cd / && env -u TODY_HOME '#{tody}' build '#{home}/tests/import_dir_target.tody' -o '#{exe}' && '#{exe}'; rc=$?; rm -f '#{exe}'; exit $rc"
+    case process.run(cmd) {
+        Ok(rc) -> io.println("rc #{rc}")
+        Err(e) -> io.println("error #{e}")
+    }
+}

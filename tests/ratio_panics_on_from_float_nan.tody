@@ -1,0 +1,11 @@
+// OUTPUT: before
+// OUTPUT: panic: ratio.from_float: argument is not finite: nan
+// EXIT: 1
+
+import std/io
+import std/ratio
+
+pub fn main() {
+    io.println("before")
+    io.println(ratio.from_float(0.0 / 0.0).show())
+}

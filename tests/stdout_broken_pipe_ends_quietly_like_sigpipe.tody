@@ -1,0 +1,25 @@
+// OUTPUT: status 141
+// OUTPUT: stderr []
+import std/io
+import std/list
+import std/option
+import std/process
+import std/result
+import std/string
+
+pub fn main() {
+    case process.env("TODY_PIPE_CHILD") {
+        Some(_) -> list.range(0, 200000).each(fn(i) { io.println(i) })
+        None -> {
+            let exe = process.env("TODY_EXE").unwrap_or("")
+            let script = "TODY_PIPE_CHILD=1 \"$0\" 2>\"$1\" | head -1 >/dev/null; echo ${PIPESTATUS[0]}"
+            let err_file = "/tmp/tody-pipe-#{process.pid()}"
+            let (_, out, _) = process.exec_capture(["bash", "-c", script, exe, err_file], "")
+                .unwrap()
+            io.println("status #{out.trim()}")
+            let (_, err, _) = process.exec_capture(["cat", err_file], "").unwrap()
+            io.println("stderr [#{err}]")
+            let _ = process.exec(["rm", "-f", err_file])
+        }
+    }
+}

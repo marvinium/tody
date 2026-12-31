@@ -1,0 +1,2273 @@
+import std/io
+import std/list
+import std/string
+import std/dict
+import std/option
+import lexer
+import ast
+import tree
+import macros
+import diag
+
+pub type Parser = {
+    items: [tree.Tree],
+    pos: Int,
+    prev_end: Int,
+    source: String,
+    path: String,
+    errors: Int,
+    faults: [(ast.Span, String)],
+    end: lexer.Token,
+    m: Macro_State
+}
+
+pub type Macro_State = { expansions: [ast.Expansion], n_expansions: Int }
+
+fn eof_token() {
+    { kind: lexer.TK_Eof, text: "", span: { start: 0, end: 0, expn: 0 }, scopes: [] }
+}
+
+pub fn parser_new_with_source(tokens, source) {
+    {
+        items: tree.read(tokens, source),
+        pos: 0,
+        prev_end: 0,
+        source: source,
+        path: "",
+        errors: 0,
+        faults: [],
+        end: eof_token(),
+        m: { expansions: [], n_expansions: 0 }
+    }
+}
+
+fn inside(p, f) {
+    case p.items {
+        [tree.Delim(open, items, close, closed), ..rest] -> {
+            let (q, x) = f(
+                { ..p, items: items, pos: p.pos + 1, prev_end: open.span.end, end: close }
+            )
+            let after = if closed { close.span.end } else { q.prev_end }
+            ({ ..q, items: rest, pos: q.pos + 1, prev_end: after, end: p.end }, x)
+        }
+        _ -> f(p)
+    }
+}
+
+fn delim(p, k, what, f) {
+    if check(p, k) {
+        inside(p, f)
+    } else {
+        let (p1, _) = expect(p, k, what)
+        f(p1)
+    }
+}
+
+fn skip_newlines(p) {
+    if check(p, lexer.TK_Newline) {
+        let (p1, _) = advance(p)
+        skip_newlines(p1)
+    } else {
+        p
+    }
+}
+
+fn report_error(p, t, what) {
+    report_error_with_help(p, t, what, "")
+}
+
+fn report_error_with_help(p, t, what, help) {
+    let got = if t.kind == lexer.TK_Newline { "a line break" } else { "'#{t.text}'" }
+    diag.eprint(
+        span_diag(line_index(p.source), p.path, "error", t.span, "#{what}, got #{got}", help)
+    )
+    fault(p, t.span, if help.length() > 0 {
+        "#{what}, got #{got}; #{help}"
+    } else {
+        "#{what}, got #{got}"
+    })
+}
+
+fn fault(p, sp, msg) {
+    { ..p, errors: p.errors + 1, faults: [(sp, msg), ..p.faults] }
+}
+
+fn report_fix(p, t, text) {
+    diag.eprint(span_diag(line_index(p.source), p.path, "error", t.span, text, ""))
+    fault(p, t.span, text)
+}
+
+fn text_through_parens(p, start, end) {
+    case p.items {
+        [tree.Delim(open, _, close, closed), .._] if open.kind == lexer.TK_LParen and
+            !newline_between(p, open.span.start) -> {
+            let stop = if closed { close.span.end } else { end }
+            p.source.substring(start, stop)
+        }
+        _ -> p.source.substring(start, end)
+    }
+}
+
+fn operand_follows(p) {
+    let t = peek(p)
+    let starts = case t.kind {
+        lexer.TK_Ident -> true
+        lexer.TK_Int -> true
+        lexer.TK_Float -> true
+        lexer.TK_String -> true
+        lexer.TK_True -> true
+        lexer.TK_False -> true
+        lexer.TK_LParen -> true
+        lexer.TK_LBracket -> true
+        lexer.TK_Bang -> true
+        lexer.TK_Minus -> true
+        lexer.TK_Interp_Begin -> true
+        _ -> false
+    }
+    starts and !newline_between(p, t.span.start)
+}
+
+fn skip_loop(p) {
+    if p.items.is_empty() {
+        p
+    } else {
+        let (p1, t) = advance(p)
+        if t.kind == lexer.TK_LBrace { p1 } else { skip_loop(p1) }
+    }
+}
+
+pub fn span_to_line_col(source, offset) {
+    span_to_line_col_at(source, offset, 0, 1, 1)
+}
+
+fn span_to_line_col_at(source, offset, i, line, col) {
+    if i >= offset {
+        (line, col)
+    } else {
+        case source.char_at(i) {
+            Some(c) -> if c == "\n" {
+                span_to_line_col_at(source, offset, i + 1, line + 1, 1)
+            } else {
+                span_to_line_col_at(source, offset, i + 1, line, col + 1)
+            }
+            None -> (line, col)
+        }
+    }
+}
+
+pub type LineIndex = {
+    source: String,
+    len: Int,
+    marks: dict.Dict(Int, (Int, Int)),
+    starts: dict.Dict(Int, Int)
+}
+
+fn line_block() {
+    256
+}
+
+pub fn line_index(source) {
+    let n = source.length()
+    let (marks, starts) = index_scan(source, 0, n, 1, 0, dict.new(), dict.new().insert(1, 0))
+    { source: source, len: n, marks: marks, starts: starts }
+}
+
+fn index_scan(src, i, n, line, ls, marks, starts) {
+    let marks2 = if i % line_block() == 0 {
+        marks.insert(i / line_block(), (line, ls))
+    } else {
+        marks
+    }
+    if i >= n {
+        (marks2, starts)
+    } else {
+        case src.char_at(i) {
+            Some(c) -> if c == "\n" {
+                index_scan(src, i + 1, n, line + 1, i + 1, marks2, starts.insert(line + 1, i + 1))
+            } else {
+                index_scan(src, i + 1, n, line, ls, marks2, starts)
+            }
+            None -> (marks2, starts)
+        }
+    }
+}
+
+pub fn index_is_empty(ix) {
+    ix.len == 0
+}
+
+pub fn index_line_col(ix, offset) {
+    let off = if offset > ix.len { ix.len } else { offset }
+    if off <= 0 {
+        (1, 1)
+    } else {
+        case dict.get(ix.marks, off / line_block()) {
+            Some(m) -> {
+                let (line, ls) = m
+                let (l2, ls2) = index_scan_to(
+                    ix.source,
+                    off / line_block() * line_block(),
+                    off,
+                    line,
+                    ls
+                )
+                (l2, off - ls2 + 1)
+            }
+            None -> span_to_line_col(ix.source, off)
+        }
+    }
+}
+
+fn index_scan_to(src, i, end, line, ls) {
+    if i >= end {
+        (line, ls)
+    } else {
+        case src.char_at(i) {
+            Some(c) -> if c == "\n" {
+                index_scan_to(src, i + 1, end, line + 1, i + 1)
+            } else {
+                index_scan_to(src, i + 1, end, line, ls)
+            }
+            None -> (line, ls)
+        }
+    }
+}
+
+pub fn span_diag(ix, path, severity, sp: ast.Span, msg, help) -> diag.Diag {
+    let (line, col) = index_line_col(ix, sp.start)
+    let (end_line, end_col) = index_line_col(ix, sp.end)
+    let text = index_line_text(ix, line)
+    {
+        severity: severity,
+        path: path,
+        line: line,
+        col: col,
+        width: if end_line == line { end_col - col } else { text.length() - col + 1 },
+        text: text,
+        msg: msg,
+        help: help
+    }
+}
+
+pub fn index_line_text(ix, line) {
+    case dict.get(ix.starts, line) {
+        None -> ""
+        Some(start) -> if start >= ix.len {
+            ""
+        } else {
+            let end = case ix.starts.get(line + 1) {
+                Some(next) -> next - 1
+                None -> ix.len
+            }
+            ix.source.substring(start, end)
+        }
+    }
+}
+
+fn suggest_for_expected(expected, got) {
+    case expected {
+        lexer.TK_Assign -> if got.kind == lexer.TK_Eq {
+            "use '=' for assignment; '==' is for equality comparison"
+        } else {
+            ""
+        }
+        lexer.TK_Eq -> if got.kind == lexer.TK_Assign {
+            "use '==' for equality comparison; '=' is for assignment"
+        } else {
+            ""
+        }
+        lexer.TK_RParen -> if got.kind == lexer.TK_Eof {
+            "unclosed '('; insert ')' to close it"
+        } else {
+            ""
+        }
+        lexer.TK_RBrace -> if got.kind == lexer.TK_Eof {
+            "unclosed '{'; insert '}' to close the block"
+        } else {
+            ""
+        }
+        lexer.TK_RBracket -> if got.kind == lexer.TK_Eof {
+            "unclosed '['; insert ']' to close the list"
+        } else {
+            ""
+        }
+        lexer.TK_Arrow -> if got.kind == lexer.TK_Ident {
+            "function or lambda return type needs '->' before it"
+        } else {
+            ""
+        }
+        lexer.TK_Colon -> if got.kind == lexer.TK_Ident {
+            "type annotation needs ':' before it"
+        } else {
+            ""
+        }
+        lexer.TK_Comma -> case got.kind {
+            lexer.TK_Int -> "missing ',' between elements"
+            lexer.TK_Float -> "missing ',' between elements"
+            lexer.TK_String -> "missing ',' between elements"
+            lexer.TK_Ident -> "missing ',' between elements"
+            lexer.TK_True -> "missing ',' between elements"
+            lexer.TK_False -> "missing ',' between elements"
+            lexer.TK_LParen -> "missing ',' between elements"
+            lexer.TK_LBracket -> "missing ',' between elements"
+            _ -> ""
+        }
+        _ -> ""
+    }
+}
+
+fn suggest_keyword_for(text) {
+    case text {
+        "func" -> "did you mean 'fn'?"
+        "function" -> "did you mean 'fn'?"
+        "funn" -> "did you mean 'fn'?"
+        "fnn" -> "did you mean 'fn'?"
+        "Fn" -> "did you mean 'fn'?"
+        "Type" -> "did you mean 'type'?"
+        "typ" -> "did you mean 'type'?"
+        "Import" -> "did you mean 'import'?"
+        "include" -> "did you mean 'import'?"
+        "use" -> "did you mean 'import'?"
+        "Const" -> "did you mean 'const'?"
+        "var" -> "did you mean 'const'?"
+        "val" -> "did you mean 'const'?"
+        "Let" -> "did you mean 'let'?"
+        "Pub" -> "did you mean 'pub'?"
+        "public" -> "did you mean 'pub'?"
+        _ -> ""
+    }
+}
+
+fn peek(p) {
+    case p.items {
+        [t, .._] -> t.first_token()
+        [] -> p.end
+    }
+}
+
+fn advance(p) {
+    case p.items {
+        [tree.Leaf(t), ..rest] -> ({ ..p, items: rest, pos: p.pos + 1, prev_end: t.span.end }, t)
+        [tree.Delim(open, _, close, closed), ..rest] -> {
+            let after = if closed { close.span.end } else { open.span.end }
+            ({ ..p, items: rest, pos: p.pos + 1, prev_end: after }, open)
+        }
+        [tree.Parsed(_, sp), ..rest] -> (
+            { ..p, items: rest, pos: p.pos + 1, prev_end: sp.end },
+            { kind: lexer.TK_Parsed, text: "", span: sp, scopes: [] }
+        )
+        [] -> (p, p.end)
+    }
+}
+
+fn at_end(p: Parser) {
+    p.items.is_empty()
+}
+
+fn check(p, k) {
+    peek(p).kind == k
+}
+
+fn at_word(p, w) {
+    let t = peek(p)
+    t.kind == lexer.TK_Ident and t.text == w
+}
+
+fn is_upper_first(s) {
+    case s.char_at(0) {
+        None -> false
+        Some(ch) -> case "ABCDEFGHIJKLMNOPQRSTUVWXYZ".index_of(ch) {
+            Some(_) -> true
+            None -> false
+        }
+    }
+}
+
+fn expect(p, k, what) {
+    if check(p, k) {
+        advance(p)
+    } else {
+        let t = peek(p)
+        let hint = suggest_for_expected(k, t)
+        let p1 = report_error_with_help(p, t, "expected #{what}", hint)
+        (p1, { kind: k, text: "", span: t.span, scopes: [] })
+    }
+}
+
+fn op_for(k) {
+    case k {
+        lexer.TK_Eq -> Some(ast.Eq)
+        lexer.TK_NotEq -> Some(ast.NotEq)
+        lexer.TK_Less -> Some(ast.Lt)
+        lexer.TK_LessEq -> Some(ast.Le)
+        lexer.TK_Greater -> Some(ast.Gt)
+        lexer.TK_GreaterEq -> Some(ast.Ge)
+        lexer.TK_Plus -> Some(ast.Add)
+        lexer.TK_Minus -> Some(ast.Sub)
+        lexer.TK_Star -> Some(ast.Mul)
+        lexer.TK_Slash -> Some(ast.Div)
+        lexer.TK_Percent -> Some(ast.Mod)
+        _ -> None
+    }
+}
+
+fn removed_operator(_p, t) {
+    case t.kind {
+        lexer.TK_Concat -> Some((ast.Add, "strings are concatenated with `+`"))
+        _ -> None
+    }
+}
+
+pub fn op_prec(op) {
+    case op {
+        ast.Eq -> 3
+        ast.NotEq -> 3
+        ast.Lt -> 4
+        ast.Le -> 4
+        ast.Gt -> 4
+        ast.Ge -> 4
+        ast.Add -> 5
+        ast.Sub -> 5
+        ast.Concat -> 5
+        ast.Mul -> 6
+        ast.Div -> 6
+        ast.Mod -> 6
+    }
+}
+
+fn parse_pattern(p) {
+    let t = peek(p)
+    case t.kind {
+        lexer.TK_LBracket -> parse_list_pattern(p, t)
+        lexer.TK_Int -> {
+            let (p2, _) = advance(p)
+            (p2, ast.PInt(t.text, t.span))
+        }
+        lexer.TK_Minus -> {
+            let (p1, _) = advance(p)
+            let (p2, n_tok) = expect(p1, lexer.TK_Int, "integer after '-'")
+            (p2, ast.PInt("-#{n_tok.text}", t.span))
+        }
+        lexer.TK_True -> {
+            let (p2, _) = advance(p)
+            (p2, ast.PBool(true, t.span))
+        }
+        lexer.TK_False -> {
+            let (p2, _) = advance(p)
+            (p2, ast.PBool(false, t.span))
+        }
+        lexer.TK_String -> {
+            let (p2, _) = advance(p)
+            (p2, ast.PString(t.text, t.span))
+        }
+        lexer.TK_Ident -> parse_ident_pattern(p, t)
+        lexer.TK_LParen -> parse_paren_pattern(p, t)
+        lexer.TK_LBrace -> parse_record_pattern(p, t)
+        _ -> {
+            let p1 = report_error(p, t, "expected pattern")
+            let (p2, _) = advance(p1)
+            (p2, ast.Wildcard(t.span))
+        }
+    }
+}
+
+fn parse_list_pattern(p, start) {
+    inside(p, fn(q) {
+        case peek(q).kind {
+            lexer.TK_RBracket -> {
+                let (q2, _) = advance(q)
+                (q2, ast.PList([], "", start.span))
+            }
+            _ -> {
+                let (q2, heads, tail) = parse_list_pat_items(q, [], "")
+                let (q3, _) = expect(q2, lexer.TK_RBracket, "']'")
+                (q3, ast.PList(heads, tail, start.span))
+            }
+        }
+    })
+}
+
+fn parse_list_pat_items(p, heads, tail) {
+    case peek(p).kind {
+        lexer.TK_DotDot -> {
+            let (p1, _) = advance(p)
+            let (p2, rest) = expect(p1, lexer.TK_Ident, "rest binding name")
+            let (p3, name) = bind(p2, rest)
+            (p3, heads.reverse(), name)
+        }
+        _ -> {
+            let (p1, pat) = parse_pattern(p)
+            let heads2 = [pat, ..heads]
+            case peek(p1).kind {
+                lexer.TK_Comma -> {
+                    let (p2, _) = advance(p1)
+                    parse_list_pat_items(p2, heads2, tail)
+                }
+                _ -> (p1, heads2.reverse(), tail)
+            }
+        }
+    }
+}
+
+fn parse_ident_pattern(p, t) {
+    if t.text == "_" {
+        let (p2, _) = advance(p)
+        (p2, ast.Wildcard(t.span))
+    } else {
+        let (p1, _) = advance(p)
+        case peek(p1).kind {
+            lexer.TK_Dot -> {
+                let (p2, _) = advance(p1)
+                let (p3, var_tok) = expect(p2, lexer.TK_Ident, "variant name")
+                if is_upper_first(t.text) {
+                    let p4 = report_type_prefix(p3, t, var_tok)
+                    parse_ctor_args(p4, "", var_tok.text, t.span)
+                } else {
+                    parse_ctor_args(p3, t.text, var_tok.text, t.span)
+                }
+            }
+            _ -> if is_upper_first(t.text) {
+                parse_ctor_args(p1, "", t.text, t.span)
+            } else {
+                let (p2, name) = bind(p1, t)
+                (p2, ast.Bind(name, t.span))
+            }
+        }
+    }
+}
+
+fn parse_ctor_args(p, type_name, variant, span) {
+    case peek(p).kind {
+        lexer.TK_LParen -> inside(p, fn(q) {
+            let (q2, fields) = parse_pattern_list(q, [])
+            let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+            (q3, ast.Constructor(type_name, variant, fields, span))
+        })
+        _ -> (p, ast.Constructor(type_name, variant, [], span))
+    }
+}
+
+fn parse_pattern_list(p, acc) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, acc.reverse())
+        _ -> {
+            let (p1, pat) = parse_pattern(p)
+            let acc2 = [pat, ..acc]
+            case peek(p1).kind {
+                lexer.TK_Comma -> {
+                    let (p2, _) = advance(p1)
+                    parse_pattern_list(p2, acc2)
+                }
+                _ -> (p1, acc2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_record_pattern(p, start) {
+    let (p1, r) = inside(p, fn(q) { record_pattern_fields(q, [], []) })
+    let (names, pats, open) = r
+    (p1, ast.PRecord(names, pats, open, start.span))
+}
+
+fn record_pattern_fields(q, names, pats) {
+    let q0 = skip_newlines(q)
+    let done = fn(r, open) { (r, (names.reverse(), pats.reverse(), open)) }
+    case peek(q0).kind {
+        lexer.TK_RBrace -> done(advance(q0).0, false)
+        lexer.TK_DotDot -> done(
+            expect(skip_newlines(advance(q0).0), lexer.TK_RBrace, "'}' after `..`").0,
+            true
+        )
+        lexer.TK_Ident -> {
+            let name_tok = peek(q0)
+            let q1 = advance(q0).0
+            let (q2, pat) = if check(q1, lexer.TK_Colon) {
+                parse_pattern(advance(q1).0)
+            } else {
+                let (qb, n) = bind(q1, name_tok)
+                (qb, ast.Bind(n, name_tok.span))
+            }
+            let q3 = skip_newlines(q2)
+            let q4 = if check(q3, lexer.TK_Comma) { advance(q3).0 } else { q3 }
+            record_pattern_fields(q4, [name_tok.text, ..names], [pat, ..pats])
+        }
+        _ -> done(
+            report_error(q0, peek(q0), "expected a field name, `..` or '}' in a record pattern"),
+            false
+        )
+    }
+}
+
+fn parse_paren_pattern(p, start) {
+    let (p3, pats) = inside(p, fn(q) {
+        let (q2, pats) = parse_pattern_list(q, [])
+        let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+        (q3, pats)
+    })
+    if pats.length() == 1 {
+        case pats.get(0) {
+            Some(only) -> (p3, only)
+            None -> (p3, ast.PTuple([], start.span))
+        }
+    } else {
+        (p3, ast.PTuple(pats, start.span))
+    }
+}
+
+fn parse_atom(p) {
+    let t = peek(p)
+    case macros.expr_macro(t.kind) {
+        Some(macros.Prefix(name, expand)) -> expand_prefix(
+            p,
+            name,
+            expand,
+            parse_expr,
+            fn(q) { parse_plain_atom(q, t) },
+            ast.ErrorExpr
+        )
+        Some(macros.Delimited(name, expand)) -> expand_delimited(p, name, expand)
+        _ -> parse_plain_atom(p, t)
+    }
+}
+
+fn parse_ident_atom(p, t) {
+    let (p2, _) = advance(p)
+    if t.text == "_" {
+        (
+            report_fix(
+                p2,
+                t,
+                "`_` is not a value; to pass a function, write a lambda such as `fn(x) { f(x, 1) }`"
+            ),
+            ast.ErrorExpr(t.span)
+        )
+    } else if (t.text == "not" or t.text == "return") and operand_follows(p2) {
+        let p3 = report_fix(p2, t, ast.not_keyword_message(t.text))
+        let (p4, operand) = parse_unary(p3)
+        if t.text == "not" { (p4, ast.Unary(ast.Not, operand, t.span)) } else { (p4, operand) }
+    } else {
+        (p2, ast.Var(resolve_ref(p2, t), t.span))
+    }
+}
+
+fn parse_plain_atom(p, t) {
+    case t.kind {
+        lexer.TK_Int -> {
+            let (p2, _) = advance(p)
+            (p2, ast.Int(t.text, t.span))
+        }
+        lexer.TK_Float -> {
+            let (p2, _) = advance(p)
+            (p2, ast.Float(t.text, t.span))
+        }
+        lexer.TK_String -> {
+            let (p2, _) = advance(p)
+            (p2, ast.String(t.text, t.span))
+        }
+        lexer.TK_True -> {
+            let (p2, _) = advance(p)
+            (p2, ast.Bool(true, t.span))
+        }
+        lexer.TK_False -> {
+            let (p2, _) = advance(p)
+            (p2, ast.Bool(false, t.span))
+        }
+        lexer.TK_Else -> {
+            let p1 = report_fix(
+                p,
+                t,
+                "`else` goes on the same line as the `}` before it: `} else {`"
+            )
+            (skip_group(advance(p1).0), ast.ErrorExpr(t.span))
+        }
+        lexer.TK_Ident -> parse_ident_atom(p, t)
+        lexer.TK_LParen -> parse_paren_expr(p, t)
+        lexer.TK_LBracket -> parse_list_literal(p, t)
+        lexer.TK_LBrace -> parse_block_expr(p, t)
+        lexer.TK_Case -> parse_case_expr(p, t)
+        lexer.TK_Fn -> parse_lambda(p, t)
+        lexer.TK_Minus -> parse_unary_expr(p, t, ast.Neg)
+        lexer.TK_Bang -> parse_unary_expr(p, t, ast.Not)
+        lexer.TK_Panic -> parse_panic_expr(p, t)
+        lexer.TK_User_Op -> {
+            let (p1, _) = advance(report_fix(p, t, unknown_operator(t.text)))
+            let (p2, _) = parse_unary(p1)
+            (p2, ast.ErrorExpr(t.span))
+        }
+        lexer.TK_Parsed -> case p.items {
+            [tree.Parsed(e, _), .._] -> {
+                let (p2, _) = advance(p)
+                (p2, e)
+            }
+            _ -> (p, ast.ErrorExpr(t.span))
+        }
+        lexer.TK_Error -> {
+            let (p1, _) = advance(report_fix(p, t, t.text))
+            (p1, ast.ErrorExpr(t.span))
+        }
+        _ -> {
+            let p1 = report_error(p, t, "expected expression")
+            case t.kind {
+                lexer.TK_RBrace -> (p1, ast.ErrorExpr(t.span))
+                lexer.TK_RParen -> (p1, ast.ErrorExpr(t.span))
+                lexer.TK_RBracket -> (p1, ast.ErrorExpr(t.span))
+                lexer.TK_Eof -> (p1, ast.ErrorExpr(t.span))
+                lexer.TK_Let -> (p1, ast.ErrorExpr(t.span))
+                _ -> {
+                    let (p2, _) = advance(p1)
+                    (p2, ast.ErrorExpr(t.span))
+                }
+            }
+        }
+    }
+}
+
+fn parse_panic_expr(p, start) {
+    let (p1, _) = advance(p)
+    case peek(p1).kind {
+        lexer.TK_LParen -> inside(p1, fn(q) {
+            case peek(q).kind {
+                lexer.TK_RParen -> {
+                    let (q2, _) = advance(q)
+                    (q2, ast.Panic([], start.span))
+                }
+                _ -> {
+                    let (q2, msg) = parse_expr(q)
+                    let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+                    (q3, ast.Panic([].append([msg]), start.span))
+                }
+            }
+        })
+        _ if at_word(p1, "as") -> {
+            let p2 = report_error_with_help(
+                p1,
+                peek(p1),
+                "unexpected `as` after `panic`",
+                "`panic as` was removed; write `panic(\"message\")`"
+            )
+            let (p3, _) = advance(p2)
+            let (p4, msg) = parse_expr(p3)
+            (p4, ast.Panic([msg], start.span))
+        }
+        _ -> (p1, ast.Panic([], start.span))
+    }
+}
+
+fn parse_block_expr(p, start) {
+    if starts_record(p) {
+        inside(p, fn(q) { parse_record_lit(skip_newlines(q), start) })
+    } else {
+        let (p3, body) = braced_body(p)
+        (p3, ast.Block(body, start.span))
+    }
+}
+
+fn starts_record(p: Parser) {
+    case p.items {
+        [tree.Delim(open, items, _, _), .._] if open.kind == lexer.TK_LBrace -> {
+            case without_leading_newlines(items) {
+                [a, b, .._] if kind_of(a) == lexer.TK_Ident and
+                    (kind_of(b) == lexer.TK_Colon or kind_of(b) == lexer.TK_Comma) -> true
+                [a, .._] if kind_of(a) == lexer.TK_DotDot -> true
+                _ -> false
+            }
+        }
+        _ -> false
+    }
+}
+
+fn without_leading_newlines(items) {
+    case items {
+        [t, ..rest] if kind_of(t) == lexer.TK_Newline -> without_leading_newlines(rest)
+        _ -> items
+    }
+}
+
+fn parse_record_lit(p, start) {
+    if check(p, lexer.TK_DotDot) {
+        let (p1, src) = parse_expr(advance(p).0)
+        let (p2, names, values) = record_fields(skip_newlines(p1), [], [], true)
+        let (p3, _) = expect(p2, lexer.TK_RBrace, "'}'")
+        (p3, ast.Record_Update("", src, names, values, start.span))
+    } else {
+        let (p1, names, values) = record_fields(p, [], [], false)
+        let (p2, _) = expect(p1, lexer.TK_RBrace, "'}'")
+        (p2, ast.Record_Construct("", names, values, start.span))
+    }
+}
+
+fn record_fields(p, names, values, comma_first) {
+    let p0 = skip_newlines(p)
+    if check(p0, lexer.TK_RBrace) {
+        (p0, names.reverse(), values.reverse())
+    } else {
+        let p1 = if comma_first { skip_newlines(expect(p0, lexer.TK_Comma, "','").0) } else { p0 }
+        if check(p1, lexer.TK_RBrace) {
+            (p1, names.reverse(), values.reverse())
+        } else {
+            let (p2, name) = expect(p1, lexer.TK_Ident, "field name")
+            let (p4, v) = if check(p2, lexer.TK_Colon) {
+                parse_expr(skip_newlines(advance(p2).0))
+            } else {
+                (p2, ast.Var(name.text, name.span))
+            }
+            record_fields(p4, [name.text, ..names], [v, ..values], true)
+        }
+    }
+}
+
+fn parse_paren_expr(p, start) {
+    inside(p, fn(q) {
+        case peek(q).kind {
+            lexer.TK_RParen -> {
+                let (q2, _) = advance(q)
+                (q2, ast.Tuple([], start.span))
+            }
+            _ -> {
+                let (q2, first) = parse_expr(q)
+                case peek(q2).kind {
+                    lexer.TK_Comma -> {
+                        let (q3, _) = advance(q2)
+                        let (q4, elems) = parse_tuple_tail(q3, [first])
+                        let (q5, _) = expect(q4, lexer.TK_RParen, "')'")
+                        (q5, ast.Tuple(elems, start.span))
+                    }
+                    _ -> {
+                        let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+                        case first {
+                            ast.Field(_, _, _) -> (q3, ast.Block([first], start.span))
+                            _ -> (q3, first)
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn parse_tuple_tail(p, acc) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, acc.reverse())
+        _ -> {
+            let (p1, e) = parse_expr(p)
+            let acc2 = [e, ..acc]
+            case peek(p1).kind {
+                lexer.TK_Comma -> {
+                    let (p2, _) = advance(p1)
+                    parse_tuple_tail(p2, acc2)
+                }
+                _ -> (p1, acc2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_case_expr(p, start) {
+    let (p1, _) = advance(p)
+    let open = peek(p1)
+    let (p2a, subject) = parse_expr(p1)
+    let p2 = case subject {
+        ast.Tuple([_, _, .._], _) if open.kind == lexer.TK_LParen and
+            open.scopes.is_empty() -> report_fix(
+                p2a,
+                open,
+                "match several values with `case a, b { x, y -> ... }`, not with a tuple in parentheses"
+            )
+        _ -> p2a
+    }
+    delim(p2, lexer.TK_LBrace, "'{'", fn(q) {
+        let (q4, pats, guards, bodies) = parse_case_arms(q, [], [], [])
+        let (q5, _) = expect(q4, lexer.TK_RBrace, "'}'")
+        (q5, ast.Case(subject, pats, guards, bodies, start.span))
+    })
+}
+
+fn parse_or_pattern_tail(p, first) {
+    case peek(p).kind {
+        lexer.TK_Pipe -> {
+            let (p1, _) = advance(p)
+            let (p2, next) = parse_pattern(p1)
+            let (p3, more) = parse_or_pattern_tail(p2, next)
+            let alts1 = case first {
+                ast.POr(xs, _) -> xs
+                _ -> [].append([first])
+            }
+            let alts2 = case more {
+                ast.POr(ys, _) -> alts1.append(ys)
+                _ -> alts1.append([more])
+            }
+            (p3, ast.POr(alts2, through(first, more.pattern_span())))
+        }
+        _ -> (p, first)
+    }
+}
+
+fn through(p, last) {
+    { start: p.pattern_span().start, end: last.end, expn: 0 }
+}
+
+fn report_arm_comma(p) {
+    report_fix(
+        p,
+        peek(p),
+        "unexpected `,` after a case arm. Arms are separated by newlines, not commas."
+    )
+}
+
+fn parse_case_arms(p0, ps, gs, bs) {
+    let p = skip_newlines(p0)
+    if seq_done(p) {
+        (p, ps.reverse(), gs.reverse(), bs.reverse())
+    } else {
+        let (p_pat0, pat0) = parse_pattern(p)
+        let (p_or, pat_or) = parse_or_pattern_tail(p_pat0, pat0)
+        let (p1, pat) = case peek(p_or).kind {
+            _ if at_word(p_or, "as") -> {
+                let pa = report_fix(
+                    p_or,
+                    peek(p_or),
+                    "`as` is not part of Tody; use the value the `case` matches, or bind the part and `case` on it again"
+                )
+                (advance(advance(pa).0).0, pat_or)
+            }
+            _ -> (p_or, pat_or)
+        }
+        let (p2, guard) = case peek(p1).kind {
+            lexer.TK_If -> {
+                let (pi, _) = advance(p1)
+                parse_expr(pi)
+            }
+            _ -> (p1, ast.Bool(true, { start: 0, end: 0, expn: 0 }))
+        }
+        let (p3, _) = expect(p2, lexer.TK_Arrow, "'->'")
+        let (p4, body) = parse_expr(p3)
+        let ps2 = [pat, ..ps]
+        let gs2 = [guard, ..gs]
+        let bs2 = [body, ..bs]
+        case peek(p4).kind {
+            lexer.TK_Comma -> {
+                let p5 = report_arm_comma(p4)
+                let (p6, _) = advance(p5)
+                parse_case_arms(p6, ps2, gs2, bs2)
+            }
+            _ -> if p4.pos == p.pos {
+                let (p5, _) = advance(p4)
+                parse_case_arms(p5, ps2, gs2, bs2)
+            } else {
+                parse_case_arms(p4, ps2, gs2, bs2)
+            }
+        }
+    }
+}
+
+fn parse_unary_expr(p, start, op) {
+    let (p2, _) = advance(p)
+    let (p3, operand) = parse_unary(p2)
+    (p3, ast.Unary(op, operand, start.span))
+}
+
+fn parse_list_literal(p, start) {
+    inside(p, fn(q) {
+        let (q3, heads, tail) = parse_list_items(q, [])
+        let (q4, _) = expect(q3, lexer.TK_RBracket, "']'")
+        case tail {
+            None -> (q4, ast.List(heads, start.span))
+            Some(t) -> (q4, ast.ListCons(heads, t, start.span))
+        }
+    })
+}
+
+fn parse_list_items(p, acc) {
+    case peek(p).kind {
+        lexer.TK_RBracket -> (p, acc.reverse(), None)
+        lexer.TK_DotDot -> {
+            let (p1, _) = advance(p)
+            let (p2, tail) = parse_expr(p1)
+            let p3 = if check(p2, lexer.TK_Comma) { let (q, _) = advance(p2) q } else { p2 }
+            if check(p3, lexer.TK_RBracket) {
+                (p3, acc.reverse(), Some(tail))
+            } else {
+                let p4 = report_error_with_help(
+                    p3,
+                    peek(p3),
+                    "expected ']' after the list tail",
+                    "`..rest` can only be the last element of a list: write `[a, b, ..rest]`"
+                )
+                let (p5, _, _) = parse_list_items(p4, [])
+                (p5, acc.reverse(), Some(tail))
+            }
+        }
+        _ -> {
+            let (p2, e) = parse_expr(p)
+            case peek(p2).kind {
+                lexer.TK_Comma -> {
+                    let (p3, _) = advance(p2)
+                    parse_list_items(p3, [e, ..acc])
+                }
+                _ -> (p2, [e, ..acc].reverse(), None)
+            }
+        }
+    }
+}
+
+fn parse_lambda(p, start) {
+    let (p1, _) = advance(p)
+    let (p4, params) = paren_params(p1, true)
+    let (p6, ret) = parse_optional_return_type(p4, start)
+    let (p9, body) = braced_body(p6)
+    (p9, ast.Lambda(params, ret, body, start.span))
+}
+
+fn report_type_prefix(p, type_tok, ctor_tok) {
+    let fixed = if p.source == "" {
+        ctor_tok.text
+    } else {
+        text_through_parens(p, ctor_tok.span.start, ctor_tok.span.end)
+    }
+    report_fix(
+        p,
+        type_tok,
+        "`#{type_tok.text}` is a type, not a module. Constructors are referenced by bare name: write `#{fixed}`."
+    )
+}
+
+fn parse_postfix(p, lhs) {
+    case peek(p).kind {
+        lexer.TK_Dot -> {
+            let (p2, _) = advance(p)
+            let next_tok = peek(p2)
+            case next_tok.kind {
+                lexer.TK_Ident -> {
+                    let (p3, _) = advance(p2)
+                    case lhs {
+                        ast.Var(tn, vsp) -> if is_upper_first(tn) and
+                            is_upper_first(next_tok.text) {
+                            let tn_tok = { kind: lexer.TK_Ident, text: tn, span: vsp, scopes: [] }
+                            let p4 = report_type_prefix(p3, tn_tok, next_tok)
+                            parse_postfix(p4, ast.Var(next_tok.text, next_tok.span))
+                        } else {
+                            parse_postfix(p3, ast.Field(lhs, next_tok.text, next_tok.span))
+                        }
+                        _ -> parse_postfix(p3, ast.Field(lhs, next_tok.text, next_tok.span))
+                    }
+                }
+                lexer.TK_Int -> {
+                    let (p3, _) = advance(p2)
+                    parse_postfix(p3, ast.Field(lhs, next_tok.text, next_tok.span))
+                }
+                _ -> {
+                    let (p3, name_tok) = expect(p2, lexer.TK_Ident, "field name after '.'")
+                    parse_postfix(p3, ast.Field(lhs, name_tok.text, name_tok.span))
+                }
+            }
+        }
+        lexer.TK_LParen -> {
+            let lparen = peek(p)
+            if newline_between(p, lparen.span.start) {
+                (p, lhs)
+            } else {
+                let (p5, e) = parse_call_at(p, lhs, lparen)
+                parse_postfix(p5, e)
+            }
+        }
+        lexer.TK_Question -> {
+            let q = peek(p)
+            let (p2, _) = advance(p)
+            parse_postfix(p2, ast.Try(lhs, q.span))
+        }
+        _ -> (p, lhs)
+    }
+}
+
+fn parse_call_at(p, lhs, lparen) {
+    inside(p, fn(q) { parse_call(q, lhs, lparen) })
+}
+
+fn peek_kind_at(p, off) {
+    case list.get(p.items, off) {
+        Some(t) -> t.first_token().kind
+        None -> p.end.kind
+    }
+}
+
+fn parse_named_args(p, names, values) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, names.reverse(), values.reverse())
+        _ -> {
+            let (p1, name_tok) = expect(p, lexer.TK_Ident, "field name")
+            let (p2, _) = expect(p1, lexer.TK_Colon, "':' after field name")
+            let (p3, v) = parse_expr(p2)
+            let names2 = [name_tok.text, ..names]
+            let values2 = [v, ..values]
+            case peek(p3).kind {
+                lexer.TK_Comma -> {
+                    let (p4, _) = advance(p3)
+                    parse_named_args(p4, names2, values2)
+                }
+                _ -> (p3, names2.reverse(), values2.reverse())
+            }
+        }
+    }
+}
+
+fn newline_between(p, lparen_off) {
+    scan_for_newline(p.source, p.prev_end, lparen_off)
+}
+
+fn scan_for_newline(src, i, end) {
+    if i >= end {
+        false
+    } else {
+        case src.char_at(i) {
+            Some(c) -> if c == "\n" { true } else { scan_for_newline(src, i + 1, end) }
+            None -> false
+        }
+    }
+}
+
+fn ctor_name_of(lhs) {
+    case lhs {
+        ast.Var(n, _) -> n
+        ast.Field(obj, name, _) -> case obj {
+            ast.Var(prefix, _) -> "#{prefix}.#{name}"
+            _ -> name
+        }
+        _ -> ""
+    }
+}
+
+fn parse_record_overrides(p, names, values) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, names.reverse(), values.reverse())
+        lexer.TK_Comma -> {
+            let (p1, _) = advance(p)
+            let (p2, name_tok) = expect(p1, lexer.TK_Ident, "field name")
+            let (p3, _) = expect(p2, lexer.TK_Colon, "':' after field name")
+            let (p4, v) = parse_expr(p3)
+            parse_record_overrides(p4, [name_tok.text, ..names], [v, ..values])
+        }
+        _ -> (p, names.reverse(), values.reverse())
+    }
+}
+
+fn parse_call_args(p, acc) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, acc.reverse())
+        _ -> {
+            let (p2, arg) = parse_expr(p)
+            let acc2 = [arg, ..acc]
+            case peek(p2).kind {
+                lexer.TK_Comma -> {
+                    let (p3, _) = advance(p2)
+                    parse_call_args(p3, acc2)
+                }
+                _ -> (p2, acc2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_unary(p) {
+    let (p2, atom) = parse_atom(p)
+    parse_postfix(p2, atom)
+}
+
+fn parse_bin(p, lhs, left) {
+    let t = peek(p)
+    case macros.expr_macro(t.kind) {
+        Some(macros.Infix(name, prec, expand)) -> if prec <= left {
+            (p, lhs)
+        } else {
+            let p0 = if t.text == name {
+                p
+            } else {
+                report_fix(p, t, "`#{t.text}` is not part of Tody; write `#{name}`")
+            }
+            let (p1, e) = expand_infix(p0, lhs, name, prec, expand)
+            parse_bin(p1, e, left)
+        }
+        _ -> parse_bin_op(p, t, lhs, left)
+    }
+}
+
+fn parse_bin_op(p, t, lhs, left) {
+    case op_for(t.kind) {
+        None -> case removed_operator(p, t) {
+            Some((op, help)) -> if op_prec(op) <= left {
+                (p, lhs)
+            } else {
+                bin_then(
+                    report_fix(p, t, "unknown operator `#{t.text}`; #{help}."),
+                    t,
+                    op,
+                    op_prec(op),
+                    lhs,
+                    left
+                )
+            }
+            None if t.kind == lexer.TK_PipeArrow -> {
+                let p1 = report_fix(
+                    p,
+                    t,
+                    "`|>` is not part of Tody; call the function as a method, `x.f(a)`, or write `f(x, a)`"
+                )
+                let (p2, _) = advance(p1)
+                let (p3, rhs0) = parse_unary(p2)
+                let (p4, _) = parse_bin(p3, rhs0, op_prec(ast.Mul))
+                (p4, ast.ErrorExpr(t.span))
+            }
+            None if is_user_op(t.kind) -> {
+                let (p1, _) = advance(report_fix(p, t, unknown_operator(t.text)))
+                let (p2, rhs0) = parse_unary(p1)
+                let (p3, _) = parse_bin(p2, rhs0, op_prec(ast.Mul))
+                (p3, ast.ErrorExpr(t.span))
+            }
+            None -> (p, lhs)
+        }
+        Some(op) -> {
+            let prec = op_prec(op)
+            let line_start_minus = t.kind == lexer.TK_Minus and newline_between(p, t.span.start)
+            if line_start_minus or prec <= left {
+                (p, lhs)
+            } else {
+                bin_then(p, t, op, prec, lhs, left)
+            }
+        }
+    }
+}
+
+fn bin_then(p, t, op, prec, lhs, left) {
+    let (p2, _) = advance(p)
+    let (p3, rhs0) = parse_unary(p2)
+    let (p4, rhs) = parse_bin(p3, rhs0, prec)
+    parse_bin(p4, ast.Bin(op, lhs, rhs, t.span), left)
+}
+
+fn is_user_op(k) {
+    case k {
+        lexer.TK_User_Op -> true
+        _ -> false
+    }
+}
+
+fn unknown_operator(run) {
+    case split_builtin(run) {
+        Some([first, ..rest]) if !rest.is_empty() and rest.all(fn(x) { x == "-" or x == "!" }) -> {
+            let parts = [first, ..rest]
+            let shown = string.join(parts.map(fn(x) { "`#{x}`" }), " then ")
+            "unknown operator `#{run}`; to write #{shown}, put a space between them: `#{string.join(parts, " ")}`"
+        }
+        _ -> "unknown operator `#{run}`"
+    }
+}
+
+fn split_builtin(run: String) -> Option([String]) {
+    let n = run.length()
+    if n == 0 {
+        Some([])
+    } else {
+        let two = if n >= 2 { run.substring(0, 2) } else { "" }
+        let first = if n >= 2 and lexer.op_kind(two) != lexer.TK_User_Op and two != "<>" {
+            two
+        } else {
+            run.substring(0, 1)
+        }
+        if lexer.op_kind(first) == lexer.TK_User_Op {
+            None
+        } else {
+            case split_builtin(run.substring(first.length(), n)) {
+                Some(rest) -> Some([first, ..rest])
+                None -> None
+            }
+        }
+    }
+}
+
+pub fn parse_expr(p: Parser) -> (Parser, ast.Expr) {
+    let (p1, lhs0) = parse_unary(p)
+    parse_bin(p1, lhs0, -1)
+}
+
+fn expand_infix(
+    p: Parser,
+    lhs: ast.Expr,
+    name: String,
+    prec: Int,
+    expand: fn(macros.Ctx(Parser), tree.Tree, tree.Tree) -> (Parser, macros.Outcome)
+) -> (Parser, ast.Expr) {
+    let t = peek(p)
+    let (p1, _) = advance(p)
+    let (p2, site) = begin_expansion(p1, name, t)
+    let (p3, rhs0) = parse_unary(p2)
+    let (p4, rhs) = parse_bin(p3, rhs0, prec)
+    let right = tree.Parsed(rhs, { start: start_of(p2.items, t), end: p4.prev_end, expn: 0 })
+    case expand(macro_ctx(p4, site), tree.Parsed(lhs, site), right) {
+        (r, macros.Expanded(out, _)) -> read_expansion(r, out, p4.items, p4.prev_end, parse_unary)
+        (r, failed) -> (skip_group(report_macro_error(r, failed)), lhs)
+    }
+}
+
+fn bind(p: Parser, tok: lexer.Token) -> (Parser, String) {
+    (p, tok.text)
+}
+
+fn resolve_ref(_p: Parser, tok: lexer.Token) -> String {
+    if tok.scopes.contains(macros.PRELUDE_SCOPE) { "%prelude:#{tok.text}" } else { tok.text }
+}
+
+fn begin_expansion(p: Parser, name: String, head: lexer.Token) -> (Parser, ast.Span) {
+    let m = p.m
+    let id = m.n_expansions + 1
+    let x = { macro_name: name, call_site: head.span, parent: head.span.expn }
+    (
+        { ..p, m: { ..m, expansions: [x, ..m.expansions], n_expansions: id } },
+        { ..head.span, expn: id }
+    )
+}
+
+fn macro_ctx(p: Parser, site: ast.Span) -> macros.Ctx(Parser) {
+    {
+        site: site,
+        end: p.end,
+        reader: p,
+        take_expr: take_expr,
+        take_unary: take_unary,
+        take_type: take_type
+    }
+}
+
+fn take_type(
+    p: Parser,
+    items: [tree.Tree],
+    end: lexer.Token
+) -> (Parser, [tree.Tree], [tree.Tree]) {
+    let (q, _) = parse_type_ann({ ..p, items: items, end: end })
+    ({ ..q, end: p.end }, items.take(items.length() - q.items.length()), q.items)
+}
+
+fn take_expr(p: Parser, items: [tree.Tree], end: lexer.Token) -> (Parser, tree.Tree, [tree.Tree]) {
+    take_with(parse_expr, p, items, end)
+}
+
+fn take_unary(p: Parser, items: [tree.Tree], end: lexer.Token) -> (Parser, tree.Tree, [tree.Tree]) {
+    take_with(parse_unary, p, items, end)
+}
+
+fn take_with(parse, p, items, end) {
+    let (q, e) = parse({ ..p, items: items, end: end })
+    let sp = { start: start_of(items, end), end: q.prev_end, expn: 0 }
+    ({ ..q, end: p.end }, tree.Parsed(e, sp), q.items)
+}
+
+fn start_of(items: [tree.Tree], fallback: lexer.Token) -> Int {
+    case items {
+        [t, .._] -> t.first_token().span.start
+        [] -> fallback.span.start
+    }
+}
+
+fn end_of(used: [tree.Tree], head: lexer.Token) -> Int {
+    case used.last() {
+        Some(t) -> t.last_token().span.end
+        None -> head.span.end
+    }
+}
+
+fn read_expansion(
+    p: Parser,
+    out: [tree.Tree],
+    rest: [tree.Tree],
+    end: Int,
+    f: fn(Parser) -> (Parser, a)
+) -> (Parser, a) {
+    let stop = { kind: lexer.TK_Eof, text: "", span: { start: end, end: end, expn: 0 }, scopes: [] }
+    let (q, x) = f({ ..p, items: out, end: stop })
+    let q2 = case q.items {
+        [] -> q
+        [t, .._] -> report_error(q, t.first_token(), "the end of the macro's output")
+    }
+    ({ ..q2, items: rest, pos: q2.pos + 1, prev_end: end, end: p.end }, x)
+}
+
+fn expand_prefix(
+    p: Parser,
+    name: String,
+    expand: fn(macros.Ctx(Parser), [tree.Tree]) -> (Parser, macros.Outcome),
+    f: fn(Parser) -> (Parser, a),
+    plain: fn(Parser) -> (Parser, a),
+    fallback: fn(ast.Span) -> a
+) -> (Parser, a) {
+    let head = peek(p)
+    let (p1, _) = advance(p)
+    let (p2, site) = begin_expansion(p1, name, head)
+    case expand(macro_ctx(p2, site), p2.items) {
+        (r, macros.Expanded(out, rest)) -> {
+            let used = p2.items.take(p2.items.length() - rest.length())
+            read_expansion(r, out, rest, end_of(used, head), f)
+        }
+        (_, macros.Declined) -> plain(p)
+        (r, failed) -> (skip_group(report_macro_error(r, failed)), fallback(head.span))
+    }
+}
+
+fn expand_delimited(
+    p: Parser,
+    name: String,
+    expand: fn(macros.Ctx(Parser), tree.Tree) -> (Parser, macros.Outcome)
+) -> (Parser, ast.Expr) {
+    case p.items {
+        [item, ..rest] -> {
+            let head = item.first_token()
+            let (p1, site) = begin_expansion(p, name, head)
+            case expand(macro_ctx(p1, site), item) {
+                (r, macros.Expanded(out, _)) -> read_expansion(
+                    r,
+                    out,
+                    rest,
+                    end_of([item], head),
+                    parse_unary
+                )
+                (_, macros.Declined) -> parse_plain_atom(p, head)
+                (r, failed) -> {
+                    let (r2, _) = advance({ ..r, items: [item, ..rest] })
+                    (report_macro_error(r2, failed), ast.ErrorExpr(head.span))
+                }
+            }
+        }
+        [] -> parse_plain_atom(p, peek(p))
+    }
+}
+
+fn report_macro_error(p: Parser, o: macros.Outcome) -> Parser {
+    case o {
+        macros.Expected(at, what) -> report_error(p, at, "expected #{what}")
+        macros.Unexpected(at, what) -> report_error(p, at, what)
+        macros.Fix(at, text) -> report_fix(p, at, text)
+        _ -> p
+    }
+}
+
+fn skip_group(p: Parser) -> Parser {
+    if at_end(p) or check(p, lexer.TK_Newline) {
+        p
+    } else {
+        let (p1, _) = advance(p)
+        skip_group(p1)
+    }
+}
+
+fn parse_body_item(p: Parser) -> (Parser, ast.Expr) {
+    let t = peek(p)
+    case t.kind {
+        lexer.TK_Let -> case macros.stmt_macro(t.kind) {
+            Some(macros.Prefix(name, expand)) -> expand_prefix(
+                p,
+                name,
+                expand,
+                parse_expr,
+                parse_let,
+                ast.ErrorExpr
+            )
+            _ -> parse_let(p)
+        }
+        lexer.TK_Ident -> if (t.text == "for" or t.text == "while") and
+            peek_kind_at(p, 1) != lexer.TK_LParen {
+            let (p1, _) = advance(p)
+            if operand_follows(p1) {
+                let p2 = report_fix(p1, t, ast.not_keyword_message(t.text))
+                (skip_loop(p2), ast.ErrorExpr(t.span))
+            } else {
+                parse_expr(p)
+            }
+        } else if peek_kind_at(p, 1) == lexer.TK_Assign {
+            let (p1, _) = advance(p)
+            let p2 = report_fix(
+                p1,
+                t,
+                "bindings are immutable; `#{t.text} = ...` is not an assignment. Shadow it with `let #{t.text} = ...`, or thread the value through a recursive call."
+            )
+            let (p3, _) = advance(p2)
+            let (p4, value) = parse_expr(p3)
+            (p4, ast.Let(t.text, ast.Named("_", [], t.span), value, t.span))
+        } else {
+            parse_expr(p)
+        }
+        _ -> parse_expr(p)
+    }
+}
+
+fn parse_let(p: Parser) -> (Parser, ast.Expr) {
+    let t = peek(p)
+    let (p2, _) = advance(p)
+    let (p3, name_tok) = expect(p2, lexer.TK_Ident, "binding name")
+    let (p3b, ann) = case peek(p3).kind {
+        lexer.TK_Colon -> {
+            let (pa, _) = advance(p3)
+            parse_type_ann(pa)
+        }
+        _ -> (p3, ast.Named("_", [], t.span))
+    }
+    let (p4, _) = expect(p3b, lexer.TK_Assign, "'='")
+    let (p5, value) = parse_expr(p4)
+    let (p6, name) = bind(p5, name_tok)
+    (p6, ast.Let(name, ann, value, t.span))
+}
+
+fn parse_body(p0: Parser, acc: [ast.Expr]) -> (Parser, [ast.Expr]) {
+    let p = skip_newlines(p0)
+    if seq_done(p) {
+        (p, acc.reverse())
+    } else {
+        let (p2, e) = parse_body_item(p)
+        if p2.pos == p.pos {
+            if seq_done(p2) {
+                (p2, [e, ..acc].reverse())
+            } else {
+                let (p3, _) = advance(p2)
+                parse_body(p3, [e, ..acc])
+            }
+        } else {
+            parse_body(p2, [e, ..acc])
+        }
+    }
+}
+
+fn seq_done(p: Parser) -> Bool {
+    at_end(p) or check(p, lexer.TK_RBrace) or check(p, lexer.TK_Eof)
+}
+
+fn record_type(p, start, fields, comma_first) {
+    let p0 = skip_newlines(p)
+    let p1 = if comma_first and !check(p0, lexer.TK_RBrace) {
+        skip_newlines(expect(p0, lexer.TK_Comma, "','").0)
+    } else {
+        p0
+    }
+    if check(p1, lexer.TK_RBrace) {
+        (advance(p1).0, ast.RecordType(fields.reverse(), "", start.span))
+    } else if check(p1, lexer.TK_DotDot) {
+        let p2 = advance(p1).0
+        let (p3, rest) = if check(p2, lexer.TK_Ident) {
+            (advance(p2).0, peek(p2).text)
+        } else {
+            (p2, "_")
+        }
+        let (p4, _) = expect(
+            skip_newlines(p3),
+            lexer.TK_RBrace,
+            "'}' after the rest of a record type"
+        )
+        (p4, ast.RecordType(fields.reverse(), rest, start.span))
+    } else {
+        let (p2, name) = expect(p1, lexer.TK_Ident, "field name")
+        let (p3, _) = expect(p2, lexer.TK_Colon, "':' after field name")
+        let (p4, ann) = parse_type_ann(skip_newlines(p3))
+        record_type(p4, start, [{ name: name.text, ann: ann }, ..fields], true)
+    }
+}
+
+fn parse_type_ann(p: Parser) -> (Parser, ast.Type_Ann) {
+    let t = peek(p)
+    case t.kind {
+        lexer.TK_Ident -> {
+            let (p1, _) = advance(p)
+            let (p1b, full_name) = case peek(p1).kind {
+                lexer.TK_Dot -> {
+                    let (pa, _) = advance(p1)
+                    let (pb, name2) = expect(pa, lexer.TK_Ident, "type name after '.'")
+                    (pb, "#{t.text}.#{name2.text}")
+                }
+                _ -> (p1, t.text)
+            }
+            case peek(p1b).kind {
+                lexer.TK_LParen -> {
+                    let (p4, args) = paren_type_args(p1b)
+                    (p4, ast.Named(full_name, args, t.span))
+                }
+                _ -> (p1b, ast.Named(full_name, [], t.span))
+            }
+        }
+        lexer.TK_Fn -> {
+            let (p1, _) = advance(p)
+            let (p4, ts) = delim(
+                p1,
+                lexer.TK_LParen,
+                "'('",
+                fn(q: Parser) -> (Parser, [ast.Type_Ann]) {
+                    let (q3, ts) = parse_type_arg_list(q, [])
+                    let (q4, _) = expect(q3, lexer.TK_RParen, "')'")
+                    (q4, ts)
+                }
+            )
+            let (p5, _) = expect(p4, lexer.TK_Arrow, "'->'")
+            let (p6, ret) = parse_type_ann(p5)
+            (p6, ast.FnType(ts, ret, t.span))
+        }
+        lexer.TK_LBrace -> if starts_record(p) {
+            inside(p, fn(q) { record_type(skip_newlines(q), t, [], false) })
+        } else {
+            (report_error(p, t, "expected a type"), ast.Named("_", [], t.span))
+        }
+        lexer.TK_LBracket -> inside(p, fn(q: Parser) -> (Parser, ast.Type_Ann) {
+            let (q2, elem) = parse_type_ann(q)
+            let (q3, _) = expect(q2, lexer.TK_RBracket, "']'")
+            (q3, ast.ListType(elem, t.span))
+        })
+        lexer.TK_LParen -> {
+            let (p3, ts) = paren_type_args(p)
+            if ts.length() == 1 {
+                case ts.get(0) {
+                    Some(only) -> (p3, only)
+                    None -> (p3, ast.TupleType([], t.span))
+                }
+            } else {
+                (p3, ast.TupleType(ts, t.span))
+            }
+        }
+        _ -> {
+            let p1 = report_error(p, t, "expected type")
+            case t.kind {
+                lexer.TK_RParen -> (p1, ast.Unit(t.span))
+                lexer.TK_RBrace -> (p1, ast.Unit(t.span))
+                lexer.TK_Comma -> (p1, ast.Unit(t.span))
+                lexer.TK_Eof -> (p1, ast.Unit(t.span))
+                lexer.TK_Newline -> (p1, ast.Unit(t.span))
+                _ -> {
+                    let (p2, _) = advance(p1)
+                    (p2, ast.Unit(t.span))
+                }
+            }
+        }
+    }
+}
+
+fn parse_type_arg_list(p: Parser, acc: [ast.Type_Ann]) -> (Parser, [ast.Type_Ann]) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, acc.reverse())
+        _ -> {
+            let (p1, ta) = parse_type_ann(p)
+            let acc2 = [ta, ..acc]
+            case peek(p1).kind {
+                lexer.TK_Comma -> {
+                    let (p2, _) = advance(p1)
+                    parse_type_arg_list(p2, acc2)
+                }
+                _ -> (p1, acc2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_params(
+    p: Parser,
+    acc: [ast.Param],
+    binding: Bool,
+    varargs: Bool
+) -> (Parser, [ast.Param]) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, acc.reverse())
+        lexer.TK_DotDot -> {
+            let (p1, dots) = advance(p)
+            let p2 = check_varargs(p1, dots, acc, varargs)
+            let acc2 = if varargs {
+                [{ name: VARARGS, ann: ast.Named("_", [], dots.span) }, ..acc]
+            } else {
+                acc
+            }
+            case peek(p2).kind {
+                lexer.TK_Comma -> {
+                    let (p3, _) = advance(p2)
+                    parse_params(p3, acc2, binding, varargs)
+                }
+                _ -> (p2, acc2.reverse())
+            }
+        }
+        _ -> {
+            let pa = skip_attribute(p)
+            let (p1, name_tok) = expect(pa, lexer.TK_Ident, "parameter name")
+            let (p3, ann) = case peek(p1).kind {
+                lexer.TK_Colon -> {
+                    let (p2, _) = advance(p1)
+                    parse_type_ann(p2)
+                }
+                _ -> (p1, ast.Named("_", [], name_tok.span))
+            }
+            let (p3b, name) = if binding { bind(p3, name_tok) } else { (p3, name_tok.text) }
+            let acc2 = [{ name: name, ann: ann }, ..acc]
+            case peek(p3b).kind {
+                lexer.TK_Comma -> {
+                    let (p4, _) = advance(p3b)
+                    parse_params(p4, acc2, binding, varargs)
+                }
+                _ -> (p3b, acc2.reverse())
+            }
+        }
+    }
+}
+
+const VARARGS: String = ".."
+
+fn check_varargs(p, dots, acc, varargs) {
+    let after = if check(p, lexer.TK_Comma) { peek_kind_at(p, 1) } else { peek(p).kind }
+    if !varargs {
+        report_fix(
+            p,
+            dots,
+            "`..` marks C variadic arguments and only appears in `extern \"lib\" fn`; take a list instead"
+        )
+    } else if acc.is_empty() {
+        report_fix(p, dots, "a C variadic function needs a fixed parameter before `..`")
+    } else if acc.any(fn(pm) { pm.name == VARARGS }) {
+        report_fix(p, dots, "`..` appears at most once in a parameter list")
+    } else if after == lexer.TK_RParen {
+        report_fix(p, dots, "nothing follows `..`; declare the binding without it")
+    } else {
+        p
+    }
+}
+
+fn varargs_at(ps, i) {
+    case ps {
+        [] -> 0
+        [pm, ..rest] -> if pm.name == VARARGS { i } else { varargs_at(rest, i + 1) }
+    }
+}
+
+fn skip_attribute(p: Parser) -> Parser {
+    if check(p, lexer.TK_At) {
+        let (p1, at) = advance(p)
+        let p2 = report_error_with_help(
+            p1,
+            at,
+            "unexpected attribute",
+            "attributes are not part of Tody; delete it"
+        )
+        if check(p2, lexer.TK_Ident) { let (p3, _) = advance(p2) p3 } else { p2 }
+    } else {
+        p
+    }
+}
+
+fn parse_fn_decl(p: Parser, is_pub: Bool, start: lexer.Token) -> (Parser, ast.Decl) {
+    let (p1, _) = expect(p, lexer.TK_Fn, "'fn'")
+    let (p2, name_tok) = expect(p1, lexer.TK_Ident, "function name")
+    let (p5, params) = paren_params(p2, true)
+    let (p7, ret) = parse_optional_return_type(p5, start)
+    let (p8, wheres) = if at_word(p7, "where") { where_items(advance(p7).0, []) } else { (p7, []) }
+    let (p10, body) = braced_body(p8)
+    (p10, ast.Fn(is_pub, name_tok.text, params, ret, wheres, body, start.span))
+}
+
+fn where_items(p, acc) {
+    let (p1, v) = expect(p, lexer.TK_Ident, "a type variable after `where`")
+    let (p2, item) = case peek(p1).kind {
+        lexer.TK_Colon -> {
+            let (p3, c) = expect(advance(p1).0, lexer.TK_Ident, "`Num` or `Ord`")
+            let p4 = if c.text == "Num" or c.text == "Ord" {
+                p3
+            } else {
+                report_error(
+                    p3,
+                    c,
+                    "a `where` class is `Num` (Int or Float) or `Ord` (Int, Float or String)"
+                )
+            }
+            (p4, ast.Where_Is(v.text, c.text, v.span))
+        }
+        lexer.TK_Dot -> {
+            let p3 = advance(p1).0
+            let f = peek(p3)
+            let p4 = case f.kind {
+                lexer.TK_Int -> report_fix(
+                    advance(p3).0,
+                    f,
+                    "a tuple index is not a `where` constraint; give the parameter a tuple type such as `#{ast.tuple_example(f.text, false)}`"
+                )
+                lexer.TK_Ident -> report_fix(
+                    advance(p3).0,
+                    f,
+                    "a record field is not a `where` constraint; give `#{v.text}` a record type such as `{ #{f.text}: T, .. }`"
+                )
+                _ -> report_error(p3, f, "expected `: Num` or `: Ord` after the type variable")
+            }
+            let (p5, _) = expect(p4, lexer.TK_Colon, "`:` and the field type")
+            let (p6, _) = parse_type_ann(p5)
+            (p6, ast.Where_Is(v.text, "", v.span))
+        }
+        _ -> (
+            report_error(p1, peek(p1), "expected `: Num` or `: Ord` after the type variable"),
+            ast.Where_Is(v.text, "", v.span)
+        )
+    }
+    if check(p2, lexer.TK_Comma) {
+        where_items(advance(p2).0, [item, ..acc])
+    } else {
+        (p2, [item, ..acc].reverse())
+    }
+}
+
+fn parse_optional_return_type(p: Parser, anchor: lexer.Token) -> (Parser, ast.Type_Ann) {
+    case peek(p).kind {
+        lexer.TK_Arrow -> {
+            let (p1, _) = advance(p)
+            parse_type_ann(p1)
+        }
+        _ -> (p, ast.Named("_", [], anchor.span))
+    }
+}
+
+fn parse_variant_fields(p: Parser) -> (Parser, [ast.Param]) {
+    case peek(p).kind {
+        lexer.TK_LParen -> paren_params(p, false)
+        _ -> (p, [])
+    }
+}
+
+fn parse_variants(
+    p0: Parser,
+    names: [String],
+    fields: [[ast.Param]]
+) -> (Parser, [String], [[ast.Param]]) {
+    let p = skip_newlines(p0)
+    case peek(p).kind {
+        lexer.TK_RBrace -> (p, names.reverse(), fields.reverse())
+        _ -> {
+            let (p1, name_tok) = expect(p, lexer.TK_Ident, "variant name")
+            let (p2, fs) = parse_variant_fields(p1)
+            let names2 = [name_tok.text, ..names]
+            let fields2 = [fs, ..fields]
+            case peek(p2).kind {
+                lexer.TK_Comma -> {
+                    let (p3, comma) = advance(p2)
+                    let p4 = if newline_between(p3, peek(p3).span.start) {
+                        report_error_with_help(
+                            p3,
+                            comma,
+                            "unexpected `,` at the end of a variant line",
+                            "variants on separate lines need no comma"
+                        )
+                    } else {
+                        p3
+                    }
+                    parse_variants(p4, names2, fields2)
+                }
+                lexer.TK_Ident -> parse_variants(p2, names2, fields2)
+                lexer.TK_Newline -> parse_variants(p2, names2, fields2)
+                _ -> (p2, names2.reverse(), fields2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_extern_fn(p: Parser, is_pub: Bool, start: lexer.Token) -> (Parser, ast.Decl) {
+    let (p1, _) = expect(p, lexer.TK_Extern, "'extern'")
+    let (p1b, lib) = if check(p1, lexer.TK_String) {
+        let (pa, lib_tok) = advance(p1)
+        (pa, lib_tok.text)
+    } else {
+        (p1, "")
+    }
+    let (p2, _) = expect(p1b, lexer.TK_Fn, "'fn'")
+    let (p3, name_tok) = expect(p2, lexer.TK_Ident, "function name")
+    let (p6, marked) = delim(p3, lexer.TK_LParen, "'('", fn(q) {
+        let (q2, ps) = parse_params(q, [], false, lib != "")
+        let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+        (q3, ps)
+    })
+    let va = varargs_at(marked, 0)
+    let params = marked.filter(fn(pm) { pm.name != VARARGS })
+    let (p7, _) = expect(p6, lexer.TK_Arrow, "'->'")
+    let (p8, ret) = parse_type_ann(p7)
+    if lib != "" {
+        (p8, ast.Extern_Fn(is_pub, name_tok.text, params, ret, name_tok.text, lib, va, start.span))
+    } else {
+        let (p9, _) = expect(p8, lexer.TK_Assign, "'='")
+        let (p10, binding_tok) = expect(p9, lexer.TK_String, "binding name string")
+        (
+            p10,
+            ast.Extern_Fn(is_pub, name_tok.text, params, ret, binding_tok.text, "", 0, start.span)
+        )
+    }
+}
+
+fn parse_type_decl(
+    p: Parser,
+    is_pub: Bool,
+    opaque: Bool,
+    start: lexer.Token
+) -> (Parser, ast.Decl) {
+    let (p1, _) = expect(p, lexer.TK_Type, "'type'")
+    let (p2, name_tok) = expect(p1, lexer.TK_Ident, "type name")
+    let (p3, generics) = case peek(p2).kind {
+        lexer.TK_LParen -> inside(p2, fn(q: Parser) -> (Parser, [String]) {
+            let (q2, gs) = parse_generic_param_list(q, [])
+            let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+            (q3, gs)
+        })
+        _ -> (p2, [])
+    }
+    case peek(p3).kind {
+        lexer.TK_Assign -> {
+            let (p4, _) = advance(p3)
+            let (p5, target) = parse_type_ann(p4)
+            (p5, ast.Type_Alias(is_pub, name_tok.text, generics, target, start.span))
+        }
+        _ -> delim(
+            p3,
+            lexer.TK_LBrace,
+            "'{' or '=' after type name",
+            fn(q: Parser) -> (Parser, ast.Decl) {
+                let (q5, names, fields) = parse_variants(q, [], [])
+                let (q6, _) = expect(q5, lexer.TK_RBrace, "'}'")
+                (q6, ast.Type(is_pub, opaque, name_tok.text, generics, names, fields, start.span))
+            }
+        )
+    }
+}
+
+fn parse_generic_param_list(p: Parser, acc: [String]) -> (Parser, [String]) {
+    case peek(p).kind {
+        lexer.TK_RParen -> (p, acc.reverse())
+        _ -> {
+            let (p1, n_tok) = expect(p, lexer.TK_Ident, "generic parameter name")
+            let acc2 = [n_tok.text, ..acc]
+            case peek(p1).kind {
+                lexer.TK_Comma -> {
+                    let (p2, _) = advance(p1)
+                    parse_generic_param_list(p2, acc2)
+                }
+                _ -> (p1, acc2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_import(p: Parser) -> (Parser, ast.Decl) {
+    let start = peek(p)
+    let (p1, _) = expect(p, lexer.TK_Import, "'import'")
+    let (p2, head_tok) = expect(p1, lexer.TK_Ident, "module path")
+    let (p3, path) = parse_import_tail(p2, head_tok.text)
+    let p3b = reject_selective_import(p3, path)
+    let (p4, alias) = case peek(p3b).kind {
+        _ if at_word(p3b, "as") -> {
+            let (p3a, _) = advance(p3b)
+            let (p3c, a) = expect(p3a, lexer.TK_Ident, "alias name")
+            (p3c, a.text)
+        }
+        _ -> (p3b, "")
+    }
+    (p4, ast.Import(path, alias, start.span))
+}
+
+fn reject_selective_import(p: Parser, path: String) -> Parser {
+    case peek(p).kind {
+        lexer.TK_Dot -> {
+            let (p1, _) = advance(p)
+            let brace = peek(p1)
+            case brace.kind {
+                lexer.TK_LBrace -> {
+                    let (p5, _) = inside(p1, fn(q: Parser) -> (Parser, Unit) {
+                        let (q4, names) = parse_selective_names(q, [])
+                        let segs = path.split("/")
+                        let alias = case segs.last() {
+                            Some(a) -> a
+                            None -> path
+                        }
+                        let name = case names.first() {
+                            Some(n) -> n
+                            None -> "name"
+                        }
+                        let q4b = report_fix(
+                            q4,
+                            brace,
+                            "selective import is not supported. Write `import #{path}` and call `#{alias}.#{name}(...)`."
+                        )
+                        let (q5, _) = expect(q4b, lexer.TK_RBrace, "'}'")
+                        (q5, ())
+                    })
+                    p5
+                }
+                _ -> p
+            }
+        }
+        _ -> p
+    }
+}
+
+fn parse_selective_names(p: Parser, acc: [String]) -> (Parser, [String]) {
+    case peek(p).kind {
+        lexer.TK_RBrace -> (p, acc.reverse())
+        lexer.TK_Eof -> (p, acc.reverse())
+        _ -> {
+            let (p1, name_tok) = expect(p, lexer.TK_Ident, "identifier in selective import list")
+            let acc2 = [name_tok.text, ..acc]
+            case peek(p1).kind {
+                lexer.TK_Comma -> {
+                    let (p2, _) = advance(p1)
+                    parse_selective_names(p2, acc2)
+                }
+                _ -> (p1, acc2.reverse())
+            }
+        }
+    }
+}
+
+fn parse_import_tail(p: Parser, prefix: String) -> (Parser, String) {
+    case peek(p).kind {
+        lexer.TK_Slash -> {
+            let (p1, _) = advance(p)
+            let (p2, seg_tok) = expect(p1, lexer.TK_Ident, "module path segment")
+            let combined = "#{prefix}/#{seg_tok.text}"
+            parse_import_tail(p2, combined)
+        }
+        _ -> (p, prefix)
+    }
+}
+
+fn parse_decl(p: Parser) -> (Parser, ast.Decl) {
+    let t = peek(p)
+    case t.kind {
+        lexer.TK_At -> {
+            let p1 = skip_attribute(p)
+            parse_decl(skip_newlines(if check(p1, lexer.TK_LParen) { advance(p1).0 } else { p1 }))
+        }
+        lexer.TK_Import -> parse_import(p)
+        lexer.TK_Pub -> {
+            let (p1, _) = advance(p)
+            case peek(p1).kind {
+                lexer.TK_Type -> parse_type_decl(p1, true, false, t)
+                _ if at_word(p1, "opaque") and
+                    peek_kind_at(p1, 1) == lexer.TK_Type -> parse_type_decl(
+                        advance(p1).0,
+                        true,
+                        true,
+                        t
+                    )
+                lexer.TK_Extern -> parse_extern_fn(p1, true, t)
+                lexer.TK_Const -> parse_const_decl(p1, true, t)
+                _ -> parse_fn_decl(p1, true, t)
+            }
+        }
+        lexer.TK_Fn -> parse_fn_decl(p, false, t)
+        lexer.TK_Type -> parse_type_decl(p, false, false, t)
+        lexer.TK_Extern -> parse_extern_fn(p, false, t)
+        lexer.TK_Const -> parse_const_decl(p, false, t)
+        _ -> case macros.decl_macro(t.kind) {
+            Some(macros.Prefix(name, expand)) -> expand_prefix(
+                p,
+                name,
+                expand,
+                parse_decl,
+                fn(q: Parser) -> (Parser, ast.Decl) { parse_unknown_decl(q, t) },
+                ast.ErrorDecl
+            )
+            _ -> parse_unknown_decl(p, t)
+        }
+    }
+}
+
+fn parse_unknown_decl(p: Parser, t: lexer.Token) -> (Parser, ast.Decl) {
+    let p1 = report_error(p, t, "expected declaration")
+    let (p2, _) = advance(p1)
+    (p2, ast.ErrorDecl(t.span))
+}
+
+fn parse_const_decl(p: Parser, is_pub: Bool, start: lexer.Token) -> (Parser, ast.Decl) {
+    let (p1, _) = expect(p, lexer.TK_Const, "'const'")
+    let (p2, name_tok) = expect(p1, lexer.TK_Ident, "constant name")
+    let (p4, ann) = if check(p2, lexer.TK_Colon) {
+        parse_type_ann(advance(p2).0)
+    } else {
+        (p2, ast.Named("_", [], { ..name_tok.span, start: name_tok.span.end }))
+    }
+    let (p5, _) = expect(p4, lexer.TK_Assign, "'='")
+    let (p6, value) = parse_expr(p5)
+    (p6, ast.Const(is_pub, name_tok.text, ann, value, start.span))
+}
+
+fn sync_to_next_decl(p: Parser) -> Parser {
+    sync_to_next_decl_loop(p, 0)
+}
+
+fn sync_to_next_decl_loop(p: Parser, steps: Int) -> Parser {
+    if steps > 10000 {
+        p
+    } else {
+        case peek(p).kind {
+            lexer.TK_Eof -> p
+            lexer.TK_Fn -> p
+            lexer.TK_Pub -> p
+            lexer.TK_Type -> p
+            lexer.TK_Import -> p
+            lexer.TK_Const -> p
+            lexer.TK_Extern -> p
+            lexer.TK_Test -> p
+            _ -> {
+                let (p1, _) = advance(p)
+                sync_to_next_decl_loop(p1, steps + 1)
+            }
+        }
+    }
+}
+
+fn at_decl_start(p: Parser) -> Bool {
+    case peek(p).kind {
+        lexer.TK_Fn -> true
+        lexer.TK_Pub -> true
+        lexer.TK_Type -> true
+        lexer.TK_Import -> true
+        lexer.TK_Const -> true
+        lexer.TK_Extern -> true
+        lexer.TK_Test -> true
+        lexer.TK_At -> true
+        _ -> false
+    }
+}
+
+fn parse_decls(p0: Parser, acc: [ast.Decl]) -> (Parser, [ast.Decl]) {
+    let p = skip_newlines(p0)
+    case peek(p).kind {
+        lexer.TK_Doc_Comment -> {
+            let (p1, _) = advance(p)
+            parse_decls(p1, acc)
+        }
+        lexer.TK_Eof -> (p, acc.reverse())
+        _ -> {
+            if at_decl_start(p) {
+                let (p1, d) = parse_decl(p)
+                parse_decls(p1, [d, ..acc])
+            } else {
+                let t = peek(p)
+                let kw_hint = if t.kind == lexer.TK_Ident {
+                    suggest_keyword_for(t.text)
+                } else {
+                    ""
+                }
+                let p1 = report_error_with_help(
+                    p,
+                    t,
+                    "expected declaration (fn, type, const, import, extern, pub)",
+                    kw_hint
+                )
+                let p2 = sync_to_next_decl(p1)
+                if p2.pos == p.pos {
+                    case peek(p2).kind {
+                        lexer.TK_Eof -> (p2, [ast.ErrorDecl(t.span), ..acc].reverse())
+                        _ -> {
+                            let (p3, _) = advance(p2)
+                            parse_decls(p3, [ast.ErrorDecl(t.span), ..acc])
+                        }
+                    }
+                } else {
+                    parse_decls(p2, [ast.ErrorDecl(t.span), ..acc])
+                }
+            }
+        }
+    }
+}
+
+pub type Parsed_Module = { module: ast.Module, errors: Int, faults: [(ast.Span, String)] }
+
+pub fn parse_module(tokens: [lexer.Token], source: String, path: String) -> Parsed_Module {
+    let p0 = { ..parser_new_with_source(tokens, source), path: path }
+    let (p1, decls) = parse_decls(p0, [])
+    {
+        module: { decls: decls, expansions: p1.m.expansions.reverse() },
+        errors: p1.errors,
+        faults: p1.faults.reverse()
+    }
+}
+
+pub fn imports_of(tokens, _source) {
+    case tokens {
+        [] -> []
+        [t, ..rest] -> if t.kind == lexer.TK_Import {
+            case rest {
+                [n, ..more] if n.kind == lexer.TK_Ident -> {
+                    let (path, after) = import_path_tokens(more, n.text)
+                    let alias = case after {
+                        [a, x, .._] if a.kind == lexer.TK_Ident and
+                            a.text == "as" and
+                            x.kind == lexer.TK_Ident -> x.text
+                        _ -> ""
+                    }
+                    [(path, alias), ..imports_of(after, _source)]
+                }
+                _ -> imports_of(rest, _source)
+            }
+        } else {
+            imports_of(rest, _source)
+        }
+    }
+}
+
+fn import_path_tokens(tokens, acc) {
+    case tokens {
+        [s, n, ..rest] if s.kind == lexer.TK_Slash and
+            n.kind == lexer.TK_Ident -> import_path_tokens(rest, acc + "/" + n.text)
+        _ -> (acc, tokens)
+    }
+}
+
+fn kind_of(t) {
+    t.first_token().kind
+}
+
+fn braced_body(p) {
+    let (q, body) = delim(p, lexer.TK_LBrace, "'{'", fn(q) {
+        let (q2, body) = parse_body(q, [])
+        let (q3, _) = expect(q2, lexer.TK_RBrace, "'}'")
+        (q3, body)
+    })
+    (q, body)
+}
+
+fn paren_params(p, binding) {
+    delim(p, lexer.TK_LParen, "'('", fn(q) {
+        let (q2, params) = parse_params(q, [], binding, false)
+        let (q3, _) = expect(q2, lexer.TK_RParen, "')'")
+        (q3, params)
+    })
+}
+
+fn parse_call(p2, lhs, lparen) {
+    case peek(p2).kind {
+        lexer.TK_DotDot -> {
+            let ctor_name = ctor_name_of(lhs)
+            let p2a = report_fix(
+                p2,
+                peek(p2),
+                "`#{ctor_name}(..r)` is not a way to update; a variant has no update form, and a record updates with `{ ..r, field: value }`"
+            )
+            let (p2b, _) = advance(p2a)
+            let (p3, src_expr) = parse_expr(p2b)
+            let (p4, names, values) = parse_record_overrides(p3, [], [])
+            let (p5, _) = expect(p4, lexer.TK_RParen, "')'")
+            (p5, ast.Record_Update(ctor_name, src_expr, names, values, lparen.span))
+        }
+        _ -> if check(p2, lexer.TK_Ident) and peek_kind_at(p2, 1) == lexer.TK_Colon {
+            let ctor_name = ctor_name_of(lhs)
+            let p2a = report_fix(
+                p2,
+                peek(p2),
+                "a constructor takes its fields by position: write `#{ctor_name}(value, ...)` in declaration order, not `#{ctor_name}(field: value)`"
+            )
+            let (p3, _, values) = parse_named_args(p2a, [], [])
+            let (p4, _) = expect(p3, lexer.TK_RParen, "')'")
+            (p4, ast.Call(lhs, values, { ..lparen.span, end: p4.prev_end }))
+        } else {
+            let (p3, args) = parse_call_args(p2, [])
+            let (p4, _) = expect(p3, lexer.TK_RParen, "')'")
+            (p4, ast.Call(lhs, args, { ..lparen.span, end: p4.prev_end }))
+        }
+    }
+}
+
+fn paren_type_args(p) {
+    inside(p, fn(q) {
+        let (q3, args) = parse_type_arg_list(q, [])
+        let (q4, _) = expect(q3, lexer.TK_RParen, "')'")
+        (q4, args)
+    })
+}

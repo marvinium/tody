@@ -1,0 +1,55 @@
+// OUTPUT: inside [1, 2]
+// OUTPUT: captured [9, 2] [1, 2]
+// OUTPUT: inside [1, 2]
+// OUTPUT: paired [9, 2] [1, 2]
+// OUTPUT: kept [1, 2, 3] [1, 2]
+// OUTPUT: swapped [5, 2] [5, 2] [1, 2]
+// OUTPUT: owned [1, 2, 3, 4]
+import std/array
+import std/io
+
+fn walk(
+    xs: [Int],
+    acc: array.Array(Int),
+    f: fn(array.Array(Int), Int) -> array.Array(Int)
+) -> array.Array(Int) {
+    case xs {
+        [] -> acc
+        [h, ..t] -> walk(t, f(acc, h), f)
+    }
+}
+
+fn swap_walk(
+    n: Int,
+    a: array.Array(Int),
+    b: array.Array(Int),
+    f: fn(array.Array(Int)) -> array.Array(Int)
+) -> (array.Array(Int), array.Array(Int)) {
+    if n == 0 { (a, b) } else { swap_walk(n - 1, b, f(a), f) }
+}
+
+pub fn main() {
+    let src = array.from_list([1, 2])
+    let captured = walk([9], src, fn(r, x) {
+        let w = r.set(0, x)
+        io.println("inside #{src.to_list()}")
+        w
+    })
+    io.println("captured #{captured.to_list()} #{src.to_list()}")
+    let both_src = array.from_list([1, 2])
+    let paired = walk([9], both_src, fn(r, x) {
+        let both = (r, r)
+        let w = both.0.set(0, x)
+        io.println("inside #{both.1.to_list()}")
+        w
+    })
+    io.println("paired #{paired.to_list()} #{both_src.to_list()}")
+    let kept = array.from_list([1, 2])
+    let grown = walk([3], kept, fn(r, x) { r.push(x) })
+    io.println("kept #{grown.to_list()} #{kept.to_list()}")
+    let shared = array.from_list([1, 2])
+    let (p, q) = swap_walk(2, array.from_list([1, 2]), shared, fn(a) { a.set(0, 5) })
+    io.println("swapped #{p.to_list()} #{q.to_list()} #{shared.to_list()}")
+    let owned = walk([3, 4], array.from_list([1, 2]), fn(r, x) { r.push(x) })
+    io.println("owned #{owned.to_list()}")
+}

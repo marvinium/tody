@@ -1,0 +1,40 @@
+// OUTPUT: Hello, World!
+// OUTPUT: x = 42
+// OUTPUT: 1 + 2 = 3
+// OUTPUT: name=Tody, age=3
+// OUTPUT: literal { and } stay literal
+// OUTPUT: nested call: HI
+// OUTPUT: empty:
+// OUTPUT: bool: true
+import std/io
+import std/string
+
+pub fn shout(_s) {
+    "h".to_upper() + "i".to_upper() + ""
+}
+
+pub fn main() {
+    let name = "World"
+    io.println("Hello, #{name}!")
+
+    let x = 42
+    io.println("x = #{x}")
+
+    let a = 1
+    let b = 2
+    io.println("#{a} + #{b} = #{a + b}")
+
+    let lang = "Tody"
+    let years = 3
+    io.println("name=#{lang}, age=#{years}")
+
+    io.println("literal { and } stay literal")
+
+    io.println("nested call: #{shout("ignored")}")
+
+    let s = ""
+    io.println("empty:#{s}")
+
+    let ok = true
+    io.println("bool: #{ok}")
+}
