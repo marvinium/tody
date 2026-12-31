@@ -13,5 +13,5 @@ languages = ["Tody"]
 # sync-grammar-rev.sh points rev at the latest commit of editors/tree-sitter-tody.
 [grammars.tody]
 repository = "https://github.com/marvinium/tody"
-rev = "c9e697d813fbc8dfd6013f81cebd2d3abae79e2c"
+rev = "f95aa05ee8271ff36f88140e0f288ab5208b45a1"
 path = "editors/tree-sitter-tody"
